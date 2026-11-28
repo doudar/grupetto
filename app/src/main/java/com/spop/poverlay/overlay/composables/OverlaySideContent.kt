@@ -18,8 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Icon
 import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -84,8 +84,8 @@ fun OverlaySideContent(
     val shape = if (onLeft) RoundedCornerShape(topEnd = OverlayCornerRadius, bottomEnd = OverlayCornerRadius)
     else RoundedCornerShape(topStart = OverlayCornerRadius, bottomStart = OverlayCornerRadius)
     // Minimize tucks the column toward its edge; expand opens it away from the edge.
-    val towardEdge = if (onLeft) Icons.Filled.KeyboardArrowLeft else Icons.Filled.KeyboardArrowRight
-    val awayFromEdge = if (onLeft) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowLeft
+    val towardEdge = if (onLeft) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight
+    val awayFromEdge = if (onLeft) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.AutoMirrored.Filled.KeyboardArrowLeft
     val showUnits = !isMinimized
 
     Column(
