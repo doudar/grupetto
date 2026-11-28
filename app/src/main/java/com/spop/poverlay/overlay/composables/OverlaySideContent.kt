@@ -94,7 +94,8 @@ fun OverlaySideContent(
             .onSizeChanged(onLayout)
             .background(BackgroundColorDefault, shape)
             .padding(horizontal = 10.dp, vertical = 8.dp)
-            .width(if (isMinimized) 76.dp else 96.dp),
+            // Minimized is wide enough for an hour-long ride's timer (1:00:00 at 18 sp beside its icon).
+            .width(if (isMinimized) 86.dp else 96.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -143,7 +144,8 @@ fun OverlaySideContent(
             iconDrawable = R.drawable.ic_speed, large = showUnits)
         if (showHeartRateField) SideField(value = heartRateLabel, unit = if (showUnits) "bpm" else null,
             iconDrawable = R.drawable.ic_hrm, large = showUnits, textColor = heartRateColor)
-        if (showCaloriesField && showUnits) SideField(value = caloriesLabel, unit = "kcal",
+        // Not on a Tread: the calorie estimate is a cycling one, and the bar leaves it out there too.
+        if (!isTread && showCaloriesField && showUnits) SideField(value = caloriesLabel, unit = "kcal",
             iconDrawable = R.drawable.ic_calories, large = true)
         if (flywheelLabel != null) FlywheelChip(flywheelLabel, leadingSpace = false)
     }
