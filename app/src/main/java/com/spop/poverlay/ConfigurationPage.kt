@@ -573,7 +573,7 @@ private fun HeartRateManagerDialog(
         if (tab == 1) {
             val owner by HeartRateManager.zoneOwner.collectAsStateWithLifecycle()
             val ownerName = savedDevices.firstOrNull { it.address == owner }?.let { it.name ?: it.address }
-            Text(if (ownerName != null) "Heart rate zones for $ownerName" else "Heart rate zones (default, no monitor connected)",
+            Text(if (ownerName != null) "Heart rate zones for $ownerName" else "Heart rate zones (default)",
                 fontWeight = FontWeight.SemiBold, color = Color(0xFF7DD3FC))
             Spacer(Modifier.height(8.dp))
             // A different monitor gets a fresh editor: an edit in progress is dropped rather than
