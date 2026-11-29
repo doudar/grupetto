@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -570,8 +571,18 @@ private fun HeartRateManagerDialog(
         GrupettoTabs(tab, listOf("Discover", "Zones"), { tab = it; page = 0 })
         Spacer(Modifier.height(12.dp))
         if (tab == 1) {
-            HeartRateZoneSettings(listOf(zone12, zone23, zone34, zone45)) { values ->
-                HeartRateManager.setHeartRateZones(values[0], values[1], values[2], values[3])
+            val owner by HeartRateManager.zoneOwner.collectAsStateWithLifecycle()
+            val ownerName = savedDevices.firstOrNull { it.address == owner }?.let { it.name ?: it.address }
+            Text(if (ownerName != null) "Heart rate zones for $ownerName" else "Heart rate zones",
+                fontWeight = FontWeight.SemiBold, color = Color(0xFF7DD3FC))
+            Spacer(Modifier.height(8.dp))
+            // A different monitor gets a fresh editor: an edit in progress is dropped rather than
+            // saved to the newly selected monitor's zones.
+            key(owner) {
+                val editOwner = owner
+                HeartRateZoneSettings(listOf(zone12, zone23, zone34, zone45)) { values ->
+                    HeartRateManager.setHeartRateZonesFor(editOwner, values[0], values[1], values[2], values[3])
+                }
             }
         } else {
             val devices = discoveredDevices.filter { candidate ->
