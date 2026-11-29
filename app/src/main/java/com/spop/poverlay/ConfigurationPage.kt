@@ -717,7 +717,10 @@ private fun StatusCheck(modifier: Modifier, ok: Boolean, title: String, detail: 
 /** One tap-to-toggle tile: shown (green, ticked) or hidden. */
 @Composable
 private fun OverlayToggle(label: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Surface(modifier.heightIn(min = 48.dp).clickable(onClick = onClick),
+    // One fixed height for every tile, so a label that needs two lines ("Flywheel temperature")
+    // doesn't make its tile bigger than the rest. Shorter than the usual 48 dp so "Start with the
+    // tablet" fits below all the toggles.
+    Surface(modifier.height(38.dp).clickable(onClick = onClick),
         color = if (on) Color(0xFF12301F) else Color(0xFF111A23),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, if (on) Color(0xFF2F7A55) else Color(0xFF2A3A4B))) {
@@ -725,7 +728,8 @@ private fun OverlayToggle(label: String, on: Boolean, modifier: Modifier, onClic
             Icon(if (on) Icons.Filled.CheckCircle else Icons.Filled.AddCircle,
                 contentDescription = if (on) "Shown" else "Hidden", tint = if (on) Color(0xFF34D399) else Color(0xFF52728F))
             Spacer(Modifier.width(8.dp))
-            Text(label, fontSize = 15.sp, color = if (on) Color(0xFFE6EDF5) else Color(0xFF9EAEC0))
+            Text(label, fontSize = 13.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = if (on) Color(0xFFE6EDF5) else Color(0xFF9EAEC0))
         }
     }
 }
