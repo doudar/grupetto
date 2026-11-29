@@ -248,14 +248,15 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         }
                     }
                 } else {
-                    BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, timer, boot, showShifters,
+                    BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, ant,
+                        viewModel.antPlusSupported, timer, boot, showShifters,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
                         watts.isFinite() || cadence.isFinite(),
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
                         onBoot = viewModel::onAutoStartOnBootClicked, onBle = viewModel::onBleTxEnabledClicked,
-                        onDirCon = viewModel::onDirConEnabledClicked, onShifters = viewModel::setShowShifters,
-                        onDialog = { dialog = it }, onAdvanced = { advanced = true }, onStartOverlay = viewModel::startOverlay)
+                        onDirCon = viewModel::onDirConEnabledClicked, onAnt = viewModel::onAntPlusTxEnabledClicked,
+                        onShifters = viewModel::setShowShifters, onDialog = { dialog = it }, onAdvanced = { advanced = true }, onStartOverlay = viewModel::startOverlay)
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Grupetto ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = Color(0xFF9EAEC0),
@@ -415,10 +416,10 @@ private fun TileActionButton(label: String, onClick: () -> Unit, modifier: Modif
 }
 
 @Composable
-private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = 16.sp)
-        Switch(checked, onChange)
+        Text(label, Modifier.weight(1f), fontSize = 16.sp, color = if (enabled) Color.Unspecified else Color(0xFF6B7A8C))
+        Switch(checked, onChange, enabled = enabled)
     }
 }
 
@@ -630,11 +631,11 @@ private fun HeartRateManagerDialog(
 @Composable
 private fun BasicSettings(
     modifier: Modifier, isTread: Boolean, bike: com.spop.poverlay.control.ControlState, appConnected: Boolean, overlayRunning: Boolean,
-    ble: Boolean, dircon: Boolean, timer: Boolean, boot: Boolean, shifters: Boolean,
+    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, timer: Boolean, boot: Boolean, shifters: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?, bikeReporting: Boolean,
     onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
-    onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
+    onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
     onDialog: (String) -> Unit, onAdvanced: () -> Unit, onStartOverlay: () -> Unit,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -683,7 +684,11 @@ private fun BasicSettings(
             SettingsTile("Training apps", Modifier.weight(1f).fillMaxHeight(), Color(0xFF60A5FA)) {
                 SettingSwitch("Bluetooth", ble, onBle)
                 SettingSwitch("Network (DirCon)", dircon, onDirCon)
-                Text("Leave both on. In Zwift, Gregario or any other app, pick the trainer called Grupetto: the app sets ERG or resistance.",
+                // Always shown, so nobody hunts for it: greyed out where the tablet has no ANT+ radio.
+                SettingSwitch("ANT+ broadcast", ant && antSupported, onAnt, enabled = antSupported)
+                if (!antSupported) Text("Not available on this ${if (isTread) "Tread" else "bike"} (no ANT+ radio)",
+                    fontSize = 12.sp, color = Color(0xFF9EAEC0))
+                Text("Leave Bluetooth and DirCon on. In Zwift, Gregario or any other app, pick the trainer called Grupetto: the app sets ERG or resistance.",
                     fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFF9EAEC0))
                 if (bike.connected) {
                     Spacer(Modifier.weight(1f))
