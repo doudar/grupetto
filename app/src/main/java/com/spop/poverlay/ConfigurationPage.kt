@@ -447,11 +447,16 @@ private fun LocationAllTheTime(granted: Boolean, onAllow: () -> Unit) {
             OneLineText("Location allowed all the time", Modifier.weight(1f), Color(0xFFB4C2D1))
         }
     } else {
-        Button(onAllow, Modifier.fillMaxWidth().height(48.dp),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF52728F)),
-            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF2A4056), contentColor = Color(0xFFE6F3FF)),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+        // Set apart from the pairing buttons above: it opens an Android permission page rather than
+        // a Grupetto screen, so it is a smaller outlined button in the warning color.
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onAllow, Modifier.heightIn(min = 40.dp),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24)),
+            colors = ButtonDefaults.outlinedButtonColors(backgroundColor = Color.Transparent, contentColor = Color(0xFFFBBF24)),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+            Icon(Icons.Filled.Info, contentDescription = null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
             OneLineText("Allow all the time location for reconnecting devices", weight = FontWeight.SemiBold)
         }
     }
