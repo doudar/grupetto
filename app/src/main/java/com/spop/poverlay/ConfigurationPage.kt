@@ -78,6 +78,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     var dialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     // Basic settings by default; Advanced holds the rest, one section per page.
     var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // The bike's Back gesture or button leaves Advanced for Basic, rather than leaving settings altogether.
+    androidx.activity.compose.BackHandler(enabled = advanced) { advanced = false }
     var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("trainer") }
     androidx.compose.runtime.LaunchedEffect(dialog) {
         if (dialog == "grupetto-calibration") viewModel.showCalibrationTable()
@@ -122,7 +124,6 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         }
                         Button(viewModel::onRideClicked, Modifier.heightIn(min = 48.dp)) { Text("Ride (hide settings)") }
                     }
-                    if (advanced) TextButton({ advanced = false }, Modifier.padding(start = 12.dp)) { Text("Basic settings") }
                     // Quitting drops the overlay, ERG and every app's connection: name it fully and ask first.
                     TextButton({ dialog = "quit" }, Modifier.padding(start = 12.dp)) { Text("Quit Grupetto") }
                 }
@@ -153,6 +154,12 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     val current = sections.firstOrNull { it.first == section } ?: sections.first()
                     Row(Modifier.weight(2f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // The way back, where the eye goes first: above the sections (the header's small
+                            // "Basic settings" was easy to miss, and with the overlay running it could be crowded out).
+                            OutlinedButton({ advanced = false }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)) {
+                                Text("‹  Back to basic settings", Modifier.fillMaxWidth(), fontSize = 15.sp)
+                            }
                             sections.forEach { (key, label) ->
                                 val selected = key == current.first
                                 TextButton({ section = key }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
