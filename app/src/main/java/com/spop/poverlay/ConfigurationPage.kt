@@ -340,6 +340,10 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
         }
         "quit" -> AlertDialog(
             onDismissRequest = { dialog = null },
+            // A short question: it stretched across the whole 24" screen. The platform's default dialog width (from the
+            // app theme) is the full screen here, so turn it off and cap the width, as SettingsDialog does.
+            modifier = Modifier.widthIn(max = 520.dp),
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
             title = { Text("Quit Grupetto?") },
             text = {
                 Text("The overlay closes, ERG stops, and " +
