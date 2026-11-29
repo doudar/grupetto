@@ -258,8 +258,17 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             lastDeveloperTap = now
                             if (developerTaps >= 5) { developerTaps = 0; dialog = "developer" }
                         }.padding(vertical = 8.dp))
-                    TextButton({ dialog = "about" }, Modifier.height(32.dp), contentPadding = PaddingValues(0.dp)) {
-                        Text(if (release?.isCurrentlyInstalled == false) "New Version Available" else "About & updates", fontSize = 12.sp)
+                    val updateAvailable = release?.isCurrentlyInstalled == false
+                    TextButton(
+                        onClick = { dialog = "about" },
+                        modifier = Modifier.height(32.dp),
+                        colors = if (updateAvailable) ButtonDefaults.textButtonColors(
+                            backgroundColor = Color(0xFFFBBF24),
+                            contentColor = Color.Black
+                        ) else ButtonDefaults.textButtonColors(),
+                        contentPadding = PaddingValues(horizontal = if (updateAvailable) 8.dp else 0.dp)
+                    ) {
+                        Text(if (updateAvailable) "New Version Available" else "About & updates", fontSize = 12.sp)
                     }
                     CoffeeLink(Modifier.padding(start = 8.dp))
                 }
