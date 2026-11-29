@@ -90,8 +90,8 @@ object HeartRateManager {
     val zone23: StateFlow<Int?> = _zone23
     val zone34: StateFlow<Int?> = _zone34
     val zone45: StateFlow<Int?> = _zone45
-    // Zones belong to the selected monitor, so each rider's strap uses that rider's zones. Null when
-    // no monitor is selected: the shared default zones are shown and edited then.
+    // Zones belong to the connected monitor, so each rider's strap uses that rider's zones. Null while
+    // no monitor is connected: the shared default zones are used, shown and edited then.
     private val _zoneOwner = MutableStateFlow<String?>(null)
     val zoneOwner: StateFlow<String?> = _zoneOwner
     private val _heartRateZones = MutableStateFlow<List<Int>?>(null)
@@ -150,7 +150,6 @@ object HeartRateManager {
             stopped.set(false)
             loadSavedDevices()
             selectedAddress = prefs?.getString(PrefSelectedDevice, null)
-            loadHeartRateZones()
             if (!manualDisconnectRequested) {
                 selectedAddress?.let { connectToAddress(it) }
             }
@@ -173,6 +172,7 @@ object HeartRateManager {
     private fun clearConnectionState() {
         _heartRate.value = null
         _connectedDevice.value = null
+        loadHeartRateZones()
         lastHeartRateAtMs = 0L
         lastConnectedAtMs = 0L
     }
@@ -203,9 +203,9 @@ object HeartRateManager {
     private fun readZone(base: String, default: Int, owner: String?): Int =
         owner?.let { readIntOrNull(zoneKey(base, it)) } ?: readIntOrNull(base) ?: default
 
-    /** Shows the zones of the selected monitor; called whenever the selected monitor changes. */
+    /** Uses the zones of the connected monitor; called whenever it connects or disconnects. */
     private fun loadHeartRateZones() {
-        val owner = selectedAddress
+        val owner = _connectedDevice.value?.address
         _zone12.value = readZone(PrefZone12, DefaultZone12, owner)
         _zone23.value = readZone(PrefZone23, DefaultZone23, owner)
         _zone34.value = readZone(PrefZone34, DefaultZone34, owner)
@@ -215,19 +215,19 @@ object HeartRateManager {
     }
 
     /**
-     * Saves zones edited for [owner] (a monitor address, or null for the shared default). If another
-     * monitor has been selected since the edit began, the edit is dropped, so one rider's numbers can
-     * never be saved to another rider's monitor.
+     * Saves zones edited for [owner] (a monitor address, or null for the shared default). If a
+     * different monitor (or none) has connected since the edit began, the edit is dropped, so one
+     * rider's numbers can never be saved to another rider's monitor or to the defaults.
      */
     @Synchronized
     fun setHeartRateZonesFor(owner: String?, zone12: Int?, zone23: Int?, zone34: Int?, zone45: Int?) {
-        if (owner != selectedAddress) return
+        if (owner != _connectedDevice.value?.address) return
         setHeartRateZones(zone12, zone23, zone34, zone45)
     }
 
-    /** Saves zones for the selected monitor, or as the shared default when none is selected. */
+    /** Saves zones for the connected monitor, or as the shared default when none is connected. */
     fun setHeartRateZones(zone12: Int?, zone23: Int?, zone34: Int?, zone45: Int?) {
-        val owner = selectedAddress
+        val owner = _connectedDevice.value?.address
         prefs?.edit {
             if (zone12 != null) putInt(zoneKey(PrefZone12, owner), zone12) else remove(zoneKey(PrefZone12, owner))
             if (zone23 != null) putInt(zoneKey(PrefZone23, owner), zone23) else remove(zoneKey(PrefZone23, owner))
@@ -351,7 +351,6 @@ object HeartRateManager {
         manualDisconnectRequested = false
         saveDevice(device)
         selectedAddress = device.address
-        loadHeartRateZones()
         // Further scan results would otherwise restart this connection attempt.
         stopDiscovery()
         connectToAddress(device.address)
@@ -362,7 +361,6 @@ object HeartRateManager {
         manualDisconnectRequested = true
         stopDiscovery()
         selectedAddress = null
-        loadHeartRateZones()
         prefs?.edit { remove(PrefSelectedDevice) }
         releaseCurrentGatt()
         _status.value = "Heart-rate monitor disconnected"
@@ -381,7 +379,6 @@ object HeartRateManager {
         }
         if (selectedAddress == address) {
             selectedAddress = null
-            loadHeartRateZones()
             releaseCurrentGatt()
             _status.value = "No heart-rate monitor selected"
         }
@@ -429,7 +426,6 @@ object HeartRateManager {
         // Exact MAC match
         if (_savedDevices.value.any { it.address == address }) {
             selectedAddress = address
-            loadHeartRateZones()
             connectToAddress(address)
             stopDiscovery()
             return true
@@ -443,7 +439,6 @@ object HeartRateManager {
             } ?: return false
             updateSavedDeviceAddress(oldAddress = matched.address, newAddress = address, name = deviceName)
             selectedAddress = address
-            loadHeartRateZones()
             connectToAddress(address)
             stopDiscovery()
             return true
@@ -532,6 +527,7 @@ object HeartRateManager {
                             lastConnectedAtMs = monotonicTimeMs()
                             val name = info.name ?: prefs?.getString(PrefNamePrefix + info.address, null)
                             _connectedDevice.value = info.copy(name = name)
+                            loadHeartRateZones()
                             _status.value = "Connected · waiting for heart rate"
                         }
                         BluetoothProfile.STATE_DISCONNECTED -> {
