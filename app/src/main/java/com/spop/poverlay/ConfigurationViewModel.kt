@@ -47,8 +47,8 @@ class ConfigurationViewModel(
     val requestBluetoothPermissions = MutableLiveData<Array<String>>()
     val requestIgnoreBatteryOptimizations = MutableLiveData<Unit>()
     val requestBackgroundLocationPermission = MutableLiveData<Unit>()
-    /** Opens Android's location permission page for this app (true) or its app settings (false). */
-    val openLocationPermission = MutableLiveData<Boolean>()
+    /** Opens Android's location permission page for this app. */
+    val openLocationPermission = MutableLiveData<Unit>()
 
     private val _backgroundLocationGranted = MutableStateFlow(hasBackgroundLocationPermission())
     val backgroundLocationGranted: StateFlow<Boolean> = _backgroundLocationGranted
@@ -326,13 +326,12 @@ class ConfigurationViewModel(
     }
 
     /**
-     * The "Allow all the time location" switch. Turning it on goes to Android's location page,
-     * where "Allow all the time" is chosen. An app cannot take a permission away itself, so turning
-     * it off opens the app's settings instead, where location can be lowered.
+     * The "Allow all the time location" button, shown while that permission is missing: goes to
+     * Android's location page, where "Allow all the time" is chosen.
      */
-    fun onAllowLocationAllTheTimeClicked(isChecked: Boolean) {
+    fun onAllowLocationAllTheTimeClicked() {
         if (isPreview) return
-        openLocationPermission.value = isChecked
+        openLocationPermission.value = Unit
     }
 
     fun onBackgroundLocationPermissionResult(granted: Boolean) {

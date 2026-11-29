@@ -425,14 +425,35 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     }
 }
 
-/** A switch whose label always stays on one line: the text shrinks (down to 10 sp) until it fits. */
+/** One line of text that shrinks (down to 10 sp) until it fits the width it is given. */
 @Composable
-private fun OneLineSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    var fontSize by remember(label) { mutableStateOf(14f) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = fontSize.sp, maxLines = 1, softWrap = false,
-            onTextLayout = { if (it.didOverflowWidth && fontSize > 10f) fontSize -= 0.5f })
-        Switch(checked, onChange)
+private fun OneLineText(text: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified, weight: FontWeight? = null) {
+    var fontSize by remember(text) { mutableStateOf(14f) }
+    Text(text, modifier, color = color, fontSize = fontSize.sp, fontWeight = weight, maxLines = 1, softWrap = false,
+        onTextLayout = { if (it.didOverflowWidth && fontSize > 10f) fontSize -= 0.5f })
+}
+
+/**
+ * "Allow all the time" location, which saved sensors need to reconnect in the background: a button
+ * while it is missing, and a confirmation once it is granted. An app cannot take the permission
+ * away itself, so there is nothing to switch off here.
+ */
+@Composable
+private fun LocationAllTheTime(granted: Boolean, onAllow: () -> Unit) {
+    if (granted) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF34D399))
+            Spacer(Modifier.width(8.dp))
+            OneLineText("Location allowed all the time", Modifier.weight(1f), Color(0xFFB4C2D1))
+        }
+    } else {
+        Button(onAllow, Modifier.fillMaxWidth().height(48.dp),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF52728F)),
+            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF2A4056), contentColor = Color(0xFFE6F3FF)),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+            OneLineText("Allow all the time location for reconnecting devices", weight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -649,7 +670,7 @@ private fun BasicSettings(
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?, bikeReporting: Boolean,
     onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
-    onBackgroundLocation: (Boolean) -> Unit,
+    onBackgroundLocation: () -> Unit,
     onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
     onDialog: (String) -> Unit, onAdvanced: () -> Unit, onStartOverlay: () -> Unit,
 ) {
@@ -720,7 +741,7 @@ private fun BasicSettings(
                 TileActionButton(if (powerMeter == null) "Pair a power meter" else "Power meters", { onDialog("power") })
                 // Without it Android hides Bluetooth sensors from Grupetto while it is in the background,
                 // so saved sensors only reconnect with the settings screen open.
-                OneLineSwitch("Allow all the time location for reconnecting devices", backgroundLocation, onBackgroundLocation)
+                LocationAllTheTime(backgroundLocation, onBackgroundLocation)
                 Spacer(Modifier.weight(1f))
                 TileActionButton("Advanced settings", onAdvanced)
             }

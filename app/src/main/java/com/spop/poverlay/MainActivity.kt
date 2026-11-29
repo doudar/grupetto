@@ -82,8 +82,8 @@ class MainActivity : ComponentActivity() {
         viewModel.requestBackgroundLocationPermission.observe(this) {
             requestBackgroundLocationPermission()
         }
-        viewModel.openLocationPermission.observe(this) { allow ->
-            if (allow) openLocationPermissionPage() else openAppSettings()
+        viewModel.openLocationPermission.observe(this) {
+            openLocationPermissionPage()
         }
         viewModel.infoPopup.observe(this) {
             Toast.makeText(
