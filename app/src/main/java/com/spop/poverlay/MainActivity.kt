@@ -82,6 +82,9 @@ class MainActivity : ComponentActivity() {
         viewModel.requestBackgroundLocationPermission.observe(this) {
             requestBackgroundLocationPermission()
         }
+        viewModel.openLocationPermission.observe(this) { allow ->
+            if (allow) openLocationPermissionPage() else openAppSettings()
+        }
         viewModel.infoPopup.observe(this) {
             Toast.makeText(
                 this,
@@ -204,6 +207,42 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(RequestPermission()) { granted ->
             viewModel.onBackgroundLocationPermissionResult(granted)
         }
+
+    private var locationPageRequestedAt = 0L
+
+    // Asking for background location on its own, once "while using the app" is granted, opens this
+    // app's location page, which has "Allow all the time".
+    private val locationPageRequest =
+        registerForActivityResult(RequestPermission()) { granted ->
+            viewModel.onResume()
+            // Some builds answer at once without showing the page; open the app's settings then.
+            val answeredInstantly = android.os.SystemClock.elapsedRealtime() - locationPageRequestedAt < 700
+            if (!granted && answeredInstantly) openAppSettings()
+        }
+
+    // Android only offers "Allow all the time" after "while using the app" has been granted.
+    private val foregroundLocationRequest =
+        registerForActivityResult(RequestPermission()) { granted ->
+            viewModel.onResume()
+            if (granted) openLocationPermissionPage()
+        }
+
+    private fun openLocationPermissionPage() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val foreground = androidx.core.content.ContextCompat.checkSelfPermission(
+            this, android.Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!foreground) {
+            foregroundLocationRequest.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            return
+        }
+        locationPageRequestedAt = android.os.SystemClock.elapsedRealtime()
+        locationPageRequest.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
+
+    private fun openAppSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
 
     private fun requestScreenPermission() = Intent(
         "android.settings.action.MANAGE_OVERLAY_PERMISSION",
