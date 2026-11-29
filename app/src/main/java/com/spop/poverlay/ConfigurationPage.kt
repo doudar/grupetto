@@ -250,11 +250,13 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                 } else {
                     BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, ant,
                         viewModel.antPlusSupported, timer, boot, showShifters,
+                        background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
                         watts.isFinite() || cadence.isFinite(),
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
-                        onBoot = viewModel::onAutoStartOnBootClicked, onBle = viewModel::onBleTxEnabledClicked,
+                        onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
+                        onBle = viewModel::onBleTxEnabledClicked,
                         onDirCon = viewModel::onDirConEnabledClicked, onAnt = viewModel::onAntPlusTxEnabledClicked,
                         onShifters = viewModel::setShowShifters, onDialog = { dialog = it }, onAdvanced = { advanced = true }, onStartOverlay = viewModel::startOverlay)
                 }
@@ -420,6 +422,43 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), fontSize = 16.sp, color = if (enabled) Color.Unspecified else Color(0xFF6B7A8C))
         Switch(checked, onChange, enabled = enabled)
+    }
+}
+
+/** One line of text that shrinks (down to 10 sp) until it fits the width it is given. */
+@Composable
+private fun OneLineText(text: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified, weight: FontWeight? = null) {
+    var fontSize by remember(text) { mutableStateOf(14f) }
+    Text(text, modifier, color = color, fontSize = fontSize.sp, fontWeight = weight, maxLines = 1, softWrap = false,
+        onTextLayout = { if (it.didOverflowWidth && fontSize > 10f) fontSize -= 0.5f })
+}
+
+/**
+ * "Allow all the time" location, which saved sensors need to reconnect in the background: a button
+ * while it is missing, and a confirmation once it is granted. An app cannot take the permission
+ * away itself, so there is nothing to switch off here.
+ */
+@Composable
+private fun LocationAllTheTime(granted: Boolean, onAllow: () -> Unit) {
+    if (granted) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF34D399))
+            Spacer(Modifier.width(8.dp))
+            OneLineText("Location allowed all the time", Modifier.weight(1f), Color(0xFFB4C2D1))
+        }
+    } else {
+        // Set apart from the pairing buttons above: it opens an Android permission page rather than
+        // a Grupetto screen, so it is a smaller outlined button in the warning color.
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onAllow, Modifier.heightIn(min = 40.dp),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24)),
+            colors = ButtonDefaults.outlinedButtonColors(backgroundColor = Color.Transparent, contentColor = Color(0xFFFBBF24)),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+            Icon(Icons.Filled.Info, contentDescription = null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            OneLineText("Allow all the time location for reconnecting devices", weight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -632,9 +671,11 @@ private fun HeartRateManagerDialog(
 private fun BasicSettings(
     modifier: Modifier, isTread: Boolean, bike: com.spop.poverlay.control.ControlState, appConnected: Boolean, overlayRunning: Boolean,
     ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, timer: Boolean, boot: Boolean, shifters: Boolean,
+    backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?, bikeReporting: Boolean,
     onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
+    onBackgroundLocation: () -> Unit,
     onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
     onDialog: (String) -> Unit, onAdvanced: () -> Unit, onStartOverlay: () -> Unit,
 ) {
@@ -703,6 +744,9 @@ private fun BasicSettings(
                 SensorSummary("Power meter (optional)", powerMeter ?: "None · using the bike's power",
                     meterWatts?.let { "${it.coerceAtLeast(0)} W" } ?: "—", Color(0xFFFBBF24))
                 TileActionButton(if (powerMeter == null) "Pair a power meter" else "Power meters", { onDialog("power") })
+                // Without it Android hides Bluetooth sensors from Grupetto while it is in the background,
+                // so saved sensors only reconnect with the settings screen open.
+                LocationAllTheTime(backgroundLocation, onBackgroundLocation)
                 Spacer(Modifier.weight(1f))
                 TileActionButton("Advanced settings", onAdvanced)
             }

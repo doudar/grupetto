@@ -82,6 +82,9 @@ class MainActivity : ComponentActivity() {
         viewModel.requestBackgroundLocationPermission.observe(this) {
             requestBackgroundLocationPermission()
         }
+        viewModel.openLocationPermission.observe(this) {
+            openLocationPermissionPage()
+        }
         viewModel.infoPopup.observe(this) {
             Toast.makeText(
                 this,
@@ -204,6 +207,48 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(RequestPermission()) { granted ->
             viewModel.onBackgroundLocationPermissionResult(granted)
         }
+
+    private var locationRequestedAt = 0L
+
+    // A request that comes back within this time showed no dialog: Android answers at once when the
+    // permission was denied permanently, or when a build will not show the location page.
+    private fun answeredWithoutDialog() = android.os.SystemClock.elapsedRealtime() - locationRequestedAt < 700
+
+    // Asking for background location on its own, once "while using the app" is granted, opens this
+    // app's location page, which has "Allow all the time".
+    private val locationPageRequest =
+        registerForActivityResult(RequestPermission()) { granted ->
+            viewModel.onResume()
+            if (!granted && answeredWithoutDialog()) requestBackgroundLocationPermission()
+        }
+
+    // Android only offers "Allow all the time" after "while using the app" has been granted.
+    private val foregroundLocationRequest =
+        registerForActivityResult(RequestPermission()) { granted ->
+            viewModel.onResume()
+            when {
+                granted -> openLocationPermissionPage()
+                // Denied twice: Android no longer asks, so location can only be allowed in settings.
+                answeredWithoutDialog() -> requestBackgroundLocationPermission()
+            }
+        }
+
+    /**
+     * Takes the person to "Allow all the time" location as directly as Android allows. Falls back to
+     * [requestBackgroundLocationPermission], the settings route that Start with the tablet uses.
+     */
+    private fun openLocationPermissionPage() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val foreground = androidx.core.content.ContextCompat.checkSelfPermission(
+            this, android.Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        locationRequestedAt = android.os.SystemClock.elapsedRealtime()
+        if (!foreground) {
+            foregroundLocationRequest.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        } else {
+            locationPageRequest.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }
+    }
 
     private fun requestScreenPermission() = Intent(
         "android.settings.action.MANAGE_OVERLAY_PERMISSION",
