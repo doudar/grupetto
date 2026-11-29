@@ -17,7 +17,7 @@ import org.junit.Test
 class HeartRateZoneSettingsTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun zoneLabelsUseSupportedTextAndKeepEditableBoundaries() {
+    @Test fun zoneLabelsUseSupportedTextAndKeypadEditsBoundaries() {
         var updated: List<Int?>? = null
         compose.setContent { MaterialTheme(typography = Typography) { Column {
             HeartRateZoneSettings(listOf(108, 126, 144, 162)) { updated = it }
@@ -25,10 +25,19 @@ class HeartRateZoneSettingsTest {
         listOf("1 to 2", "2 to 3", "3 to 4", "4 to 5").forEach {
             compose.onNodeWithText(it).assertIsDisplayed()
         }
-        compose.onNodeWithText("1 to 2").performTextReplacement("115")
-        compose.runOnIdle { assertEquals(listOf(115, 126, 144, 162), updated) }
-        compose.onNodeWithText("1 to 2").performTextClearance()
+        // Keys are found by tag: a box showing "1" would also match the text "1".
+        fun key(k: String) = compose.onNodeWithTag("zoneKey_$k").performClick()
+        compose.onNodeWithText("1 to 2").performClick()
+        repeat(3) { key("Del") }
         compose.runOnIdle { assertEquals(listOf(null, 126, 144, 162), updated) }
+        listOf("1", "1", "5").forEach { key(it) }
+        compose.runOnIdle { assertEquals(listOf(115, 126, 144, 162), updated) }
+        key("Del")
+        compose.runOnIdle { assertEquals(listOf(11, 126, 144, 162), updated) }
+        key("5")
+        // Done recalculates every other boundary from the one that changed (115 at 60%).
+        key("Done")
+        compose.runOnIdle { assertEquals(listOf(115, 134, 153, 173), updated) }
     }
 
     @Test fun boundariesWrapIntoTwoRowsOnNarrowDialogsAndStayInOneRowWhenWide() {
@@ -45,6 +54,11 @@ class HeartRateZoneSettingsTest {
         assertEquals(bounds("1 to 2").top, bounds("2 to 3").top, 0f)
         assertEquals(bounds("3 to 4").top, bounds("4 to 5").top, 0f)
         assertTrue(bounds("3 to 4").top >= bounds("1 to 2").bottom)
+        // Picking a boundary shows the keypad; on a narrow dialog its keys wrap and stay usable.
+        compose.onNodeWithText("1 to 2").performClick()
+        listOf("1", "0", "Del", "Done").forEach {
+            compose.onNodeWithTag("zoneKey_$it").assertIsDisplayed().assertWidthIsAtLeast(48.dp)
+        }
         compose.runOnIdle { width.value = 560.dp }
         val firstTop = bounds("1 to 2").top
         listOf("2 to 3", "3 to 4", "4 to 5").forEach {
