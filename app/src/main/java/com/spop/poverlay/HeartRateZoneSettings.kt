@@ -104,21 +104,33 @@ internal fun HeartRateZoneSettings(stored: List<Int?>, onChange: (List<Int?>) ->
         }
     }
     if (selectedIndex >= 0) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Del", "Done").forEach { key ->
-                Box(
-                    Modifier.weight(1f).height(44.dp)
-                        .testTag("zoneKey_$key")
-                        .border(1.dp, IdleBorder, RoundedCornerShape(8.dp))
-                        .clickable {
-                            when (key) {
-                                "Del" -> backspace()
-                                "Done" -> commit(selectedIndex)
-                                else -> typeDigit(key[0])
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) { Text(key, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+        // One row on a wide dialog; on narrower ones the keys wrap so each stays a usable size.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val perRow = when {
+                maxWidth >= 560.dp -> 12
+                maxWidth >= 320.dp -> 6
+                else -> 4
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Del", "Done").chunked(perRow).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        row.forEach { key ->
+                            Box(
+                                Modifier.weight(1f).height(44.dp)
+                                    .testTag("zoneKey_$key")
+                                    .border(1.dp, IdleBorder, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        when (key) {
+                                            "Del" -> backspace()
+                                            "Done" -> commit(selectedIndex)
+                                            else -> typeDigit(key[0])
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) { Text(key, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                        }
+                    }
+                }
             }
         }
     }

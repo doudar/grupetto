@@ -54,6 +54,11 @@ class HeartRateZoneSettingsTest {
         assertEquals(bounds("1 to 2").top, bounds("2 to 3").top, 0f)
         assertEquals(bounds("3 to 4").top, bounds("4 to 5").top, 0f)
         assertTrue(bounds("3 to 4").top >= bounds("1 to 2").bottom)
+        // Picking a boundary shows the keypad; on a narrow dialog its keys wrap and stay usable.
+        compose.onNodeWithText("1 to 2").performClick()
+        listOf("1", "0", "Del", "Done").forEach {
+            compose.onNodeWithTag("zoneKey_$it").assertIsDisplayed().assertWidthIsAtLeast(48.dp)
+        }
         compose.runOnIdle { width.value = 560.dp }
         val firstTop = bounds("1 to 2").top
         listOf("2 to 3", "3 to 4", "4 to 5").forEach {
