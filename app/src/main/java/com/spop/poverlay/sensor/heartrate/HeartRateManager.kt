@@ -90,6 +90,10 @@ object HeartRateManager {
     val zone23: StateFlow<Int?> = _zone23
     val zone34: StateFlow<Int?> = _zone34
     val zone45: StateFlow<Int?> = _zone45
+    // Zones belong to the connected monitor, so each rider's strap uses that rider's zones. Null while
+    // no monitor is connected: the shared default zones are used, shown and edited then.
+    private val _zoneOwner = MutableStateFlow<String?>(null)
+    val zoneOwner: StateFlow<String?> = _zoneOwner
     private val _heartRateZones = MutableStateFlow<List<Int>?>(null)
     val heartRateZones: StateFlow<List<Int>?> = _heartRateZones
 
@@ -168,6 +172,7 @@ object HeartRateManager {
     private fun clearConnectionState() {
         _heartRate.value = null
         _connectedDevice.value = null
+        loadHeartRateZones()
         lastHeartRateAtMs = 0L
         lastConnectedAtMs = 0L
     }
@@ -191,20 +196,43 @@ object HeartRateManager {
         return if (sharedPrefs.contains(key)) sharedPrefs.getInt(key, 0) else null
     }
 
+    /** A monitor's own key for a zone setting; the plain key holds the shared default zones. */
+    private fun zoneKey(base: String, address: String?) = if (address == null) base else "${base}_$address"
+
+    // The selected monitor's own zones, else the shared default zones, else the built-in defaults.
+    private fun readZone(base: String, default: Int, owner: String?): Int =
+        owner?.let { readIntOrNull(zoneKey(base, it)) } ?: readIntOrNull(base) ?: default
+
+    /** Uses the zones of the connected monitor; called whenever it connects or disconnects. */
     private fun loadHeartRateZones() {
-        _zone12.value = readIntOrNull(PrefZone12) ?: DefaultZone12
-        _zone23.value = readIntOrNull(PrefZone23) ?: DefaultZone23
-        _zone34.value = readIntOrNull(PrefZone34) ?: DefaultZone34
-        _zone45.value = readIntOrNull(PrefZone45) ?: DefaultZone45
+        val owner = _connectedDevice.value?.address
+        _zone12.value = readZone(PrefZone12, DefaultZone12, owner)
+        _zone23.value = readZone(PrefZone23, DefaultZone23, owner)
+        _zone34.value = readZone(PrefZone34, DefaultZone34, owner)
+        _zone45.value = readZone(PrefZone45, DefaultZone45, owner)
+        _zoneOwner.value = owner
         updateHeartRateZones()
     }
 
+    /**
+     * Saves zones edited for [owner] (a monitor address, or null for the shared default). If a
+     * different monitor (or none) has connected since the edit began, the edit is dropped, so one
+     * rider's numbers can never be saved to another rider's monitor or to the defaults.
+     */
+    @Synchronized
+    fun setHeartRateZonesFor(owner: String?, zone12: Int?, zone23: Int?, zone34: Int?, zone45: Int?) {
+        if (owner != _connectedDevice.value?.address) return
+        setHeartRateZones(zone12, zone23, zone34, zone45)
+    }
+
+    /** Saves zones for the connected monitor, or as the shared default when none is connected. */
     fun setHeartRateZones(zone12: Int?, zone23: Int?, zone34: Int?, zone45: Int?) {
+        val owner = _connectedDevice.value?.address
         prefs?.edit {
-            if (zone12 != null) putInt(PrefZone12, zone12) else remove(PrefZone12)
-            if (zone23 != null) putInt(PrefZone23, zone23) else remove(PrefZone23)
-            if (zone34 != null) putInt(PrefZone34, zone34) else remove(PrefZone34)
-            if (zone45 != null) putInt(PrefZone45, zone45) else remove(PrefZone45)
+            if (zone12 != null) putInt(zoneKey(PrefZone12, owner), zone12) else remove(zoneKey(PrefZone12, owner))
+            if (zone23 != null) putInt(zoneKey(PrefZone23, owner), zone23) else remove(zoneKey(PrefZone23, owner))
+            if (zone34 != null) putInt(zoneKey(PrefZone34, owner), zone34) else remove(zoneKey(PrefZone34, owner))
+            if (zone45 != null) putInt(zoneKey(PrefZone45, owner), zone45) else remove(zoneKey(PrefZone45, owner))
         }
         _zone12.value = zone12
         _zone23.value = zone23
@@ -346,6 +374,7 @@ object HeartRateManager {
         p.edit {
             putStringSet(PrefSavedDevices, saved)
             remove(PrefNamePrefix + address)
+            for (base in listOf(PrefZone12, PrefZone23, PrefZone34, PrefZone45)) remove(zoneKey(base, address))
             if (selectedAddress == address) remove(PrefSelectedDevice)
         }
         if (selectedAddress == address) {
@@ -430,6 +459,13 @@ object HeartRateManager {
             putString(PrefNamePrefix + newAddress, name)
             if (wasSelected) putString(PrefSelectedDevice, newAddress)
         }
+        // The same strap under a new address keeps its zones.
+        p.edit {
+            for (base in listOf(PrefZone12, PrefZone23, PrefZone34, PrefZone45)) {
+                if (p.contains(zoneKey(base, oldAddress))) putInt(zoneKey(base, newAddress), p.getInt(zoneKey(base, oldAddress), 0))
+                remove(zoneKey(base, oldAddress))
+            }
+        }
         Timber.i("HR device name-matched '%s': updated address %s → %s", name, oldAddress, newAddress)
         loadSavedDevices()
         pruneDiscovered()
@@ -491,6 +527,7 @@ object HeartRateManager {
                             lastConnectedAtMs = monotonicTimeMs()
                             val name = info.name ?: prefs?.getString(PrefNamePrefix + info.address, null)
                             _connectedDevice.value = info.copy(name = name)
+                            loadHeartRateZones()
                             _status.value = "Connected · waiting for heart rate"
                         }
                         BluetoothProfile.STATE_DISCONNECTED -> {
