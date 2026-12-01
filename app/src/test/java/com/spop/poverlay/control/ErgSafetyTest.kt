@@ -104,6 +104,25 @@ class ErgSafetyTest {
         assertEquals(expected.toDouble(), resistance.toDouble(), 1.0)
     }
 
+    @Test fun dropFollowsTheMostRecentRecoveryCadence() {
+        // Nov 8: warm-up at 88 rpm at 165 W, then efforts and recoveries all at 72 rpm. The ten-minute
+        // median kept sizing recoveries for 86-87 rpm (L44-45 where ~L50 held 165 W) and undershot by
+        // 38-46 W; the drop now uses the last recovery's 72 rpm.
+        ride(20_000, 88f)
+        assertTrue(control.localErg(165)); ride(60_000, 88f)
+        assertTrue(control.localErg(296)); ride(30_000, 72f)
+        assertTrue(control.localErg(165)); ride(60_000, 72f)
+        assertTrue(control.localErg(362)); ride(30_000, 72f)
+        assertTrue(control.localErg(165)); ride(1_000, 72f)
+        val jump = lines.last { "target from=362 to=165" in it }
+        assertTrue(jump, "cadSrc=held" in jump || "cadSrc=avg5s" in jump)
+        val used = Regex("cadUsed=([0-9.]+)").find(jump)!!.groupValues[1].toFloat()
+        assertEquals(72.0, used.toDouble(), 1.0)
+        val expected = control.powerModel.nearestLevelFor(165f, 72f)!!
+        ride(4_000, 72f)
+        assertEquals(expected.toDouble(), resistance.toDouble(), 1.0)
+    }
+
     @Test fun dropAfterA102RpmEffortStillUsesHeldCadence() {
         // Nov 3: 362 W spun at 102 rpm, recovery settles to 88. With an 8 rpm allowance the drop was
         // floored at 94 rpm, a level light (dip to ~150 W); 15 rpm lets the held 88 rpm through.
