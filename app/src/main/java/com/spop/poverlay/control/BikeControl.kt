@@ -150,6 +150,17 @@ class BikeControl(
             gain = if (gain.isFinite()) gain.coerceIn(.001f, .03f) else .007f)
     }
 
+    /**
+     * Step the ramp speed to the next preset (see [nextRampRate]) without touching the other tuning.
+     * Takes effect on the next ramp tick, so it can be changed mid-ride from the overlay.
+     */
+    @Synchronized fun cycleRampRate(): Int {
+        val next = nextRampRate(state.value.rampRate)
+        tune(state.value.shiftSize, state.value.gain, rampRate = next)
+        trace?.invoke("tune rampRate=$next/s source=overlay")
+        return next
+    }
+
     @Synchronized fun acceptSample(value: BikeSample?) {
         if (!supported) return
         if (value == null || !value.power.isFinite() || value.power < 0 ||
@@ -617,11 +628,16 @@ class BikeControl(
         const val RESISTANCE_RATE = 3f
         // Highest level a modeled jump may target; the fit covers levels 18-63.
         const val FEED_FORWARD_MAX_LEVEL = 75
-        // Modeled jumps ramp at 10 levels/s by default, one level per 100 ms tick (43% -> 58% in 1.5 s).
-        // How abrupt a jump should feel is a rider preference, so the rate is adjustable (3-20 levels/s).
-        const val RAMP_RATE_DEFAULT = 10
+        // Modeled jumps ramp at 15 levels/s by default (345 W reached in about 2.5 s, the motor at its level in
+        // about 1.1 s; 10/s felt slow on efforts). How abrupt a jump should feel is a rider preference, so the rate
+        // is adjustable (3-20 levels/s) and the overlay's ramp chip steps through RAMP_RATE_PRESETS.
+        const val RAMP_RATE_DEFAULT = 15
         const val RAMP_RATE_MIN = 3
         const val RAMP_RATE_MAX = 20
+        // Ramp speeds the overlay's ramp chip steps through on each tap, slowest first.
+        val RAMP_RATE_PRESETS = intArrayOf(10, 12, 15, 20)
+        /** The next preset above [current], wrapping to the slowest; a slider value between presets goes up to the next one. */
+        fun nextRampRate(current: Int): Int = RAMP_RATE_PRESETS.firstOrNull { it > current } ?: RAMP_RATE_PRESETS.first()
         const val RAMP_TICK_MS = 100L
         const val RAMP_ECHO_LAG_LEVELS = 5
         // ERG holds within half a resistance level's watts, never less than 3 W.
