@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,8 @@ fun OverlayMinimizedContent(
     showHeartRateField: Boolean = true,
     /** The flywheel temperature chip's text, when switched on in settings (null text: the bike isn't reporting power). */
     flywheelLabel: kotlinx.coroutines.flow.Flow<String?>? = null,
+    rampLabel: String? = null,
+    onRampTap: () -> Unit = {},
     heartRateColor: Color,
     contentAlpha: Float,
     timerLabel: String,
@@ -130,6 +133,20 @@ fun OverlayMinimizedContent(
             )
         }
 
+        if (rampLabel != null) {
+            // Tap to step the ERG ramp speed mid-ride (opening settings would leave the ride).
+            Spacer(modifier = Modifier.width(6.dp))
+            val rampTap by androidx.compose.runtime.rememberUpdatedState(onRampTap)
+            Text(
+                rampLabel,
+                color = Color(0xFF6EE7B7),
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .background(Color(0x5552728F), RoundedCornerShape(6.dp))
+                    .pointerInput(Unit) { detectTapGestures(onTap = { rampTap() }) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
         if (flywheelLabel != null) FlywheelChip(flywheelLabel)
         Spacer(modifier = Modifier.width(6.dp))
         Icon(

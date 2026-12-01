@@ -13,7 +13,7 @@ class BikeControlTest {
         writes.add(it)
         if (writeSucceeds && !holdEcho) resistance = it
         writeSucceeds
-    }
+    }.atTestRamp()
     private fun sample(power: Float = 100f, cadence: Float = 80f, elapsed: Long = 200) {
         now += elapsed
         control.acceptSample(BikeSample(power, cadence, resistance, now))
@@ -24,6 +24,10 @@ class BikeControlTest {
     private fun acquire() { pedal(100f, 80f); assertEquals(1, command(0).result) }
     /** Steady pedaling past the spin-up window, so modeled jumps are allowed. */
     private fun pedal(power: Float = 168f, cadence: Float = 90f) = repeat(80) { sample(power, cadence) }
+
+    @Test fun defaultRampIsFifteenPerSecond() {
+        assertEquals(15, BikeControl(true, { now }) { true }.state.value.rampRate)
+    }
 
     @Test fun requiresFreshConnectedHardware() {
         assertEquals(4, command(0).result)
@@ -407,7 +411,7 @@ class BikeControlTest {
         assertEquals(listOf(45, 46, 47), writes)
     }
     @Test fun rampSpeedIsAdjustableAndClamped() {
-        assertEquals(BikeControl.RAMP_RATE_DEFAULT, control.state.value.rampRate)
+        assertEquals(10, control.state.value.rampRate)   // pinned by atTestRamp()
         control.tune(2, .007f, rampRate = 15)
         assertEquals(15, control.state.value.rampRate)
         control.tune(2, .007f, rampRate = 100)
@@ -417,6 +421,36 @@ class BikeControlTest {
         // Other tuning keeps the chosen ramp speed.
         control.tune(2, .007f, rampRate = 12); control.tune(3, .01f)
         assertEquals(12, control.state.value.rampRate)
+    }
+    @Test fun overlayRampChipStepsThroughPresetsAndWraps() {
+        assertEquals(12, BikeControl.nextRampRate(10))
+        assertEquals(15, BikeControl.nextRampRate(12))
+        assertEquals(20, BikeControl.nextRampRate(15))
+        assertEquals(10, BikeControl.nextRampRate(20))
+        // A slider value between presets goes up to the next preset; one below all of them to the slowest.
+        assertEquals(15, BikeControl.nextRampRate(13))
+        assertEquals(10, BikeControl.nextRampRate(3))
+        control.tune(4, .01f, 15, 1f, rampRate = 12)
+        assertEquals(15, control.cycleRampRate())
+        val s = control.state.value
+        assertEquals(15, s.rampRate)
+        // Only the ramp speed changes.
+        assertEquals(listOf(4, 15), listOf(s.shiftSize, s.wattsPerShift))
+        assertEquals(.01f, s.gain, 0f); assertEquals(1f, s.inclineSensitivity, 0f)
+    }
+    @Test fun rampSpeedChangedMidRampAppliesOnTheNextTick() {
+        resistance = 44
+        pedal()
+        assertTrue(control.localErg(260))
+        sample(168f, 90f)
+        now += 100; control.tick()
+        val before = writes.size
+        // 10 -> 12 -> 15 -> 20: now two levels per 100 ms tick.
+        repeat(3) { control.cycleRampRate() }
+        assertEquals(20, control.state.value.rampRate)
+        val last = writes.last()
+        now += 100; control.tick()
+        assertTrue("expected a 2-level step at 20/s after $before writes, got $writes", writes.last() - last == 2)
     }
     @Test fun slowerRampMovesHalfALevelPerTick() {
         resistance = 44

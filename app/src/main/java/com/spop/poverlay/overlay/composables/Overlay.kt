@@ -113,6 +113,7 @@ fun Overlay(
     val flywheelLabel = sensorViewModel.flywheelLabel
         .takeIf { com.spop.poverlay.OverlayItem.FlywheelTemperature in overlayItems }
     val isTread by sensorViewModel.isTread.collectAsState()
+    val rampLabel by sensorViewModel.rampRateLabel.collectAsState(initial = null)
     val rpm by sensorViewModel.rpmValue.collectAsState(initial = SensorValuePlaceholderText)
     val resistance by sensorViewModel.resistanceValue.collectAsState(initial = SensorValuePlaceholderText)
     val speed by sensorViewModel.speedValue.collectAsState(initial = SensorValuePlaceholderText)
@@ -255,6 +256,8 @@ fun Overlay(
             showSpeedField = showSpeed,
             showHeartRateField = showHeartRate,
             flywheelLabel = flywheelLabel,
+            rampLabel = rampLabel,
+            onRampTap = { sensorViewModel.cycleRampRate() },
             heartRateColor = heartRateColor,
             onTap = { timerViewModel.onTimerTap() },
             onLongPress = { timerViewModel.onTimerLongPress() },
@@ -464,6 +467,8 @@ fun Overlay(
                 showCaloriesField = showCalories,
                 flywheelLabel = flywheelLabel,
                 emulationLabel = sensorViewModel.emulatedModel,
+                rampLabel = rampLabel,
+                onRampTap = { sensorViewModel.cycleRampRate() },
                 onTimerTap = { timerViewModel.onTimerTap() },
                 onTimerLongPress = { timerViewModel.onTimerLongPress() },
                 onOpenSettings = { sensorViewModel.onOverlayDoubleTap() },
