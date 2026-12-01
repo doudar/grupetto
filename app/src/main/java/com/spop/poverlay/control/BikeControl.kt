@@ -60,6 +60,15 @@ class BikeControl(
     private var requestedResistance = 0f
     private var expectedResistance: Int? = null
     private var commandTime = 0L
+    /** When the trim last wrote a level (see TRIM_DWELL_MS). */
+    private var lastTrimWriteAt = 0L
+    /** Whether the trim's current miss is under TRIM_DWELL_MAX_LEVELS levels (set each trim tick). */
+    private var trimSmallMiss = false
+    // The level the trim last stepped away from, and how far off the target it was there (see TRIM_REVERSAL_MS).
+    private var trimLeftLevel = -1
+    private var trimLeftMiss = 0f
+    private var trimLeftTarget = 0
+    private var trimLeftAt = 0L
     private var ackTimeoutMs = ACK_TIMEOUT_MS
     private var previousTick = 0L
     private var simBase = 0f
@@ -182,9 +191,16 @@ class BikeControl(
         expectedResistance = null
         filteredPower = null
         clearFeedForward()
+        resetTrimMemory()
         mutableState.value = state.value.copy(mode = ControlMode.Manual, shiftOffset = 0, message = reason, externalControl = null,
             targetResistance = sample?.resistance ?: state.value.targetResistance,
             permissionLostCount = state.value.permissionLostCount + if (lostPermission) 1 else 0)
+    }
+    /** A new ERG session starts with no trim history: no dwell from an old write, no level to avoid stepping back to. */
+    private fun resetTrimMemory() {
+        lastTrimWriteAt = 0L
+        trimSmallMiss = false
+        trimLeftLevel = -1; trimLeftMiss = 0f; trimLeftTarget = 0; trimLeftAt = 0L
     }
     @Synchronized fun disconnect(client: String) { if (owner == client) stop("Controller disconnected") }
     @Synchronized fun disconnectTransport(prefix: String) { if (owner?.startsWith(prefix) == true) stop("Controller disconnected") }
@@ -203,6 +219,7 @@ class BikeControl(
             feedForwardUntil = 0L
             feedForwardArrivalPending = false
             rampLevel = null
+            resetTrimMemory()
             mutableState.value = state.value.copy(mode = mode, shiftOffset = 0)
         }
         mutableState.value = state.value.copy(message = "${mode.name} active")
@@ -338,8 +355,17 @@ class BikeControl(
                     val remembered = held ?: typical
                     val current = cadenceAverage ?: reading.cadence
                     val floor = current - DROP_CADENCE_ALLOWANCE
-                    val cadence = if (drop && remembered != null) maxOf(remembered, floor) else current
+                    // A rise to a target the rider has already held uses the faster cadence they held there (Nov 21:
+                    // 362 W efforts ridden at 100 rpm, jumps sized from the 92 rpm float landed one level heavy, 56 for
+                    // 55, every time), at most RISE_CADENCE_ALLOWANCE above now so a stale memory can't land far light.
+                    val heldRise = if (!drop) cadenceHistory.cadenceAt(targetWatts, clock())?.takeIf { it > current } else null
+                    val cadence = when {
+                        drop && remembered != null -> maxOf(remembered, floor)
+                        heldRise != null -> minOf(heldRise, current + RISE_CADENCE_ALLOWANCE)
+                        else -> current
+                    }
                     val cadenceSource = when {
+                        heldRise != null -> "heldRise"
                         drop && remembered != null && floor > remembered -> "floor"
                         held != null -> "held"
                         typical != null -> "median2m"
@@ -407,12 +433,22 @@ class BikeControl(
                     // 6 W near 160 W but 13 W near 345 W, so a fixed 3 W band hunted at high power.
                     val level = requestedResistance.roundToInt().coerceIn(0, 99)
                     val cadence = cadenceAverage ?: reading.cadence
-                    val band = maxOf(MIN_DEADBAND_WATTS,
-                        DEADBAND_LEVEL_FRACTION * (powerModel.wattsAt(level + 1, cadence) - powerModel.wattsAt(level, cadence)))
+                    val wattsPerLevel = powerModel.wattsPerLevel(level, cadence)
+                    val band = maxOf(MIN_DEADBAND_WATTS, DEADBAND_LEVEL_FRACTION * wattsPerLevel)
                     lastFiltered = power
                     lastError = error
                     lastBand = band
-                    requestedResistance + if (abs(error) <= band) 0f else state.value.gain * error * dt / .1f
+                    // Trim in levels per watt of error scaled to the local watts per level, so the loop is as calm at
+                    // 362 W (~13 W/level) as at 165 W (~6 W/level). Unscaled it hunted 52<->57 on Nov 21 efforts
+                    // (322-413 W at a steady 100 rpm) while the same gain was smooth at endurance power.
+                    // Scaled down at high power only, never up: a small local slope must not multiply the gain.
+                    // After a level change the reading needs a moment (2 s filter, ~0.4 s report lag) before it
+                    // shows that level: a trim stepping again on the old reading went 42->43->44 within a second and
+                    // never tried 43 (Nov 29, 165 W after the Pause). Big misses still act at once.
+                    trimSmallMiss = abs(error) < TRIM_DWELL_MAX_LEVELS * wattsPerLevel
+                    val dwell = clock() - lastTrimWriteAt < TRIM_DWELL_MS && trimSmallMiss
+                    requestedResistance + if (abs(error) <= band || dwell) 0f
+                        else state.value.gain * error * dt / .1f * (TRIM_REF_WATTS_PER_LEVEL / wattsPerLevel).coerceAtMost(1f)
                 }
             }
             ControlMode.Simulation -> simBase + simulation.resistanceOffset(state.value.inclineSensitivity) + state.value.shiftOffset
@@ -431,7 +467,30 @@ class BikeControl(
                 state.value.mode == ControlMode.Erg -> "trim err=${lastError?.let(::f1)} band=${lastBand?.let(::f1)} filt=${lastFiltered?.let(::f1)}"
                 else -> state.value.mode.name.lowercase()
             })
+            val trimStep = !jump && state.value.mode == ControlMode.Erg
+            val miss = abs(lastError ?: 0f)
+            // Stepping back to the level just left, for the same target: stay on whichever of the two missed by less.
+            // The hold band is half the seed curve's slope, so where this bike's real step is bigger (150 W at 42,
+            // 164 W at 43, target 157) both levels sit outside it and the trim flipped 42<->43 every ~6 s
+            //. A miss that has grown past the one left behind (cadence moved) still steps.
+            if (trimStep && next == trimLeftLevel && state.value.targetWatts == trimLeftTarget &&
+                clock() - trimLeftAt < TRIM_REVERSAL_MS && miss <= trimLeftMiss) {
+                requestedResistance = reading.resistance.toFloat()
+                return
+            }
             if (!writeResistance(next)) { stop("Resistance command failed"); return }
+            if (trimStep) {
+                // Only a small miss is remembered: it has had TRIM_DWELL_MS at its level, while a big one is read
+                // on the way past (kept, it held an overshoot at 60 for a minute against 59).
+                trimLeftLevel = if (trimSmallMiss) reading.resistance else -1
+                trimLeftMiss = miss; trimLeftTarget = state.value.targetWatts; trimLeftAt = clock()
+                lastTrimWriteAt = clock()
+                // A small trim step starts the next level fresh, half a level from stepping either way. Only small
+                // ones: snapping on every write made each further level cost half the integral, so a big miss moved
+                // 5 levels/s past the 3/s limit and an external-meter drop 362 -> 165 W ran on to level 34 (89 W)
+                // instead of 39.
+                if (trimSmallMiss) requestedResistance = next.toFloat()
+            }
             ackTimeoutMs = ACK_TIMEOUT_MS + if (jump) abs(next - reading.resistance) * ACK_MS_PER_LEVEL else 0L
             expectedResistance = next
             commandTime = clock()
@@ -615,6 +674,8 @@ class BikeControl(
 
     companion object {
         const val RESISTANCE_RATE = 3f
+        // Most a rise's remembered effort cadence may exceed the current one (rpm): 90 rpm floats to 110 rpm efforts.
+        const val RISE_CADENCE_ALLOWANCE = 20f
         // Highest level a modeled jump may target; the fit covers levels 18-63.
         const val FEED_FORWARD_MAX_LEVEL = 75
         // Modeled jumps ramp at 10 levels/s by default, one level per 100 ms tick (43% -> 58% in 1.5 s).
@@ -627,6 +688,15 @@ class BikeControl(
         // ERG holds within half a resistance level's watts, never less than 3 W.
         const val DEADBAND_LEVEL_FRACTION = .5f
         const val MIN_DEADBAND_WATTS = 3f
+        // Watts per level at which the trim gain is as tuned (Nov 21). Kept at 6 with the seed-slope estimate: on a
+        // smooth map the old learned-difference estimate gave the same slopes, so the tuned gains are unchanged
+        // (9.5 made every trim 1.6x stronger and brought back the Nov 21 hunting at 362 W).
+        const val TRIM_REF_WATTS_PER_LEVEL = 6f
+        // After a trim step, the reading settles this long before the trim acts again (misses under 2 levels).
+        const val TRIM_DWELL_MS = 2500L
+        const val TRIM_DWELL_MAX_LEVELS = 2f
+        // How long the trim remembers the level it stepped away from, before it may step back on an equal or smaller miss.
+        const val TRIM_REVERSAL_MS = 60_000L
         const val CADENCE_AVERAGE_S = 5f
         const val STEADY_AFTER_CHANGE_MS = 8000L
         const val ACK_TIMEOUT_MS = 1500L
