@@ -30,8 +30,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import com.spop.poverlay.overlay.composables.OverlayMainContent
+import com.spop.poverlay.overlay.composables.PowerZoneBar
+import com.spop.poverlay.overlay.composables.PowerZoneBarHeight
 import com.spop.poverlay.overlay.composables.OverlayMinimizedContent
 import com.spop.poverlay.overlay.composables.OverlaySideContent
+import com.spop.poverlay.overlay.composables.powerZone
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import androidx.compose.ui.graphics.toArgb
 import com.spop.poverlay.ui.theme.HrZone1Color
@@ -42,6 +45,7 @@ import com.spop.poverlay.ui.theme.HrZone5Color
 import com.spop.poverlay.ui.theme.MetricHeartRateColor
 import com.spop.poverlay.util.livechart.ZoneBand
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.onEach
@@ -81,13 +85,18 @@ fun Overlay(
     onTimerLayout: (IntSize) -> Unit,
     onDragFinished: () -> Unit,
     sideDragCallback: (Float, Float) -> Unit = { _, _ -> },
-    fingerAtEdgeCallback: (Float) -> Unit = {}
+    fingerAtEdgeCallback: (Float) -> Unit = {},
+    ftpWattsFlow: StateFlow<Int?>? = null,
+    showPowerZonesWhenExpandedFlow: StateFlow<Boolean>? = null,
 ) {
     val displayedPower by sensorViewModel.powerDisplay.collectAsState()
-    val power = remember(displayedPower.watts) {
-        if (displayedPower.watts.isFinite()) com.spop.poverlay.sensor.power.telemetryWatts(displayedPower.watts).toString()
-        else SensorValuePlaceholderText
+    val powerWatts = remember(displayedPower.watts) {
+        displayedPower.watts.takeIf { it.isFinite() }?.let {
+            com.spop.poverlay.sensor.power.telemetryWatts(it)
+        }
     }
+    val power = remember(powerWatts) { powerWatts?.toString() ?: SensorValuePlaceholderText }
+    val ftpWatts = ftpWattsFlow?.collectAsState()?.value
     val powerComparison = remember(displayedPower) { displayedPower.comparison }
     val powerSource = displayedPower.source.label
 
@@ -180,7 +189,14 @@ fun Overlay(
     val size = remember { mutableStateOf(IntSize.Zero) }
 
 
-    val contentHeight = height + if (powerComparison != null) 14.dp else 0.dp
+    val showPowerZones = ftpWatts != null && showPowerCard && !isTread
+    val showPowerZonesWhenExpanded = showPowerZonesWhenExpandedFlow?.collectAsState()?.value ?: true
+    val showExpandedPowerZones = showPowerZones && showPowerZonesWhenExpanded
+    val contentHeight = height + (if (powerComparison != null) 14.dp else 0.dp) +
+        (if (showExpandedPowerZones) PowerZoneBarHeight else 0.dp)
+    val currentPowerZone = if (showPowerZones && (minimized || showExpandedPowerZones) && powerWatts != null) {
+        remember(powerWatts, ftpWatts) { powerZone(powerWatts, ftpWatts) }
+    } else null
     val mainContentHeight = with(LocalDensity.current) {
         contentHeight.roundToPx()
     }
@@ -240,6 +256,7 @@ fun Overlay(
             isTread = isTread,
             powerLabel = power,
             powerComparison = powerComparison,
+            powerZone = currentPowerZone,
             powerSourceLabel = if (displayedPower.source == com.spop.poverlay.sensor.power.DisplayPowerSource.Corrected) powerSource else null,
             contentAlpha = timerAlpha,
             timerLabel = timerLabel,
@@ -303,62 +320,69 @@ fun Overlay(
                     else -> Alignment.Top
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                OverlayMainContent(
-                    modifier = Modifier
-                        .wrapContentWidth(unbounded = true)
-                        .padding(horizontal = 9.dp)
-                        .padding(bottom = 5.dp),
-                    rowAlignment = rowAlignment,
-                    isTread = isTread,
-                    power = power,
-                    powerComparison = powerComparison,
-                    powerSourceLabel = powerSource,
-                    rpm = rpm,
-                    // Paused only while the slide is actually moving: a docked column has no slide, so the flag set by
-                    // its minimize toggle is never cleared, and the chart would stay frozen after undocking (review).
-                    pauseChart = isCurrentlyAnimating && visibilityOffset != targetVisibilityOffset,
-                    currentGraph = currentGraph,
-                    selectedMetric = selectedMetric,
-                    resistance = resistance,
-                    speed = speed,
-                    speedLabel = speedLabel,
-                    heartRate = heartRate?.toString() ?: SensorValuePlaceholderText,
-                    heartRateColor = heartRateColor,
-                    heartRateZoneBands = heartRateZoneBands,
-                    calories = calories,
-                    maxPower = remember(maxPower) { "%.0f".format(maxPower) },
-                    maxCadence = remember(maxCadence) { "%.0f".format(maxCadence) },
-                    maxResistance = remember(maxResistance) { "%.0f".format(maxResistance) },
-                    maxSpeed = remember(maxSpeed) { "%.1f".format(maxSpeed) },
-                    maxPowerValue = maxPower,
-                    maxCadenceValue = maxCadence,
-                    maxResistanceValue = maxResistance,
-                    maxSpeedValue = maxSpeed,
-                    totalEnergy = remember(totalEnergy) { "%.0f".format(totalEnergy) },
-                    totalDistance = remember(totalDistance, speedLabel) {
-                        if (speedLabel == "mph") "%.2f".format(totalDistance) else "%.2f".format(totalDistance * 1.60934f)
-                    },
-                    distanceUnit = if (speedLabel == "mph") "mi" else "km",
-                    avgCadence = remember(avgCadence) { "%.0f".format(avgCadence) },
-                    avgResistance = remember(avgResistance) { "%.0f".format(avgResistance) },
-                    maxHeartRate = remember(maxHeartRate) { "%.0f".format(maxHeartRate) },
-                    avgHeartRate = remember(avgHeartRate) { "%.0f".format(avgHeartRate) },
-                    showHeartRateCard = showHeartRateCard,
-                    incline = incline,
-                    showInclineCard = showInclineCard,
-                    showPowerCard = showPowerCard,
-                    showCadenceCard = showCadenceCard,
-                    showResistanceCard = showResistanceCard,
-                    onMetricSelected = { sensorViewModel.onMetricSelected(it) },
-                    onSpeedUnitClicked = { sensorViewModel.onClickedSpeedUnit() },
-                    onChartClicked = { sensorViewModel.onOverlayPressed() },
-                    shrinkChart = shrinkChart,
-                    onShrinkChartToggled = { shrinkChart = !shrinkChart },
-                    showSpeedCard = showSpeed,
-                    showCaloriesCard = showCalories,
-                    showChart = showChart
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    OverlayMainContent(
+                        modifier = Modifier
+                            .wrapContentWidth(unbounded = true)
+                            .padding(horizontal = 9.dp)
+                            .padding(bottom = 5.dp),
+                        rowAlignment = rowAlignment,
+                        isTread = isTread,
+                        power = power,
+                        powerComparison = powerComparison,
+                        powerSourceLabel = powerSource,
+                        rpm = rpm,
+                        // Paused only while the slide is actually moving: a docked column has no slide, so the flag set by
+                        // its minimize toggle is never cleared, and the chart would stay frozen after undocking (review).
+                        pauseChart = isCurrentlyAnimating && visibilityOffset != targetVisibilityOffset,
+                        currentGraph = currentGraph,
+                        selectedMetric = selectedMetric,
+                        resistance = resistance,
+                        speed = speed,
+                        speedLabel = speedLabel,
+                        heartRate = heartRate?.toString() ?: SensorValuePlaceholderText,
+                        heartRateColor = heartRateColor,
+                        heartRateZoneBands = heartRateZoneBands,
+                        calories = calories,
+                        maxPower = remember(maxPower) { "%.0f".format(maxPower) },
+                        maxCadence = remember(maxCadence) { "%.0f".format(maxCadence) },
+                        maxResistance = remember(maxResistance) { "%.0f".format(maxResistance) },
+                        maxSpeed = remember(maxSpeed) { "%.1f".format(maxSpeed) },
+                        maxPowerValue = maxPower,
+                        maxCadenceValue = maxCadence,
+                        maxResistanceValue = maxResistance,
+                        maxSpeedValue = maxSpeed,
+                        totalEnergy = remember(totalEnergy) { "%.0f".format(totalEnergy) },
+                        totalDistance = remember(totalDistance, speedLabel) {
+                            if (speedLabel == "mph") "%.2f".format(totalDistance) else "%.2f".format(totalDistance * 1.60934f)
+                        },
+                        distanceUnit = if (speedLabel == "mph") "mi" else "km",
+                        avgCadence = remember(avgCadence) { "%.0f".format(avgCadence) },
+                        avgResistance = remember(avgResistance) { "%.0f".format(avgResistance) },
+                        maxHeartRate = remember(maxHeartRate) { "%.0f".format(maxHeartRate) },
+                        avgHeartRate = remember(avgHeartRate) { "%.0f".format(avgHeartRate) },
+                        showHeartRateCard = showHeartRateCard,
+                        incline = incline,
+                        showInclineCard = showInclineCard,
+                        showPowerCard = showPowerCard,
+                        showCadenceCard = showCadenceCard,
+                        showResistanceCard = showResistanceCard,
+                        onMetricSelected = { sensorViewModel.onMetricSelected(it) },
+                        onSpeedUnitClicked = { sensorViewModel.onClickedSpeedUnit() },
+                        onChartClicked = { sensorViewModel.onOverlayPressed() },
+                        shrinkChart = shrinkChart,
+                        onShrinkChartToggled = { shrinkChart = !shrinkChart },
+                        showSpeedCard = showSpeed,
+                        showCaloriesCard = showCalories,
+                        showChart = showChart
+                    )
+                    if (showExpandedPowerZones) {
+                        PowerZoneBar(
+                            ftpWatts = ftpWatts,
+                            watts = powerWatts,
+                            zone = currentPowerZone,
+                        )
+                    }
                 }
             }
         }
@@ -456,6 +480,8 @@ fun Overlay(
                 heartRateColor = heartRateColor,
                 caloriesLabel = calories,
                 showPowerField = showPowerCard,
+                showPowerZones = showExpandedPowerZones,
+                currentPowerZone = currentPowerZone,
                 showCadenceField = showCadenceCard,
                 showResistanceField = showResistanceCard,
                 showInclineField = showInclineCard,

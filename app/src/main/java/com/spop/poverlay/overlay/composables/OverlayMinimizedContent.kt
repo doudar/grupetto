@@ -67,7 +67,8 @@ fun OverlayMinimizedContent(
     onLayout: (IntSize) -> Unit,
     emulationLabel: String? = null,
     powerComparison: String? = null,
-    powerSourceLabel: String? = null
+    powerSourceLabel: String? = null,
+    powerZone: Int? = null,
 ) {
     val backgroundShape = if (isMinimized) {
         RoundedCornerShape(8.dp)
@@ -166,10 +167,14 @@ fun OverlayMinimizedContent(
             if (showPowerField) {
                 Spacer(modifier = Modifier.width(4.dp))
                 OverlayTimerField(
-                    modifier = Modifier.width(if (powerComparison == null) 58.dp else 90.dp),
+                    modifier = Modifier.width(
+                        (if (powerComparison == null) 58.dp else 90.dp) +
+                            (if (powerZone == null) 0.dp else 24.dp)
+                    ),
                     timerLabel = powerLabel,
                     secondaryLabel = powerComparison,
                     headerLabel = powerSourceLabel,
+                    powerZone = powerZone,
                     iconDrawable = R.drawable.ic_power
                 )
             }
@@ -237,6 +242,7 @@ private fun OverlayTimerField(
     textColor: Color = White,
     secondaryLabel: String? = null,
     headerLabel: String? = null,
+    powerZone: Int? = null,
 ) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
     Row(
@@ -260,8 +266,11 @@ private fun OverlayTimerField(
             fontSize = 19.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
         )
+        if (powerZone != null) {
+            CollapsedPowerZoneLabel(powerZone, Modifier.align(Alignment.CenterVertically))
+        }
     }
     if (headerLabel != null) Text(headerLabel, color = Color.White, fontSize = 11.sp, maxLines = 1)
     if (secondaryLabel != null) Text(secondaryLabel, color = Color.LightGray, fontSize = 11.sp, maxLines = 1)
