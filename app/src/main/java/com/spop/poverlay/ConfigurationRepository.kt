@@ -22,6 +22,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         FtpWatts("ftpWatts"),
         ManualSimulationGuidance("manualSimulationGuidance"),
         ManualSimulationBaseline("manualSimulationBaseline"),
+        ManualSimulationShowSpeed("manualSimulationShowSpeed"),
+        ManualSimulationMassKg("manualSimulationMassKg"),
         ShowPowerZonesWhenExpanded("showPowerZonesWhenExpanded"),
         BleTxEnabled("bleTxEnabled"),
         DirConEnabled("dirConEnabled"),
@@ -56,6 +58,10 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val manualSimulationGuidanceEnabled = mutableManualSimulationGuidanceEnabled.asStateFlow()
     private val mutableManualSimulationBaseline = MutableStateFlow(ManualSimulationGuidance.DEFAULT_BASELINE)
     val manualSimulationBaseline = mutableManualSimulationBaseline.asStateFlow()
+    private val mutableManualSimulationShowSpeed = MutableStateFlow(true)
+    val manualSimulationShowSpeed = mutableManualSimulationShowSpeed.asStateFlow()
+    private val mutableManualSimulationMassKg = MutableStateFlow(ManualSimulationGuidance.DEFAULT_MASS_KG)
+    val manualSimulationMassKg = mutableManualSimulationMassKg.asStateFlow()
     private val mutableShowPowerZonesWhenExpanded = MutableStateFlow(true)
     val showPowerZonesWhenExpanded = mutableShowPowerZonesWhenExpanded.asStateFlow()
     private val mutableBleTxEnabled = MutableStateFlow(true)
@@ -112,6 +118,17 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     fun setShowPowerZonesWhenExpanded(shown: Boolean) {
         mutableShowPowerZonesWhenExpanded.value = shown
         sharedPreferences.edit { putBoolean(Preferences.ShowPowerZonesWhenExpanded.key, shown) }
+    }
+
+    fun setManualSimulationShowSpeed(shown: Boolean) {
+        mutableManualSimulationShowSpeed.value = shown
+        sharedPreferences.edit { putBoolean(Preferences.ManualSimulationShowSpeed.key, shown) }
+    }
+
+    fun setManualSimulationMassKg(kg: Int) {
+        val massKg = kg.coerceIn(ManualSimulationGuidance.MASS_RANGE_KG)
+        mutableManualSimulationMassKg.value = massKg
+        sharedPreferences.edit { putInt(Preferences.ManualSimulationMassKg.key, massKg) }
     }
 
     fun setManualSimulationBaseline(level: Int) {
@@ -224,6 +241,11 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         mutableOverlayMinimized.value = sharedPreferences.getBoolean(Preferences.OverlayMinimized.key, false)
         mutableManualSimulationGuidanceEnabled.value =
             sharedPreferences.getBoolean(Preferences.ManualSimulationGuidance.key, false)
+        mutableManualSimulationShowSpeed.value =
+            sharedPreferences.getBoolean(Preferences.ManualSimulationShowSpeed.key, true)
+        mutableManualSimulationMassKg.value = sharedPreferences.getInt(
+            Preferences.ManualSimulationMassKg.key, ManualSimulationGuidance.DEFAULT_MASS_KG,
+        ).coerceIn(ManualSimulationGuidance.MASS_RANGE_KG)
         mutableManualSimulationBaseline.value = sharedPreferences.getInt(
             Preferences.ManualSimulationBaseline.key, ManualSimulationGuidance.DEFAULT_BASELINE,
         ).coerceIn(0, 100)

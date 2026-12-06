@@ -144,6 +144,19 @@ class ConfigurationViewModel(
     val supportsManualSimulationGuidance get() = bleServer.supportsManualSimulationGuidance
     val manualSimulationGuidanceEnabled get() = configurationRepository.manualSimulationGuidanceEnabled
     val manualSimulationBaseline get() = configurationRepository.manualSimulationBaseline
+    val manualSimulationShowSpeed get() = configurationRepository.manualSimulationShowSpeed
+    val manualSimulationMassKg get() = configurationRepository.manualSimulationMassKg
+
+    fun setManualSimulationShowSpeed(shown: Boolean) {
+        configurationRepository.setManualSimulationShowSpeed(shown)
+        bleServer.setManualSimulationShowSpeed(shown)
+    }
+
+    fun setManualSimulationMassKg(kg: Int) {
+        configurationRepository.setManualSimulationMassKg(kg)
+        bleServer.setManualSimulationMassKg(kg)
+    }
+
     fun setManualSimulationBaseline(level: Int) {
         configurationRepository.setManualSimulationBaseline(level)
         bleServer.setManualSimulationBaseline(level)

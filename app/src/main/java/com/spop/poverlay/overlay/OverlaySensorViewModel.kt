@@ -446,8 +446,8 @@ class OverlaySensorViewModel(
     private val mutableInclineValue = MutableStateFlow(SensorValuePlaceholderText)
     val inclineValue = mutableInclineValue.asStateFlow()
 
-    private fun formatSpeed(mph: Float): String =
-        "%.1f".format(if (useMph.value) mph else mph * MphToKph)
+    internal fun formatSpeed(mph: Float, inMph: Boolean = useMph.value): String =
+        "%.1f".format(if (inMph) mph else mph * MphToKph)
 
     fun onClickedSpeedUnit() {
         launch(Dispatchers.Main.immediate) {

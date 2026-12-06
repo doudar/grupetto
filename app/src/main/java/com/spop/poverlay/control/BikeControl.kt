@@ -41,6 +41,10 @@ internal sealed interface TrainerTarget {
 data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val drag: Float,
     val massKg: Float = 85f) : TrainerTarget {
     companion object {
+        private const val REFERENCE_MASS_KG = 85f
+        private const val GRAVITY = 9.80665f
+        private const val REFERENCE_SPEED_MPS = 30f / 3.6f
+
         internal fun fromFtms(bytes: ByteArray): Simulation {
             fun signed(index: Int) =
                 ((bytes[index].toInt() and 255) or (bytes[index + 1].toInt() shl 8)).toShort().toInt()
@@ -57,10 +61,39 @@ data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val
     // rolling resistance expressed as equivalent grade at 30 km/h and 85 kg total mass.
     // This is a trainer feel model, not a claim of calibrated road power or rider mass.
     fun resistanceOffset(sensitivity: Float = 2f): Float {
-        val airSpeed = 30f / 3.6f + wind
-        val extraForce = drag * airSpeed * abs(airSpeed) - .51f * (30f / 3.6f) * (30f / 3.6f)
-        val terrain = (grade + (rolling - .004f) * 100f) * (massKg / 85f)
-        return sensitivity * (terrain + extraForce / (85f * 9.80665f) * 100f)
+        val extraForce = dragForce(REFERENCE_SPEED_MPS) - .51f * REFERENCE_SPEED_MPS * REFERENCE_SPEED_MPS
+        val terrain = (grade + (rolling - .004f) * 100f) * (massKg / REFERENCE_MASS_KG)
+        return sensitivity * (terrain +
+            extraForce / (REFERENCE_MASS_KG * GRAVITY) * 100f)
+    }
+
+    internal fun virtualSpeed(speedMps: Float, watts: Float, massKg: Float, seconds: Float): Float {
+        val slope = grade / 100f
+        val roadForce = massKg * GRAVITY * (slope + rolling) / kotlin.math.sqrt(1f + slope * slope)
+        val wheelWatts = watts * .97f
+        val halfMass = massKg * .5f
+        var energy = halfMass * speedMps * speedMps
+
+        // Advance energy instead of dividing power by speed, so starts work at zero speed.
+        fun netPower(energyJoules: Float): Float {
+            val speed = kotlin.math.sqrt(energyJoules / halfMass)
+            return wheelWatts - speed * (roadForce + dragForce(speed))
+        }
+
+        val steps = kotlin.math.ceil(seconds / .1f).toInt().coerceAtLeast(1)
+        val stepSeconds = seconds / steps
+        repeat(steps) {
+            val startPower = netPower(energy)
+            val midpoint = (energy + startPower * stepSeconds * .5f).coerceAtLeast(0f)
+            val stepPower = if (midpoint == 0f && startPower < 0f) startPower else netPower(midpoint)
+            energy = (energy + stepPower * stepSeconds).coerceAtLeast(0f)
+        }
+        return kotlin.math.sqrt(energy / halfMass)
+    }
+
+    private fun dragForce(speedMps: Float): Float {
+        val airSpeed = speedMps + wind
+        return drag * airSpeed * abs(airSpeed)
     }
 }
 

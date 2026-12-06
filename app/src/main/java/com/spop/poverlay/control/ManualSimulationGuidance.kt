@@ -8,13 +8,20 @@ import kotlin.math.roundToInt
 class ManualSimulationGuidance(
     initiallyEnabled: Boolean = false,
     initialBaseline: Int = DEFAULT_BASELINE,
+    initiallyShowSpeed: Boolean = true,
+    initialMassKg: Int = DEFAULT_MASS_KG,
 ) {
     companion object {
         const val DEFAULT_BASELINE = 40
+        const val DEFAULT_MASS_KG = 85
+        val MASS_RANGE_KG = 20..300
+        private const val MPH_TO_MPS = .44704f
     }
 
     private val mutableTarget = MutableStateFlow<Int?>(null)
     val target = mutableTarget.asStateFlow()
+    private val mutableVirtualSpeedMph = MutableStateFlow<Float?>(null)
+    val virtualSpeedMph = mutableVirtualSpeedMph.asStateFlow()
 
     @Volatile
     var enabled = initiallyEnabled
@@ -25,6 +32,52 @@ class ManualSimulationGuidance(
     private var baseline = initialBaseline.coerceIn(0, 100)
     private var paused = false
     private var terrainOffset: Float? = null
+    private var terrain: Simulation? = null
+    private var showSpeed = initiallyShowSpeed
+    private var massKg = initialMassKg.coerceIn(MASS_RANGE_KG).toFloat()
+    private var speedMps: Float? = null
+    private var lastSpeedSampleMs: Long? = null
+
+    @Synchronized
+    fun setShowSpeed(shown: Boolean) {
+        if (showSpeed == shown) return
+        showSpeed = shown
+        clearSpeed()
+    }
+
+    @Synchronized
+    fun setMassKg(kg: Int) {
+        massKg = kg.coerceIn(MASS_RANGE_KG).toFloat()
+    }
+
+    @Synchronized
+    fun updateSpeed(cadence: Float?, speedMph: Float?, watts: Float?, nowMs: Long) {
+        val simulation = terrain
+        if (!showSpeed || !enabled || paused || simulation == null) return
+        if (cadence == null || !cadence.isFinite() || cadence < 0f) {
+            clearSpeed()
+            return
+        }
+
+        val previousSpeed = speedMps
+        val elapsedSeconds = ((nowMs - (lastSpeedSampleMs ?: nowMs)).coerceIn(0L, 2_000L)) / 1_000f
+        val nextSpeed = if (previousSpeed == null) {
+            speedMph?.takeIf { cadence > 0f && it.isFinite() && it > 0f }?.times(MPH_TO_MPS) ?: 0f
+        } else {
+            val riderWatts = watts?.takeIf { cadence > 0f && it.isFinite() && it > 0f } ?: 0f
+            simulation.virtualSpeed(previousSpeed, riderWatts, massKg, elapsedSeconds)
+        }
+        speedMps = nextSpeed
+        lastSpeedSampleMs = nowMs
+        mutableVirtualSpeedMph.value = nextSpeed / MPH_TO_MPS
+    }
+
+    private fun clearSpeed() {
+        speedMps = null
+        lastSpeedSampleMs = null
+        mutableVirtualSpeedMph.value = null
+    }
+
     @Synchronized
     fun setBaseline(level: Int) {
         baseline = level.coerceIn(0, 100)
@@ -94,12 +147,16 @@ class ManualSimulationGuidance(
                 if (action == 2) {
                     paused = true
                     mutableTarget.value = null
+                    mutableVirtualSpeedMph.value = null
+                    lastSpeedSampleMs = null
                 } else reset()
                 BikeControl.Reply(1, byteArrayOf(2, bytes[1]))
             }
             else -> {
                 if (!hasResistanceReading) return BikeControl.Reply(4)
-                terrainOffset = Simulation.fromFtms(bytes).resistanceOffset()
+                val simulation = Simulation.fromFtms(bytes)
+                terrain = simulation
+                terrainOffset = simulation.resistanceOffset()
                 publishTarget()
                 BikeControl.Reply(1, byteArrayOf(0x12) + bytes.copyOfRange(1, 7))
             }
@@ -115,6 +172,8 @@ class ManualSimulationGuidance(
     private fun reset() {
         paused = false
         terrainOffset = null
+        terrain = null
         mutableTarget.value = null
+        clearSpeed()
     }
 }

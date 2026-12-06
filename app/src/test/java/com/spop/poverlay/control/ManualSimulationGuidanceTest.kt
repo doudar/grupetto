@@ -2,6 +2,7 @@ package com.spop.poverlay.control
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ManualSimulationGuidanceTest {
@@ -68,6 +69,59 @@ class ManualSimulationGuidanceTest {
         guidance.disconnectTransport("ble:")
         assertNull(guidance.target.value)
         assertEquals(1, guidance.procedure("dircon:rider", byteArrayOf(0)).result)
+    }
+
+    @Test
+    fun simulationSeedsOnceAndKeepsMomentumAcrossCoastingAndPedaling() {
+        guidance.updateResistance(40f)
+        guidance.procedure(client, byteArrayOf(0))
+        guidance.procedure(client, descent)
+        guidance.updateSpeed(cadence = 80f, speedMph = 15f, watts = 200f, nowMs = 1000)
+        assertEquals(15f, checkNotNull(guidance.virtualSpeedMph.value), .001f)
+
+        guidance.updateSpeed(cadence = 0f, speedMph = 0f, watts = 200f, nowMs = 2000)
+        val coastSpeed = checkNotNull(guidance.virtualSpeedMph.value)
+        val terrain = Simulation.fromFtms(descent)
+        val expectedCoast = terrain.virtualSpeed(15f * .44704f, 0f, 85f, 1f) / .44704f
+        assertEquals(expectedCoast, coastSpeed, .001f)
+        assertTrue(coastSpeed > 15f)
+
+        guidance.updateSpeed(cadence = 70f, speedMph = 12f, watts = 180f, nowMs = 3000)
+        assertTrue(checkNotNull(guidance.virtualSpeedMph.value) > coastSpeed)
+        guidance.procedure(client, climb)
+        guidance.updateSpeed(cadence = 0f, speedMph = 0f, watts = 0f, nowMs = 4000)
+        assertTrue(checkNotNull(guidance.virtualSpeedMph.value) > 12f)
+    }
+
+    @Test
+    fun showSpeedCanBeDisabledWithoutChangingResistanceTarget() {
+        guidance.updateResistance(40f)
+        guidance.procedure(client, byteArrayOf(0))
+        guidance.procedure(client, climb)
+        guidance.updateSpeed(cadence = 80f, speedMph = 15f, watts = 200f, nowMs = 1000)
+        guidance.setShowSpeed(false)
+        guidance.updateSpeed(cadence = 80f, speedMph = 15f, watts = 200f, nowMs = 2000)
+        assertNull(guidance.virtualSpeedMph.value)
+        assertEquals(50, guidance.target.value)
+        guidance.setShowSpeed(true)
+        guidance.updateSpeed(cadence = 80f, speedMph = 13f, watts = 200f, nowMs = 3000)
+        assertEquals(13f, checkNotNull(guidance.virtualSpeedMph.value), .001f)
+        guidance.procedure(client, byteArrayOf(8, 2))
+        assertNull(guidance.virtualSpeedMph.value)
+        guidance.procedure(client, byteArrayOf(7))
+        guidance.updateSpeed(cadence = 0f, speedMph = 0f, watts = 0f, nowMs = 5000)
+        assertEquals(13f, checkNotNull(guidance.virtualSpeedMph.value), .001f)
+        guidance.disconnect(client)
+        assertNull(guidance.virtualSpeedMph.value)
+    }
+
+    @Test
+    fun massAffectsAccelerationFromRestAndCoastingCanComeToAStop() {
+        val terrain = Simulation.fromFtms(climb)
+        val light = terrain.virtualSpeed(0f, 200f, 65f, 1f)
+        val heavy = terrain.virtualSpeed(0f, 200f, 100f, 1f)
+        assertTrue(light > heavy && heavy > 0f)
+        assertEquals(0f, terrain.virtualSpeed(.1f, 0f, 85f, 1f), .001f)
     }
 
     @Test

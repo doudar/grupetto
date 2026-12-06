@@ -90,6 +90,13 @@ class GrupettoApplication : Application() {
                         ConfigurationRepository.Preferences.ManualSimulationBaseline.key,
                         com.spop.poverlay.control.ManualSimulationGuidance.DEFAULT_BASELINE,
                     ),
+                    initiallyShowSpeed = preferences.getBoolean(
+                        ConfigurationRepository.Preferences.ManualSimulationShowSpeed.key, true,
+                    ),
+                    initialMassKg = preferences.getInt(
+                        ConfigurationRepository.Preferences.ManualSimulationMassKg.key,
+                        com.spop.poverlay.control.ManualSimulationGuidance.DEFAULT_MASS_KG,
+                    ),
                 )
             } else null,
         )

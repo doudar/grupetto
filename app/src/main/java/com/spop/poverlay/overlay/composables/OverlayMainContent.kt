@@ -77,6 +77,7 @@ fun OverlayMainContent(
         powerComparison: String? = null,
         powerSourceLabel: String = if (powerComparison != null) "External" else "Power",
         resistanceTargetLabel: String? = null,
+        showSimSpeed: Boolean = false,
 ) {
 
     val chartColor =
@@ -196,7 +197,7 @@ fun OverlayMainContent(
 
     val speedCard = @Composable {
         StatCard(
-                name = "Speed",
+                name = if (showSimSpeed) "Sim Speed" else "Speed",
                 value = speed,
                 unit = speedLabel,
                 modifier = statCardModifier,

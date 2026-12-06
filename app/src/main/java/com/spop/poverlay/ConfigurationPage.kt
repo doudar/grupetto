@@ -38,6 +38,7 @@ import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
+import com.spop.poverlay.control.ManualSimulationGuidance
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -189,7 +190,11 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             SettingSwitch("Simulation resistance target", enabled, viewModel::setManualSimulationGuidanceEnabled)
                                             Text("Show the resistance to match with your knob when a connected training app sends simulation terrain.",
                                                 fontSize = 13.sp, color = Color(0xFF9EAEC0))
-                                            if (enabled) ManualSimulationBaselineSetting(viewModel)
+                                            if (enabled) {
+                                                ManualSimulationBaselineSetting(viewModel)
+                                                Divider()
+                                                ManualSimulationSpeedSettings(viewModel)
+                                            }
                                         } else {
                                             Text("A connected training app sets the mode by itself. Pick one here only to ride without an app; the sliders change how it feels.",
                                                 fontSize = 13.sp, color = Color(0xFF9EAEC0))
@@ -520,6 +525,45 @@ private fun ManualSimulationBaselineSetting(viewModel: ConfigurationViewModel) {
         fontSize = 13.sp,
         color = Color(0xFF9EAEC0),
     )
+}
+
+@Composable
+private fun ManualSimulationSpeedSettings(viewModel: ConfigurationViewModel) {
+    val showSpeed by viewModel.manualSimulationShowSpeed.collectAsStateWithLifecycle()
+    SettingSwitch("Show Sim Speed", showSpeed, viewModel::setManualSimulationShowSpeed)
+    Text(
+        "Sim Speed starts from the bike speed once, then uses your watts, grade, rolling resistance, " +
+            "wind, and combined mass to estimate speed through pedaling and coasting.",
+        fontSize = 13.sp,
+        color = Color(0xFF9EAEC0),
+    )
+    if (showSpeed) {
+        val savedMass by viewModel.manualSimulationMassKg.collectAsStateWithLifecycle()
+        val range = ManualSimulationGuidance.MASS_RANGE_KG
+        var input by rememberSaveable(savedMass) { mutableStateOf(savedMass.toString()) }
+        val mass = input.toIntOrNull()?.takeIf { it in range }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text("Rider + virtual bike (kg)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                isError = mass == null,
+                modifier = Modifier.width(230.dp),
+            )
+            Button(onClick = { mass?.let(viewModel::setManualSimulationMassKg) }, enabled = mass != null && mass != savedMass) {
+                Text("Save mass")
+            }
+        }
+        if (mass == null) {
+            Text(
+                "Enter a whole number from ${range.first} to ${range.last} kg.",
+                color = MaterialTheme.colors.error,
+                fontSize = 13.sp,
+            )
+        }
+    }
 }
 
 @Composable

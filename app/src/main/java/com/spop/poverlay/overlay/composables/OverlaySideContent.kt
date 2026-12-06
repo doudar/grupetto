@@ -83,6 +83,7 @@ fun OverlaySideContent(
     showPowerZones: Boolean = false,
     currentPowerZone: Int? = null,
     resistanceTargetLabel: String? = null,
+    showSimSpeed: Boolean = false,
 ) {
     val onLeft = location != OverlayLocation.Right
     val shape = if (onLeft) RoundedCornerShape(topEnd = OverlayCornerRadius, bottomEnd = OverlayCornerRadius)
@@ -150,8 +151,12 @@ fun OverlaySideContent(
         // Incline reuses ic_speed, as on the bar.
         if (isTread && showInclineField) SideField(value = inclineLabel, unit = if (showUnits) "% incline" else null,
             iconDrawable = R.drawable.ic_speed, large = showUnits)
-        if (showSpeedField) SideField(value = speedLabel, unit = if (showUnits) speedUnit else null,
-            iconDrawable = R.drawable.ic_speed, large = showUnits)
+        if (showSpeedField) SideField(
+            value = speedLabel,
+            unit = if (showSimSpeed) "Sim Speed" else speedUnit.takeIf { showUnits },
+            iconDrawable = R.drawable.ic_speed,
+            large = showUnits,
+        )
         if (showHeartRateField) SideField(value = heartRateLabel, unit = if (showUnits) "bpm" else null,
             iconDrawable = R.drawable.ic_hrm, large = showUnits, textColor = heartRateColor)
         // Not on a Tread: the calorie estimate is a cycling one, and the bar leaves it out there too.
