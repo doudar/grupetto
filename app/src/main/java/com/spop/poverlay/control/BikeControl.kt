@@ -64,6 +64,14 @@ class BikeControl(
     private var lastTrimWriteAt = 0L
     /** Whether the trim's current miss is under TRIM_DWELL_MAX_LEVELS levels (set each trim tick). */
     private var trimSmallMiss = false
+    /** The filtered reading has caught up with the level shown (TRIM_SETTLED_MS, TRIM_SETTLED_LEVEL_FRACTION): its miss can be remembered. */
+    private var trimSettled = false
+    private var shownLevel = -1
+    private var shownLevelSince = 0L
+    /** Restart the power filter, and with it the settle clock: a miss counts as settled only TRIM_SETTLED_MS after. */
+    private fun resetPowerFilter() { filteredPower = null; shownLevel = -1; recentPower.clear() }
+    /** The last second of power readings (time, watts): their mean says whether the filter has caught up, noise aside. */
+    private val recentPower = ArrayDeque<Pair<Long, Float>>()
     // The level the trim last stepped away from, and how far off the target it was there (see TRIM_REVERSAL_MS).
     private var trimLeftLevel = -1
     private var trimLeftMiss = 0f
@@ -143,7 +151,7 @@ class BikeControl(
         if (externalPower?.address != next?.address) {
             if (state.value.mode == ControlMode.Erg || pausedMode == ControlMode.Erg)
                 stop("Power source changed · restart ERG")
-            filteredPower = null
+            resetPowerFilter()
         }
         externalPower = next
     }
@@ -189,7 +197,7 @@ class BikeControl(
         if (releaseControl) owner = null
         pausedMode = null
         expectedResistance = null
-        filteredPower = null
+        resetPowerFilter()
         clearFeedForward()
         resetTrimMemory()
         mutableState.value = state.value.copy(mode = ControlMode.Manual, shiftOffset = 0, message = reason, externalControl = null,
@@ -199,7 +207,7 @@ class BikeControl(
     /** A new ERG session starts with no trim history: no dwell from an old write, no level to avoid stepping back to. */
     private fun resetTrimMemory() {
         lastTrimWriteAt = 0L
-        trimSmallMiss = false
+        trimSmallMiss = false; trimSettled = false; shownLevel = -1; shownLevelSince = 0L; recentPower.clear()
         trimLeftLevel = -1; trimLeftMiss = 0f; trimLeftTarget = 0; trimLeftAt = 0L
     }
     @Synchronized fun disconnect(client: String) { if (owner == client) stop("Controller disconnected") }
@@ -213,7 +221,7 @@ class BikeControl(
             expectedResistance = sample!!.resistance
             commandTime = clock()
             previousTick = clock()
-            filteredPower = null
+            resetPowerFilter()
             simBase = requestedResistance
             feedForwardTarget = null
             feedForwardUntil = 0L
@@ -301,7 +309,7 @@ class BikeControl(
             return
         }
         if (reading.cadence < PEDALING_STOP_RPM) {
-            filteredPower = null
+            resetPowerFilter()
             requestedResistance = reading.resistance.toFloat()
             // A stop mid-ramp drops the expectation (the stopped bike may never finish the last
             // write). Once the reading has been still for the acknowledgement window, expect it
@@ -333,7 +341,7 @@ class BikeControl(
                             " cad=${f1(reading.cadence)} cadAvg=${cadenceAverage?.let(::f1)}" +
                             " pedaling=${if (!pedaling) "no" else "${clock() - pedalingSince}ms"}")
                     }
-                    filteredPower = null
+                    resetPowerFilter()
                     requestedResistance = reading.resistance.toFloat()
                     return
                 }
@@ -391,7 +399,7 @@ class BikeControl(
                         feedForwardUntil = clock() + FEED_FORWARD_SETTLE_MS
                         feedForwardArrivalPending = true
                         feedForwardDeadline = clock() + FEED_FORWARD_MAX_MS
-                        filteredPower = null
+                        resetPowerFilter()
                         lastFiltered = null; lastError = null; lastBand = null
                         rampLevel = reading.resistance.toFloat()
                         rampUp = level >= reading.resistance
@@ -437,6 +445,14 @@ class BikeControl(
                     // shows that level: a trim stepping again on the old reading went 42->43->44 within a second and
                     // never tried 43 (Nov 29, 165 W after the Pause). Big misses still act at once.
                     trimSmallMiss = abs(error) < TRIM_DWELL_MAX_LEVELS * wattsPerLevel
+                    // Settled: the reading has shown this level past the report lag and the filter has caught up with
+                    // it. A miss read on the way in is the levels below still draining out of the filter: remembered,
+                    // it once held 47 (200.5 W) for a minute against 46 (189.6 W) at 190 W with an external meter (review of #118).
+                    if (reading.resistance != shownLevel) { shownLevel = reading.resistance; shownLevelSince = clock() }
+                    recentPower.addLast(clock() to measured)
+                    while (recentPower.first().first < clock() - TRIM_SETTLED_WINDOW_MS) recentPower.removeFirst()
+                    trimSettled = clock() - shownLevelSince >= TRIM_SETTLED_MS &&
+                        abs(power - recentPower.map { it.second }.average().toFloat()) <= TRIM_SETTLED_LEVEL_FRACTION * wattsPerLevel
                     val dwell = clock() - lastTrimWriteAt < TRIM_DWELL_MS && trimSmallMiss
                     requestedResistance + if (abs(error) <= band || dwell) 0f
                         else state.value.gain * error * dt / .1f * (TRIM_REF_WATTS_PER_LEVEL / wattsPerLevel).coerceAtMost(1f)
@@ -471,9 +487,9 @@ class BikeControl(
             }
             if (!writeResistance(next)) { stop("Resistance command failed"); return }
             if (trimStep) {
-                // Only a small miss is remembered: it has had TRIM_DWELL_MS at its level, while a big one is read
-                // on the way past (kept, it held an overshoot at 60 for a minute against 59).
-                trimLeftLevel = if (trimSmallMiss) reading.resistance else -1
+                // Only a small, settled miss is remembered: a big one is read on the way past (kept, it held an
+                // overshoot at 60 for a minute against 59), an unsettled one is the last level still in the filter.
+                trimLeftLevel = if (trimSmallMiss && trimSettled) reading.resistance else -1
                 trimLeftMiss = miss; trimLeftTarget = state.value.targetWatts; trimLeftAt = clock()
                 lastTrimWriteAt = clock()
                 // A small trim step starts the next level fresh, half a level from stepping either way. Only small
@@ -686,6 +702,11 @@ class BikeControl(
         const val TRIM_DWELL_MAX_LEVELS = 2f
         // How long the trim remembers the level it stepped away from, before it may step back on an equal or smaller miss.
         const val TRIM_REVERSAL_MS = 60_000L
+        /** A level's miss counts as settled after this long shown (0.4 s report lag, then 1.3 filter time constants)... */
+        const val TRIM_SETTLED_MS = 3000L
+        /** ...and with the filtered power within half a level of the last second's mean reading (noise averages out). */
+        const val TRIM_SETTLED_LEVEL_FRACTION = 0.5f
+        const val TRIM_SETTLED_WINDOW_MS = 1000L
         const val CADENCE_AVERAGE_S = 5f
         const val STEADY_AFTER_CHANGE_MS = 8000L
         const val ACK_TIMEOUT_MS = 1500L

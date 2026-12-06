@@ -125,6 +125,22 @@ class ErgHuntTest {
         assertTrue("trim faster than 3 levels/s: ten levels in ${movedAt[10] - movedAt[0]} ms", movedAt[10] - movedAt[0] >= 3000)
     }
 
+    @Test fun aMissReadBeforeTheLevelSettledDoesNotBlockTheWayBack() {
+        // Review of #118: with an external meter and a 0.4 s report lag at a steady 90 rpm, 150 -> 190 W
+        // reaches 46 (189.6 W) while the filtered reading still shows a ~10.7 W miss from the levels below. The trim
+        // stepped on to 47 (200.5 W), remembered that stale miss at 46, and the step-back guard then held 47 for up to
+        // 60 s because 47's real 10 W miss was smaller. Only a miss read after settling at a level may block a return.
+        val bike = { c: Float -> PowerModel.seedWatts(history.lastOrNull { it.first <= now - 400 }?.second ?: level) * (c / 90f).pow(1.7f) }
+        val metered = { c: Float -> bike(c).also { control.useExternalPower(com.spop.poverlay.sensor.power.ExternalPowerReading(it.toInt(), now, "a")) } }
+        rideOn(2, 90f, metered); assertEquals(1, cmd(0).result)
+        target(150); rideOn(60, 90f, metered)
+        target(190); rideOn(20, 90f, metered)
+        var secondsAt47 = 0
+        repeat(40) { rideOn(1, 90f, metered); if (level == 47) secondsAt47++ }
+        assertEquals("settled level 20-60 s after 150 -> 190 W", 46, level)
+        assertTrue("held at 47 (200.5 W) for $secondsAt47 s of 40", secondsAt47 <= 3)
+    }
+
     @Test fun aRealStepBiggerThanTheSeedSlopeDoesNotFlipBetweenItsTwoLevels() {
         // a bike whose step from 42 to 43 is 14 W (150 -> 164 W) where the seed says 9.3. With
         // the target between them (157 W) both levels miss by 7 W, outside the 4.7 W band: 42<->43 every ~6 s.
