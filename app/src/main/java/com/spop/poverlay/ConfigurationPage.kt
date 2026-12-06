@@ -8,6 +8,9 @@ import androidx.compose.foundation.verticalScroll
 
 import android.os.Build
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
@@ -191,6 +194,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             DisplayPowerSource.Pedals -> "Displayed power: external meter"
                                             DisplayPowerSource.Bike -> "Displayed power: built-in sensors"
                                         }, fontSize = 13.sp, color = Color(0xFF9EAEC0))
+                                        if (!viewModel.isTread) PowerZoneSettings(viewModel)
                                         TileActionButton("Pair & manage power meters", { dialog = "power" })
                                         if (viewModel.calibrationSupported) {
                                             TileActionButton("Calibrate using power pedals", { viewModel.showCalibrationTable(); dialog = "grupetto-calibration" })
@@ -510,6 +514,37 @@ private fun SensorSummary(label: String, name: String, value: String, accent: Co
         }
         Text(value, color = accent, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
     }
+}
+
+@Composable
+private fun PowerZoneSettings(viewModel: ConfigurationViewModel) {
+    val ftpWatts by viewModel.ftpWatts.collectAsStateWithLifecycle()
+    val showPowerZonesWhenExpanded by viewModel.showPowerZonesWhenExpanded.collectAsStateWithLifecycle()
+    var input by rememberSaveable(ftpWatts) { mutableStateOf(ftpWatts?.toString().orEmpty()) }
+    val watts = input.toIntOrNull()?.takeIf { it > 0 }
+    val invalid = input.isNotEmpty() && watts == null
+
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = input,
+            onValueChange = { input = it },
+            label = { Text("FTP (watts)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            isError = invalid,
+            modifier = Modifier.width(180.dp),
+        )
+        Button(onClick = { viewModel.setFtpWatts(watts) }, enabled = !invalid && watts != ftpWatts) {
+            Text("Save FTP")
+        }
+    }
+    Text(
+        if (invalid) "Enter a positive whole number."
+        else "Functional threshold power sets your seven cycling power zones. Clear and save to turn off power zones.",
+        fontSize = 13.sp,
+        color = if (invalid) MaterialTheme.colors.error else Color(0xFF9EAEC0),
+    )
+    SettingSwitch("Power zones on expanded overlay", showPowerZonesWhenExpanded, viewModel::setShowPowerZonesWhenExpanded)
 }
 
 @Composable

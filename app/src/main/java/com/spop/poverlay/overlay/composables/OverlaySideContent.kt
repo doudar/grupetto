@@ -82,6 +82,8 @@ fun OverlaySideContent(
     onOpenSettings: () -> Unit,
     onMinimizeToggle: () -> Unit,
     onLayout: (IntSize) -> Unit,
+    showPowerZones: Boolean = false,
+    currentPowerZone: Int? = null,
 ) {
     val onLeft = location != OverlayLocation.Right
     val shape = if (onLeft) RoundedCornerShape(topEnd = OverlayCornerRadius, bottomEnd = OverlayCornerRadius)
@@ -98,7 +100,7 @@ fun OverlaySideContent(
             .background(BackgroundColorDefault, shape)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             // Minimized is wide enough for an hour-long ride's timer (1:00:00 at 18 sp beside its icon).
-            .width(if (isMinimized) 86.dp else 96.dp),
+            .width(if (isMinimized && currentPowerZone == null) 86.dp else 96.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -134,8 +136,16 @@ fun OverlaySideContent(
                 large = false,
             )
         }
-        if (showPowerField) SideField(value = powerLabel, unit = if (showUnits) powerSourceLabel ?: "watts" else null,
-            iconDrawable = R.drawable.ic_power, large = showUnits)
+        if (showPowerField) {
+            SideField(
+                value = powerLabel,
+                unit = if (showUnits) powerSourceLabel ?: "watts" else null,
+                iconDrawable = R.drawable.ic_power,
+                large = showUnits,
+                powerZone = currentPowerZone.takeIf { isMinimized },
+            )
+        }
+        if (showUnits && showPowerZones) PowerZoneIndicator(currentPowerZone, Modifier.fillMaxWidth())
         if (showCadenceField) SideField(value = cadenceLabel, unit = if (showUnits) "rpm" else null,
             iconDrawable = R.drawable.ic_cadence, large = showUnits)
         if (showResistanceField) SideField(value = resistanceLabel, unit = if (showUnits) "%" else null,
@@ -180,6 +190,7 @@ private fun SideField(
     large: Boolean,
     modifier: Modifier = Modifier,
     textColor: Color = Color.White,
+    powerZone: Int? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -190,6 +201,7 @@ private fun SideField(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(value, color = textColor, fontSize = if (large) 22.sp else 18.sp, maxLines = 1)
+            if (powerZone != null) CollapsedPowerZoneLabel(powerZone, Modifier.padding(start = 4.dp))
         }
         if (unit != null) {
             Text(unit, color = Color.LightGray, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(start = 22.dp))

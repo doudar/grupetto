@@ -287,7 +287,9 @@ class OverlayService : LifecycleEnabledService() {
                         )
                     },
                     sideDragCallback = dialogViewModel::processSideDrag,
-                    fingerAtEdgeCallback = dialogViewModel::processFingerAtEdge
+                    fingerAtEdgeCallback = dialogViewModel::processFingerAtEdge,
+                    ftpWattsFlow = configurationRepository.ftpWatts,
+                    showPowerZonesWhenExpandedFlow = configurationRepository.showPowerZonesWhenExpanded,
                 )
             }
             alpha = 1f
