@@ -40,6 +40,19 @@ internal sealed interface TrainerTarget {
 
 data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val drag: Float,
     val massKg: Float = 85f) : TrainerTarget {
+    companion object {
+        internal fun fromFtms(bytes: ByteArray): Simulation {
+            fun signed(index: Int) =
+                ((bytes[index].toInt() and 255) or (bytes[index + 1].toInt() shl 8)).toShort().toInt()
+
+            return Simulation(
+                wind = signed(1) * .001f,
+                grade = signed(3) * .01f,
+                rolling = (bytes[5].toInt() and 255) * .0001f,
+                drag = (bytes[6].toInt() and 255) * .01f,
+            )
+        }
+    }
     // A repeatable resistance model: 2 Peloton points per percent grade, with wind and
     // rolling resistance expressed as equivalent grade at 30 km/h and 85 kg total mass.
     // This is a trainer feel model, not a claim of calibrated road power or rider mass.
@@ -984,8 +997,7 @@ class BikeControl(
                 }
             }
             else -> {
-                val params = Simulation(signed(1) * .001f, signed(3) * .01f,
-                    (bytes[5].toInt() and 255) * .0001f, (bytes[6].toInt() and 255) * .01f)
+                val params = Simulation.fromFtms(bytes)
                 if (applyTarget(params, source)) Reply(1, byteArrayOf(0x12) + bytes.copyOfRange(1, 7)) else Reply(3)
             }
         }

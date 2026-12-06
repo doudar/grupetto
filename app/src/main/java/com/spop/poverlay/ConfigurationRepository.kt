@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.spop.poverlay.control.ManualSimulationGuidance
 import com.spop.poverlay.overlay.OverlayLocation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         ShowShifters("showShifters"),
         ShifterInset("shifterInset"),
         FtpWatts("ftpWatts"),
+        ManualSimulationGuidance("manualSimulationGuidance"),
+        ManualSimulationBaseline("manualSimulationBaseline"),
         ShowPowerZonesWhenExpanded("showPowerZonesWhenExpanded"),
         BleTxEnabled("bleTxEnabled"),
         DirConEnabled("dirConEnabled"),
@@ -49,6 +52,10 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val shifterInset = MutableStateFlow(0f)
     private val mutableFtpWatts = MutableStateFlow<Int?>(null)
     val ftpWatts = mutableFtpWatts.asStateFlow()
+    private val mutableManualSimulationGuidanceEnabled = MutableStateFlow(false)
+    val manualSimulationGuidanceEnabled = mutableManualSimulationGuidanceEnabled.asStateFlow()
+    private val mutableManualSimulationBaseline = MutableStateFlow(ManualSimulationGuidance.DEFAULT_BASELINE)
+    val manualSimulationBaseline = mutableManualSimulationBaseline.asStateFlow()
     private val mutableShowPowerZonesWhenExpanded = MutableStateFlow(true)
     val showPowerZonesWhenExpanded = mutableShowPowerZonesWhenExpanded.asStateFlow()
     private val mutableBleTxEnabled = MutableStateFlow(true)
@@ -105,6 +112,17 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     fun setShowPowerZonesWhenExpanded(shown: Boolean) {
         mutableShowPowerZonesWhenExpanded.value = shown
         sharedPreferences.edit { putBoolean(Preferences.ShowPowerZonesWhenExpanded.key, shown) }
+    }
+
+    fun setManualSimulationBaseline(level: Int) {
+        val baseline = level.coerceIn(0, 100)
+        mutableManualSimulationBaseline.value = baseline
+        sharedPreferences.edit { putInt(Preferences.ManualSimulationBaseline.key, baseline) }
+    }
+
+    fun setManualSimulationGuidanceEnabled(enabled: Boolean) {
+        mutableManualSimulationGuidanceEnabled.value = enabled
+        sharedPreferences.edit { putBoolean(Preferences.ManualSimulationGuidance.key, enabled) }
     }
 
     fun setFtpWatts(watts: Int?) {
@@ -204,6 +222,11 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
 
     private fun updateFromSharedPrefs() {
         mutableOverlayMinimized.value = sharedPreferences.getBoolean(Preferences.OverlayMinimized.key, false)
+        mutableManualSimulationGuidanceEnabled.value =
+            sharedPreferences.getBoolean(Preferences.ManualSimulationGuidance.key, false)
+        mutableManualSimulationBaseline.value = sharedPreferences.getInt(
+            Preferences.ManualSimulationBaseline.key, ManualSimulationGuidance.DEFAULT_BASELINE,
+        ).coerceIn(0, 100)
         mutableFtpWatts.value = sharedPreferences.getInt(Preferences.FtpWatts.key, 0).takeIf { it > 0 }
         mutableShowPowerZonesWhenExpanded.value =
             sharedPreferences.getBoolean(Preferences.ShowPowerZonesWhenExpanded.key, true)

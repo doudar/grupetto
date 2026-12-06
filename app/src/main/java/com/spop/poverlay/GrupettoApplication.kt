@@ -78,7 +78,21 @@ class GrupettoApplication : Application() {
         sensorInterface = if (emulatedModel == null) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
             bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
         ) else bike
-        bleServer = BleServer(this, bluetoothManager, sensorInterface)
+        bleServer = BleServer(
+            this, bluetoothManager, sensorInterface,
+            manualSimulationGuidance = if (bike is PelotonBikeSensorInterfaceV1New) {
+                val preferences = getSharedPreferences(configurationPreferencesName, MODE_PRIVATE)
+                com.spop.poverlay.control.ManualSimulationGuidance(
+                    initiallyEnabled = preferences.getBoolean(
+                        ConfigurationRepository.Preferences.ManualSimulationGuidance.key, false,
+                    ),
+                    initialBaseline = preferences.getInt(
+                        ConfigurationRepository.Preferences.ManualSimulationBaseline.key,
+                        com.spop.poverlay.control.ManualSimulationGuidance.DEFAULT_BASELINE,
+                    ),
+                )
+            } else null,
+        )
         // The native control interface supports both Titan and G700. Only Bike+ advertises FE-C.
         val trainer = bike.bikeControl.takeIf {
             bike is PelotonBikePlusSensorInterface && !com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)

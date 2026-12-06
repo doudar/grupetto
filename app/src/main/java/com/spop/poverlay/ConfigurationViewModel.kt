@@ -141,6 +141,19 @@ class ConfigurationViewModel(
 
 
     private val bleServer = (application as GrupettoApplication).bleServer
+    val supportsManualSimulationGuidance get() = bleServer.supportsManualSimulationGuidance
+    val manualSimulationGuidanceEnabled get() = configurationRepository.manualSimulationGuidanceEnabled
+    val manualSimulationBaseline get() = configurationRepository.manualSimulationBaseline
+    fun setManualSimulationBaseline(level: Int) {
+        configurationRepository.setManualSimulationBaseline(level)
+        bleServer.setManualSimulationBaseline(level)
+    }
+
+    fun setManualSimulationGuidanceEnabled(enabled: Boolean) {
+        configurationRepository.setManualSimulationGuidanceEnabled(enabled)
+        bleServer.setManualSimulationGuidanceEnabled(enabled)
+    }
+
     val dirConStatus get() = bleServer.dirConStatus
     /** Some training app is connected (Bluetooth or DirCon), in control of the bike or not. */
     val appConnected = bleServer.connectedAppCount.map { it > 0 }

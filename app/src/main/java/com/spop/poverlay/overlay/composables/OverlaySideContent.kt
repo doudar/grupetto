@@ -82,6 +82,7 @@ fun OverlaySideContent(
     onLayout: (IntSize) -> Unit,
     showPowerZones: Boolean = false,
     currentPowerZone: Int? = null,
+    resistanceTargetLabel: String? = null,
 ) {
     val onLeft = location != OverlayLocation.Right
     val shape = if (onLeft) RoundedCornerShape(topEnd = OverlayCornerRadius, bottomEnd = OverlayCornerRadius)
@@ -98,7 +99,11 @@ fun OverlaySideContent(
             .background(BackgroundColorDefault, shape)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             // Minimized is wide enough for an hour-long ride's timer (1:00:00 at 18 sp beside its icon).
-            .width(if (isMinimized && currentPowerZone == null) 86.dp else 96.dp),
+            .width(when {
+                showResistanceField && resistanceTargetLabel != null -> 112.dp
+                isMinimized && currentPowerZone == null -> 86.dp
+                else -> 96.dp
+            }),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -136,8 +141,12 @@ fun OverlaySideContent(
         if (showUnits && showPowerZones) PowerZoneIndicator(currentPowerZone, Modifier.fillMaxWidth())
         if (showCadenceField) SideField(value = cadenceLabel, unit = if (showUnits) "rpm" else null,
             iconDrawable = R.drawable.ic_cadence, large = showUnits)
-        if (showResistanceField) SideField(value = resistanceLabel, unit = if (showUnits) "%" else null,
-            iconDrawable = R.drawable.ic_resistance, large = showUnits)
+        if (showResistanceField) SideField(
+            value = resistanceLabel,
+            unit = resistanceTargetLabel ?: "%".takeIf { showUnits },
+            iconDrawable = R.drawable.ic_resistance,
+            large = showUnits,
+        )
         // Incline reuses ic_speed, as on the bar.
         if (isTread && showInclineField) SideField(value = inclineLabel, unit = if (showUnits) "% incline" else null,
             iconDrawable = R.drawable.ic_speed, large = showUnits)

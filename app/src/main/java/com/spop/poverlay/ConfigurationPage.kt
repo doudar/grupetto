@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,6 +39,7 @@ import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 private data class UiScale(
                 val value: Float
@@ -149,7 +151,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                 if (advanced) {
                     // One page per section, chosen on the left; everything Basic already has stays on Basic.
                     val sections = listOfNotNull(
-                        ("trainer" to "Trainer tuning").takeIf { bike.connected },
+                        ("trainer" to "Trainer tuning").takeIf { bike.connected || viewModel.supportsManualSimulationGuidance },
                         "power" to "Power & calibration",
                         "heart" to "Heart rate",
                         "connections" to "Connections",
@@ -182,10 +184,18 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 when (current.first) {
                                     "trainer" -> {
-                                        Text("A connected training app sets the mode by itself. Pick one here only to ride without an app; the sliders change how it feels.",
-                                            fontSize = 13.sp, color = Color(0xFF9EAEC0))
-                                        TrainerControls(bike, viewModel::startErg, viewModel::startSimulation,
-                                            viewModel::stopBikeControl, viewModel::setBikeResistance, viewModel::setBikeTuning)
+                                        if (viewModel.supportsManualSimulationGuidance) {
+                                            val enabled by viewModel.manualSimulationGuidanceEnabled.collectAsStateWithLifecycle()
+                                            SettingSwitch("Simulation resistance target", enabled, viewModel::setManualSimulationGuidanceEnabled)
+                                            Text("Show the resistance to match with your knob when a connected training app sends simulation terrain.",
+                                                fontSize = 13.sp, color = Color(0xFF9EAEC0))
+                                            if (enabled) ManualSimulationBaselineSetting(viewModel)
+                                        } else {
+                                            Text("A connected training app sets the mode by itself. Pick one here only to ride without an app; the sliders change how it feels.",
+                                                fontSize = 13.sp, color = Color(0xFF9EAEC0))
+                                            TrainerControls(bike, viewModel::startErg, viewModel::startSimulation,
+                                                viewModel::stopBikeControl, viewModel::setBikeResistance, viewModel::setBikeTuning)
+                                        }
                                     }
                                     "power" -> {
                                         CalibrationSensorSummary(
@@ -487,6 +497,29 @@ private fun SensorSummary(label: String, name: String, value: String, accent: Co
         }
         Text(value, color = accent, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
     }
+}
+
+@Composable
+private fun ManualSimulationBaselineSetting(viewModel: ConfigurationViewModel) {
+    val baseline by viewModel.manualSimulationBaseline.collectAsStateWithLifecycle()
+    var draft by remember(baseline) { mutableFloatStateOf(baseline.toFloat()) }
+    Text("Flat-road resistance: ${draft.roundToInt()}%")
+    Slider(
+        value = draft,
+        onValueChange = { draft = it },
+        onValueChangeFinished = { viewModel.setManualSimulationBaseline(draft.roundToInt()) },
+        valueRange = 0f..100f,
+        steps = 99,
+        modifier = Modifier.widthIn(max = 360.dp),
+    )
+    Text(
+        "This is the target on level ground with no wind and standard rolling resistance and drag. " +
+            "Each 1% of grade changes the target by 2 resistance points. Rolling resistance, wind speed, " +
+            "and the drag coefficient also adjust the target. Wind drag uses a fixed 30 km/h and 85 kg " +
+            "rider-plus-bike reference, so the target is independent of your weight.",
+        fontSize = 13.sp,
+        color = Color(0xFF9EAEC0),
+    )
 }
 
 @Composable

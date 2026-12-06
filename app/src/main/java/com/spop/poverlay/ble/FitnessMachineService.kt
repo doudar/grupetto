@@ -12,7 +12,8 @@ import com.spop.poverlay.sensor.interfaces.DeviceType
 class FitnessMachineService(
     server: BleServer,
     private val deviceType: DeviceType = DeviceType.Bike,
-    private val control: com.spop.poverlay.control.BikeControl? = null
+    private val control: com.spop.poverlay.control.BikeControl? = null,
+    private val manualSimulationGuidance: com.spop.poverlay.control.ManualSimulationGuidance? = null,
 ) : BaseBleService(server) {
 
     private val isTread = deviceType == DeviceType.Tread
@@ -74,8 +75,12 @@ class FitnessMachineService(
             FitnessMachineConstants.FeatureFlags.HeartRateMeasurementSupported
         }
 
-    // No control supported -> all target flags 0
-    val targetFlags = if (canControl) (1 shl 2) or (1 shl 3) or (1 shl 13) else 0
+        val simulationFlag = FitnessMachineConstants.FitnessMachineTargetFlags.IndoorBikeSimulationParametersSupported
+        val targetFlags = when {
+            canControl -> (1 shl 2) or (1 shl 3) or simulationFlag
+            manualSimulationGuidance?.enabled == true -> simulationFlag
+            else -> 0
+        }
 
         val payload = byteArrayOf(
             // Feature flags (uint32 LE)
@@ -90,6 +95,15 @@ class FitnessMachineService(
             (targetFlags shr 24 and 0xFF).toByte()
         )
         setValue(payload)
+    }
+
+    internal fun refreshManualSimulationFeatures() {
+        if (canControl || manualSimulationGuidance == null) return
+        val value = featureCharacteristic.value.copyOf()
+        val simulationBit = FitnessMachineConstants.FitnessMachineTargetFlags.IndoorBikeSimulationParametersSupported shr 8
+        value[5] = if (manualSimulationGuidance.enabled) (value[5].toInt() or simulationBit).toByte()
+        else (value[5].toInt() and simulationBit.inv()).toByte()
+        featureCharacteristic.value = value
     }
 
     private val controlPointCharacteristic = BluetoothGattCharacteristic(
@@ -142,10 +156,13 @@ class FitnessMachineService(
 
     fun handleControl(client: String, value: ByteArray): ByteArray = synchronized(server) {
         val opcode = value.firstOrNull()?.toInt()?.and(255) ?: 0
-        val reply = if (canControl) control!!.procedure(client, value)
-        else com.spop.poverlay.control.BikeControl.Reply(
+        val reply = when {
+            canControl -> control!!.procedure(client, value)
+            manualSimulationGuidance?.enabled == true -> manualSimulationGuidance.procedure(client, value)
+            else -> com.spop.poverlay.control.BikeControl.Reply(
             if (value.size == 1 && opcode in listOf(0, 1, 7) ||
                 value.size == 2 && opcode == 8 && value[1].toInt() in 1..2) 1 else 2)
+        }
         reply.status?.let { status ->
             machineStatusCharacteristic.value = status
             server.notifyDirConCharacteristicChanged(machineStatusCharacteristic)
@@ -163,6 +180,7 @@ class FitnessMachineService(
 
     override fun onDisconnected(device: BluetoothDevice) {
         control?.disconnect("ble:${device.address}")
+        manualSimulationGuidance?.disconnect("ble:${device.address}")
         super.onDisconnected(device)
     }
 
@@ -180,9 +198,9 @@ class FitnessMachineService(
         addCharacteristic(controlPointCharacteristic)
         if (!isTread) addCharacteristic(supportedResistanceRangeCharacteristic)
         addCharacteristic(trainingStatusCharacteristic)
+        if (canControl || manualSimulationGuidance != null) addCharacteristic(machineStatusCharacteristic)
         if (canControl) {
             supportedResistanceRangeCharacteristic.value = byteArrayOf(0, 0, 0xe8.toByte(), 3, 10, 0)
-            addCharacteristic(machineStatusCharacteristic)
             addCharacteristic(powerRangeCharacteristic)
         }
     }
