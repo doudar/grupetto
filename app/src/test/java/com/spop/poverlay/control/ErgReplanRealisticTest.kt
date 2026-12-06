@@ -95,4 +95,20 @@ class ErgReplanRealisticTest {
         // Same as before re-planning (5-7 W); the first rep, with no memory yet, improves from 47 to 19 W.
         assertTrue("later reps, mean miss 2-8 s (W): $errors", errors.drop(1).all { it <= 10.0 })
     }
+
+    @Test fun aRecoveryRiddenAtTheEffortsCadenceIsReplannedOnceHeld() {
+        // Dec 6: recoveries held at 92 rpm, then an 80 rpm effort whose recovery stayed at about 77 rpm. The drop was
+        // sized from the remembered 92 rpm and landed 30-40 W light until the trim caught up 15 s later.
+        for (rate in listOf(10, 20)) {
+            val p = Plant(rampRate = rate); start(p)
+            val errors = listOf(80f, 85f).map { c ->
+                p.target(355); p.ride(30_000, change(92f, c))
+                p.target(165); val s = p.ride(30_000, change(c, c - 2f))
+                assertTrue("stopped at ramp $rate/s, recovery at $c rpm", p.erg)
+                p.ride(10_000, change(c - 2f, 92f))
+                c to error(s, 165, 7000, 15_000)
+            }
+            assertTrue("ramp $rate/s, mean miss 7-15 s per recovery (rpm, W): $errors", errors.all { it.second <= 10.0 })
+        }
+    }
 }

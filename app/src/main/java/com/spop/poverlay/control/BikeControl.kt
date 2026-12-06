@@ -657,8 +657,9 @@ class BikeControl(
      * settle. Workouts often prescribe a different cadence for repeats at the same watts, so the cadence used (now,
      * or the one held at that target last time) can be wrong. When the live cadence has been steady for
      * REPLAN_WINDOW_MS at least REPLAN_RPM away from it, the goal level is re-planned for the same watts at the live
-     * cadence (review of #119). A drop re-plans only once the rider has changed cadence since the target changed (it is
- * already sized for them settling back from the effort), and never adds resistance.
+     * cadence (review of #119). A drop is already sized for the rider settling back from the effort, so it re-plans
+     * once they've changed cadence since the target changed, or kept their cadence for REPLAN_HOLD_MS; it never adds
+     * resistance.
      */
     private fun replanJump(reading: BikeSample) {
         recentCadence.addLast(clock() to reading.cadence)
@@ -682,7 +683,10 @@ class BikeControl(
         // A drop is sized for the rider settling back from the effort's cadence: still spinning the effort's
         // cadence is expected, so it re-plans only once they've changed cadence since the target changed.
         if (abs(live - feedForwardCadence) < REPLAN_RPM) return
-        if (feedForwardDrop && abs(live - feedForwardStartCadence) < REPLAN_RPM) return
+        // A rider who simply keeps the cadence they had has answered too, once they've held it REPLAN_HOLD_MS: a drop
+        // sized from the cadence held at that target last time (88 rpm) lands 30-40 W light for a rider staying at 77.
+        if (feedForwardDrop && abs(live - feedForwardStartCadence) < REPLAN_RPM &&
+            clock() - targetChangedAt < REPLAN_HOLD_MS) return
         val planned = powerModel.nearestLevelFor(target.toFloat(), live)?.coerceAtMost(FEED_FORWARD_MAX_LEVEL)
             ?.let { if (feedForwardDrop) minOf(it, feedForwardFrom) else it } ?: return
         val goal = feedForwardLevel.roundToInt()
@@ -788,6 +792,8 @@ class BikeControl(
         const val REPLAN_SETTLED_RPM = 2f
         /** No re-plan later than this after the target changed (bounds the jump's hold to about 12.5 s). */
         const val REPLAN_MAX_MS = 8000L
+        /** A drop re-plans at the cadence the rider had before it only after they've kept it this long. */
+        const val REPLAN_HOLD_MS = 4000L
         // Highest level a modeled jump may target; the fit covers levels 18-63.
         const val FEED_FORWARD_MAX_LEVEL = 75
         // Modeled jumps ramp at 15 levels/s by default (345 W reached in about 2.5 s, the motor at its level in
