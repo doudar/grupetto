@@ -366,7 +366,16 @@ class BikeControl(
                     return
                 }
                 waitingTarget = null
-                if (feedForwardTarget != targetWatts) {
+                val landing = feedForwardTarget
+                if (landing != null && landing != targetWatts && feedForwardActive() &&
+                    abs(targetWatts - landing) < FEED_FORWARD_MIN_WATTS) {
+                    // A small nudge while a jump is still landing (a cooldown ramp re-targets by 1 W every few
+                    // seconds) keeps the jump and its settle: judging it afresh trims against the power still
+                    // falling from the effort (148 W one second into a 355 -> 149 W drop trimmed down to 109 W).
+                    trace?.invoke("target from=$landing to=$targetWatts measured=${f1(measured)} level=${reading.resistance}" +
+                        " action=keep jump")
+                    feedForwardTarget = targetWatts
+                } else if (feedForwardTarget != targetWatts) {
                     val previousTarget = feedForwardTarget
                     feedForwardTarget = targetWatts
                     targetChangedAt = clock()

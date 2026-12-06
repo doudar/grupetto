@@ -11,13 +11,13 @@ import kotlin.math.pow
  * reacts 0.3 s after a target change, moves to the new cadence over 1.5 s and wobbles ±2 rpm. Every ramp speed.
  */
 class ErgReplanRealisticTest {
-    private class Plant(val motor: Int = 2, rampRate: Int = 10, seed: Long = 7) {
+    private class Plant(val motor: Int = 2, rampRate: Int = 10, seed: Long = 7, val lagMs: Int = 400) {
         var now = 1000L; var commanded = 40; var shown = 40
         val history = ArrayDeque<Pair<Long, Int>>()
         val rnd = java.util.Random(seed)
         val control = BikeControl(true, { now }) { commanded = it; true }
         init { control.tune(control.state.value.shiftSize, control.state.value.gain, rampRate = rampRate) }
-        fun power(c: Float) = PowerModel.seedWatts(history.lastOrNull { it.first <= now - 400 }?.second ?: shown) * 0.985f * (c / 90f).pow(1.7f)
+        fun power(c: Float) = PowerModel.seedWatts(history.lastOrNull { it.first <= now - lagMs }?.second ?: shown) * 0.985f * (c / 90f).pow(1.7f)
         fun target(w: Int) = control.procedure("ble:t", byteArrayOf(5, (w and 255).toByte(), (w shr 8).toByte()))
         /** Rides [ms] with cadence f(ms since the start of this call); returns (ms, watts) per sample. */
         fun ride(ms: Int, f: (Int) -> Float): List<Pair<Int, Float>> {
@@ -110,5 +110,20 @@ class ErgReplanRealisticTest {
             }
             assertTrue("ramp $rate/s, mean miss 7-15 s per recovery (rpm, W): $errors", errors.all { it.second <= 10.0 })
         }
+    }
+
+    @Test fun aSmallNudgeWhileADropLandsKeepsTheJump() {
+        // Dec 6 cooldown: 355 -> 149 W, then 148 W one second later and 1 W less every 6 s. The 148 W trimmed against
+        // the power still falling from the effort and dipped to 109 W before a second jump climbed back.
+        // The Bike+ reached the drop's level in 0.7 s, so the 148 W came after the ramp, during the settle, while the power
+        // read 332 W: the load cell trailed the level by over a second.
+        val p = Plant(motor = 6, rampRate = 20, lagMs = 1200); start(p)
+        p.target(355); p.ride(30_000, change(92f, 100f))
+        p.target(149); val s = p.ride(1000, change(100f, 92f)).toMutableList()
+        var w = 148
+        repeat(4) { p.target(w--); s += p.ride(6000) { 92f }.map { (t, x) -> t + 1000 + it * 6000 to x } }
+        assertTrue("stopped", p.erg)
+        val low = s.filter { it.first in 3000..20_000 }.minOf { it.second }
+        assertTrue("lowest power 3-20 s: $low W", low >= 130f)
     }
 }
