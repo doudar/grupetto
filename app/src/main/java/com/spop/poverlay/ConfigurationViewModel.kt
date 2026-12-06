@@ -113,6 +113,11 @@ class ConfigurationViewModel(
     val overlayItems get() = configurationRepository.overlayItems
     fun setOverlayItem(item: OverlayItem, shown: Boolean) = configurationRepository.setOverlayItem(item, shown)
 
+    val ftpWatts get() = configurationRepository.ftpWatts
+    fun setFtpWatts(watts: Int?) = configurationRepository.setFtpWatts(watts)
+    val showPowerZonesWhenExpanded get() = configurationRepository.showPowerZonesWhenExpanded
+    fun setShowPowerZonesWhenExpanded(shown: Boolean) = configurationRepository.setShowPowerZonesWhenExpanded(shown)
+
     val showShifters get() = configurationRepository.showShifters
     val shifterInset get() = configurationRepository.shifterInset
     fun setShowShifters(shown: Boolean) = configurationRepository.setShowShifters(shown)

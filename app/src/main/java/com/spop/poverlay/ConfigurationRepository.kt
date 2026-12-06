@@ -8,6 +8,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.spop.poverlay.overlay.OverlayLocation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, preferencesName: String = SharedPrefsName) : AutoCloseable {
 
@@ -17,6 +18,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         ShowTimerWhenMinimized("showTimerWhenMinimized"),
         ShowShifters("showShifters"),
         ShifterInset("shifterInset"),
+        FtpWatts("ftpWatts"),
+        ShowPowerZonesWhenExpanded("showPowerZonesWhenExpanded"),
         BleTxEnabled("bleTxEnabled"),
         DirConEnabled("dirConEnabled"),
         BleFtmsDeviceName("bleFtmsDeviceName"),
@@ -41,6 +44,10 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val overlayItems = MutableStateFlow(OverlayItem.defaults)
     val showShifters = MutableStateFlow(true)
     val shifterInset = MutableStateFlow(0f)
+    private val mutableFtpWatts = MutableStateFlow<Int?>(null)
+    val ftpWatts = mutableFtpWatts.asStateFlow()
+    private val mutableShowPowerZonesWhenExpanded = MutableStateFlow(true)
+    val showPowerZonesWhenExpanded = mutableShowPowerZonesWhenExpanded.asStateFlow()
     private val mutableBleTxEnabled = MutableStateFlow(true)
     private val mutableDirConEnabled = MutableStateFlow(true)
     private val mutableBleFtmsDeviceName = MutableStateFlow("Grupetto FTMS")
@@ -89,6 +96,20 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         mutableShowTimerWhenMinimized.value = isShown
         sharedPreferences.edit {
             putBoolean(Preferences.ShowTimerWhenMinimized.key, isShown)
+        }
+    }
+
+    fun setShowPowerZonesWhenExpanded(shown: Boolean) {
+        mutableShowPowerZonesWhenExpanded.value = shown
+        sharedPreferences.edit { putBoolean(Preferences.ShowPowerZonesWhenExpanded.key, shown) }
+    }
+
+    fun setFtpWatts(watts: Int?) {
+        require(watts == null || watts > 0)
+        mutableFtpWatts.value = watts
+        sharedPreferences.edit {
+            if (watts == null) remove(Preferences.FtpWatts.key)
+            else putInt(Preferences.FtpWatts.key, watts)
         }
     }
 
@@ -174,6 +195,9 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private fun generateSerialHex(): String = com.spop.poverlay.util.DeviceSerial.generate(appContext)
 
     private fun updateFromSharedPrefs() {
+        mutableFtpWatts.value = sharedPreferences.getInt(Preferences.FtpWatts.key, 0).takeIf { it > 0 }
+        mutableShowPowerZonesWhenExpanded.value =
+            sharedPreferences.getBoolean(Preferences.ShowPowerZonesWhenExpanded.key, true)
         showShifters.value = sharedPreferences.getBoolean(Preferences.ShowShifters.key, true)
         shifterInset.value = com.spop.poverlay.overlay.normalizedShifterInset(
             sharedPreferences.getFloat(Preferences.ShifterInset.key, 0f))
