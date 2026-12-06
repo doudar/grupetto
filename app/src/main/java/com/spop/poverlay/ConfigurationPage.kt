@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 
 import android.os.Build
+import com.spop.poverlay.releases.AboutUpdates
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -239,15 +240,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             viewModel::discoverBikeServices, viewModel::cancelBikeDiscovery, viewModel::useDiscoveredBikeService,
                                             viewModel::restoreAutomaticBikeService, viewModel::requestBikeDiscoveryReport)
                                     }
-                                    else -> {
-                                        Text("Version ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}")
-                                        Text("Device: ${Build.MODEL}", fontSize = 14.sp)
-                                        val latest = release
-                                        Text(latest?.let { if (it.isCurrentlyInstalled) "You're up to date" else "Available: ${it.friendlyName}" }
-                                            ?: "Couldn't check for updates")
-                                        if (latest != null) TextButton({ viewModel.onClickedRelease(latest) }) { Text("View release") }
-                                        Text("Bike+ ERG work based on dwj300's contribution (PR #50).", fontSize = 14.sp)
-                                    }
+                                    else -> AboutUpdates(viewModel)
                                 }
                             }
                         }
@@ -273,7 +266,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             lastDeveloperTap = now
                             if (developerTaps >= 5) { developerTaps = 0; dialog = "developer" }
                         }.padding(vertical = 8.dp))
-                    val updateAvailable = release?.isCurrentlyInstalled == false
+                    val updateAvailable = release?.isUpdateAvailable == true
                     TextButton(
                         onClick = { dialog = "about" },
                         modifier = Modifier.height(32.dp),
@@ -384,16 +377,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
             viewModel::startHeartRateDiscovery, viewModel::stopHeartRateDiscovery,
             viewModel::connectHeartRateDevice, viewModel::disconnectHeartRateDevice,
             viewModel::forgetHeartRateDevice, viewModel::setHrMatchByName) { dialog = null }
-        "about" -> SettingsDialog("About Grupetto", { dialog = null }) {
-            Text("Version ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE}")
-            Text("Device: ${Build.MODEL}", fontSize = 14.sp)
-            Spacer(Modifier.height(16.dp))
-            val current = release
-            Text(current?.let { if (it.isCurrentlyInstalled) "You're up to date" else "Available: ${it.friendlyName}" }
-                ?: "Couldn't check for updates")
-            if (current != null) TextButton({ viewModel.onClickedRelease(current) }) { Text("View release") }
-            Text("Bike+ ERG work based on dwj300's contribution (PR #50).", fontSize = 14.sp)
-        }
+        "about" -> SettingsDialog("About Grupetto", { dialog = null }, scrollable = true) { AboutUpdates(viewModel) }
     }
     ShifterPositionPreview(bike.connected && previewShifters &&
         (dialog == "shifters" || (advanced && section == "shifters" && dialog == null)), shifterInset)

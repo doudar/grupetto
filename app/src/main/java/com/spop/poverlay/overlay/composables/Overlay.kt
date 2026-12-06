@@ -96,7 +96,6 @@ fun Overlay(
         }
     }
     val power = remember(powerWatts) { powerWatts?.toString() ?: SensorValuePlaceholderText }
-    val ftpWatts = ftpWattsFlow?.collectAsState()?.value
     val powerComparison = remember(displayedPower) { displayedPower.comparison }
     val powerSource = displayedPower.source.label
 
@@ -190,12 +189,12 @@ fun Overlay(
     val size = remember { mutableStateOf(IntSize.Zero) }
 
 
-    val showPowerZones = ftpWatts != null && showPowerCard && !isTread
+    val ftpWatts = ftpWattsFlow?.collectAsState()?.value?.takeIf { showPowerCard && !isTread }
     val showPowerZonesWhenExpanded = showPowerZonesWhenExpandedFlow?.collectAsState()?.value ?: true
-    val showExpandedPowerZones = showPowerZones && showPowerZonesWhenExpanded
+    val expandedFtpWatts = if (showPowerZonesWhenExpanded) ftpWatts else null
     val contentHeight = height + (if (powerComparison != null) 14.dp else 0.dp) +
-        (if (showExpandedPowerZones) PowerZoneBarHeight else 0.dp)
-    val currentPowerZone = if (showPowerZones && (minimized || showExpandedPowerZones) && powerWatts != null) {
+        (if (expandedFtpWatts != null) PowerZoneBarHeight else 0.dp)
+    val currentPowerZone = if (ftpWatts != null && powerWatts != null && (minimized || showPowerZonesWhenExpanded)) {
         remember(powerWatts, ftpWatts) { powerZone(powerWatts, ftpWatts) }
     } else null
     val mainContentHeight = with(LocalDensity.current) {
@@ -379,9 +378,9 @@ fun Overlay(
                         showCaloriesCard = showCalories,
                         showChart = showChart
                     )
-                    if (showExpandedPowerZones) {
+                    if (expandedFtpWatts != null) {
                         PowerZoneBar(
-                            ftpWatts = ftpWatts,
+                            ftpWatts = expandedFtpWatts,
                             watts = powerWatts,
                             zone = currentPowerZone,
                         )
@@ -483,7 +482,7 @@ fun Overlay(
                 heartRateColor = heartRateColor,
                 caloriesLabel = calories,
                 showPowerField = showPowerCard,
-                showPowerZones = showExpandedPowerZones,
+                showPowerZones = expandedFtpWatts != null,
                 currentPowerZone = currentPowerZone,
                 showCadenceField = showCadenceCard,
                 showResistanceField = showResistanceCard,
