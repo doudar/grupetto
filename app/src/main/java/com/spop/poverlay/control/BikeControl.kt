@@ -89,6 +89,14 @@ class BikeControl(
     // then hold off integral feedback until the motor and the reported power settle.
     val powerModel = PowerModel()
     private var feedForwardTarget: Int? = null
+    /** The cadence a modeled jump was sized from, whether it was a drop, and the level it started from (re-planning). */
+    private var feedForwardCadence = 0f
+    /** The rider's cadence when the target changed (a drop re-plans only once they've moved from it). */
+    private var feedForwardStartCadence = 0f
+    private var feedForwardDrop = false
+    private var feedForwardFrom = 0
+    /** The last REPLAN_WINDOW_MS of cadence readings (time, rpm): steady and moved means re-plan the jump. */
+    private val recentCadence = ArrayDeque<Pair<Long, Float>>()
     private var feedForwardUntil = 0L
     private var feedForwardLevel = 0f
     // The settle window starts when the bike reports the modeled level, not when it was
@@ -309,6 +317,7 @@ class BikeControl(
                 " cadAvg=${cadenceAverage?.let(::f1)} level=${reading.resistance} req=${f1(requestedResistance)}" +
                 " err=${lastError?.let(::f1)} band=${lastBand?.let(::f1)} ff=${feedForwardActive()} ramp=${rampLevel?.let(::f1)}")
         }
+        replanJump(reading)
         if (rampLevel != null) { rampTick(reading); return }
         val dt = ((clock() - previousTick) / 1000f).coerceIn(0f, .4f)
         previousTick = clock()
@@ -357,7 +366,16 @@ class BikeControl(
                     return
                 }
                 waitingTarget = null
-                if (feedForwardTarget != targetWatts) {
+                val landing = feedForwardTarget
+                if (landing != null && landing != targetWatts && feedForwardActive() &&
+                    abs(targetWatts - landing) < FEED_FORWARD_MIN_WATTS) {
+                    // A small nudge while a jump is still landing (a cooldown ramp re-targets by 1 W every few
+                    // seconds) keeps the jump and its settle: judging it afresh trims against the power still
+                    // falling from the effort (148 W one second into a 355 -> 149 W drop trimmed down to 109 W).
+                    trace?.invoke("target from=$landing to=$targetWatts measured=${f1(measured)} level=${reading.resistance}" +
+                        " action=keep jump")
+                    feedForwardTarget = targetWatts
+                } else if (feedForwardTarget != targetWatts) {
                     val previousTarget = feedForwardTarget
                     feedForwardTarget = targetWatts
                     targetChangedAt = clock()
@@ -374,8 +392,17 @@ class BikeControl(
                     val remembered = held ?: typical
                     val current = cadenceAverage ?: reading.cadence
                     val floor = current - DROP_CADENCE_ALLOWANCE
-                    val cadence = if (drop && remembered != null) maxOf(remembered, floor) else current
+                    // A rise to a target the rider has already held uses the faster cadence they held there (Nov 21:
+                    // 362 W efforts ridden at 100 rpm, jumps sized from the 92 rpm float landed one level heavy, 56 for
+                    // 55, every time), at most RISE_CADENCE_ALLOWANCE above now so a stale memory can't land far light.
+                    val heldRise = if (!drop) cadenceHistory.cadenceAt(targetWatts, clock())?.takeIf { it > current } else null
+                    val cadence = when {
+                        drop && remembered != null -> maxOf(remembered, floor)
+                        heldRise != null -> minOf(heldRise, current + RISE_CADENCE_ALLOWANCE)
+                        else -> current
+                    }
                     val cadenceSource = when {
+                        heldRise != null -> "heldRise"
                         drop && remembered != null && floor > remembered -> "floor"
                         held != null -> "held"
                         typical != null -> "median2m"
@@ -406,6 +433,7 @@ class BikeControl(
                             else -> "trim(no model)"
                         })
                     if (level != null) {
+                        feedForwardCadence = cadence; feedForwardStartCadence = current; feedForwardDrop = drop || spinningUp(); feedForwardFrom = reading.resistance
                         feedForwardLevel = level.toFloat()
                         feedForwardUntil = clock() + FEED_FORWARD_SETTLE_MS
                         feedForwardArrivalPending = true
@@ -633,6 +661,75 @@ class BikeControl(
         trace?.invoke("spin-up steady cad=${f1(mean)} range=${f1(high - low)} pedaling=${now - pedalingSince}ms")
     }
 
+    /**
+     * The jump's level is sized from one cadence when the target changes, and held through the ramp and the 4.5 s
+     * settle. Workouts often prescribe a different cadence for repeats at the same watts, so the cadence used (now,
+     * or the one held at that target last time) can be wrong. When the live cadence has been steady for
+     * REPLAN_WINDOW_MS at least REPLAN_RPM away from it, the goal level is re-planned for the same watts at the live
+     * cadence (review of #119). A drop is already sized for the rider settling back from the effort, so it re-plans
+     * once they've changed cadence since the target changed, or kept their cadence for REPLAN_HOLD_MS; it never adds
+     * resistance.
+     */
+    private fun replanJump(reading: BikeSample) {
+        recentCadence.addLast(clock() to reading.cadence)
+        while (recentCadence.first().first < clock() - REPLAN_WINDOW_MS) recentCadence.removeFirst()
+        val target = feedForwardTarget ?: return
+        if (state.value.mode != ControlMode.Erg || state.value.targetWatts != target) return
+        if (rampLevel == null && !feedForwardActive()) return
+        // Bounded: only early in the transition, so cadence that keeps changing can't hold off the trim for good.
+        if (clock() - targetChangedAt > REPLAN_MAX_MS) return
+        // Only cadence since the target changed: a steady float before it isn't the rider's answer to the new target
+        // (it undid the jump sized from the cadence held at that target last time).
+        val window = recentCadence.filter { it.first > targetChangedAt }
+        val oldest = window.firstOrNull() ?: return
+        if (clock() - oldest.first < REPLAN_WINDOW_MS - REPLAN_WINDOW_SLACK_MS) return
+        val low = window.minOf { it.second }; val high = window.maxOf { it.second }
+        if (low < MODEL_MIN_CADENCE || high - low > REPLAN_STEADY_RPM) return
+        // Changed and stayed there: the two halves of the window agree, so the cadence has stopped climbing or falling.
+        val half = window.size / 2
+        if (abs(window.take(half).map { it.second }.average() - window.drop(half).map { it.second }.average()) > REPLAN_SETTLED_RPM) return
+        val live = window.map { it.second }.average().toFloat()
+        // A drop is sized for the rider settling back from the effort's cadence: still spinning the effort's
+        // cadence is expected, so it re-plans only once they've changed cadence since the target changed.
+        if (abs(live - feedForwardCadence) < REPLAN_RPM) return
+        // A rider who simply keeps the cadence they had has answered too, once they've held it REPLAN_HOLD_MS: a drop
+        // sized from the cadence held at that target last time (88 rpm) lands 30-40 W light for a rider staying at 77.
+        if (feedForwardDrop && abs(live - feedForwardStartCadence) < REPLAN_RPM &&
+            clock() - targetChangedAt < REPLAN_HOLD_MS) return
+        val planned = powerModel.nearestLevelFor(target.toFloat(), live)?.coerceAtMost(FEED_FORWARD_MAX_LEVEL)
+            ?.let { if (feedForwardDrop) minOf(it, feedForwardFrom) else it } ?: return
+        val goal = feedForwardLevel.roundToInt()
+        // Never turn round while the bike is still travelling to the last write: its readings would run against the new
+        // ramp and read as a knob turn. Hold at that write and re-plan once the reading has reached it.
+        val written = expectedResistance
+        if (planned != goal && written != null && reading.resistance != written &&
+            (planned - reading.resistance) * (written - reading.resistance) < 0) {
+            if (rampLevel != null) { rampLevel = written.toFloat(); feedForwardLevel = written.toFloat() }
+            return
+        }
+        trace?.invoke("replan target=$target cadWas=${f1(feedForwardCadence)} cadNow=${f1(live)} goal=$goal to=$planned")
+        feedForwardCadence = live
+        if (planned == goal) return
+        feedForwardLevel = planned.toFloat()
+        feedForwardUntil = clock() + FEED_FORWARD_SETTLE_MS
+        feedForwardArrivalPending = true
+        feedForwardDeadline = clock() + FEED_FORWARD_MAX_MS
+        if (rampLevel == null) {
+            // The ramp had finished: ramp again, from the last write (the reading may still trail it), to the new goal.
+            val from = expectedResistance ?: reading.resistance
+            rampLevel = from.toFloat()
+            rampUp = planned >= from
+            rampExtreme = null
+            againstSamples = 0
+            rampTime = clock() - RAMP_TICK_MS
+            rampOffSince = 0L
+        } else {
+            // Mid-ramp: turning round restarts the knob check (it watches for readings running against the ramp).
+            val up = planned >= (rampLevel ?: planned.toFloat()).roundToInt()
+            if (up != rampUp) { rampUp = up; rampExtreme = null; againstSamples = 0 }
+        }
+    }
+
     /** Forget any modeled jump: its ramp, settle hold and arrival wait. */
     private fun clearFeedForward() {
         feedForwardTarget = null
@@ -692,6 +789,20 @@ class BikeControl(
 
     companion object {
         const val RESISTANCE_RATE = 3f
+        // Most a rise's remembered effort cadence may exceed the current one (rpm): 90 rpm floats to 110 rpm efforts.
+        const val RISE_CADENCE_ALLOWANCE = 20f
+        /** Re-plan a jump when the live cadence has moved this far from the one it was sized from... */
+        const val REPLAN_RPM = 5f
+        /** ...and has held within REPLAN_STEADY_RPM for REPLAN_WINDOW_MS. */
+        const val REPLAN_STEADY_RPM = 6f
+        const val REPLAN_WINDOW_MS = 1500L
+        const val REPLAN_WINDOW_SLACK_MS = 300L
+        /** The window's two halves agree within this: the cadence has stopped moving. */
+        const val REPLAN_SETTLED_RPM = 2f
+        /** No re-plan later than this after the target changed (bounds the jump's hold to about 12.5 s). */
+        const val REPLAN_MAX_MS = 8000L
+        /** A drop re-plans at the cadence the rider had before it only after they've kept it this long. */
+        const val REPLAN_HOLD_MS = 4000L
         // Highest level a modeled jump may target; the fit covers levels 18-63.
         const val FEED_FORWARD_MAX_LEVEL = 75
         // Modeled jumps ramp at 15 levels/s by default (345 W reached in about 2.5 s, the motor at its level in
