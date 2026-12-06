@@ -104,6 +104,9 @@ class ConfigurationViewModel(
     val isOverlayRunning: StateFlow<Boolean> = OverlayService.isRunning
 
     var latestRelease = mutableStateOf<Release?>(null)
+    val checkingRelease = mutableStateOf(false)
+
+    suspend fun downloadUpdate(release: Release) = releaseChecker.downloadUpdate(getApplication(), release)
 
     val autoStartOnBoot
         get() = configurationRepository.autoStartOnBoot
@@ -510,12 +513,6 @@ class ConfigurationViewModel(
         requestQuit.value = Unit
     }
 
-    fun onClickedRelease(release: Release) {
-        val browserIntent = Intent(Intent.ACTION_VIEW, release.url)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        getApplication<Application>().startActivity(browserIntent)
-    }
-
     fun startHeartRateDiscovery() {
         if (isPreview) return
         HeartRateManager.startDiscovery()
@@ -543,14 +540,20 @@ class ConfigurationViewModel(
 
     fun onResume() {
         updatePermissionState()
-        viewModelScope.launch(Dispatchers.IO) {
-            releaseChecker.getLatestRelease()
-                .onSuccess { release ->
-                    latestRelease.value = release
-                }
-                .onFailure {
-                    Timber.e(it, "failed to fetch release info")
-                }
+        checkForUpdates()
+    }
+
+    fun checkForUpdates() {
+        if (checkingRelease.value) return
+        checkingRelease.value = true
+        viewModelScope.launch {
+            try {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { releaseChecker.getLatestRelease() }
+                    .onSuccess { latestRelease.value = it }
+                    .onFailure { Timber.e(it, "failed to fetch release info") }
+            } finally {
+                checkingRelease.value = false
+            }
         }
     }
 

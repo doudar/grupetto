@@ -71,6 +71,8 @@ sideload an APK.
 
 After following those steps, the APK for grupetto can be found on the Releases tab above.
 
+**Updating from Grupetto.** After your ride, open **About & updates** (highlighted as **New Version Available** when an update is available). Tap **Download update**, then **Install update**. If Android asks, allow Grupetto to install apps, return to Grupetto, and tap **Install update** again. Confirm the update in Android. For versions without this button, use OpenPelo to install the first updater-enabled release.
+
 # Usage
 
 - On a connected Bike+ or G700 CrossTrainer, **Modes & tuning** provides ERG
