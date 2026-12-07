@@ -17,10 +17,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spop.poverlay.util.livechart.ZoneBand
 
 private val zoneUpperPercentages = intArrayOf(55, 75, 90, 105, 120, 150)
 private val zoneColors = listOf(
@@ -42,11 +44,22 @@ internal fun powerZone(watts: Int, ftpWatts: Int): Int {
     return if (index == -1) zoneColors.size else index + 1
 }
 
+private fun powerZoneThresholds(ftpWatts: Int): List<Long> =
+    listOf(0L) + zoneUpperPercentages.map { ftpWatts.toLong() * it / 100 + 1 }
+
+internal fun powerZoneChartBands(ftpWatts: Int): List<ZoneBand> {
+    // The readout rounds to whole watts. Match its zone transition for fractional chart samples.
+    val boundaries = powerZoneThresholds(ftpWatts).mapIndexed { index, watts ->
+        if (index == 0) 0f else watts.toFloat() - .5f
+    }
+    return zoneColors.mapIndexed { index, color ->
+        ZoneBand(boundaries[index], boundaries.getOrElse(index + 1) { Float.POSITIVE_INFINITY }, color.toArgb())
+    }
+}
+
 @Composable
 internal fun PowerZoneBar(ftpWatts: Int, watts: Int?, zone: Int?) {
-    val thresholds = remember(ftpWatts) {
-        listOf(0L) + zoneUpperPercentages.map { ftpWatts.toLong() * it / 100 + 1 }
-    }
+    val thresholds = remember(ftpWatts) { powerZoneThresholds(ftpWatts) }
     val thresholdLabels = remember(thresholds) { thresholds.map(Long::toString) }
     val percent = watts?.let { (it.toLong() * 100 + ftpWatts / 2) / ftpWatts }
     Row(
