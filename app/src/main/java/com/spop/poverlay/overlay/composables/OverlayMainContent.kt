@@ -95,7 +95,7 @@ fun OverlayMainContent(
                 MetricType.POWER -> maxOf(250f, maxPowerValue)
                 MetricType.CADENCE -> maxOf(160f, maxCadenceValue)
                 MetricType.RESISTANCE -> maxOf(100f, maxResistanceValue)
-                MetricType.SPEED -> maxOf(40f, maxSpeedValue)
+                MetricType.SPEED -> maxOf(if (isTread) 12.5f else 40f, maxSpeedValue)
                 MetricType.HEART_RATE -> 220f
                 MetricType.INCLINE -> 15f
             }

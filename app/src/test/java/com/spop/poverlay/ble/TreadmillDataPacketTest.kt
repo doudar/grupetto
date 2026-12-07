@@ -12,6 +12,14 @@ import org.junit.Test
  * inclination(s16, 0.1 %) | ramp angle(s16, 0.1 deg).
  */
 class TreadmillDataPacketTest {
+    @Test fun validStrapReadingFollowsInclinationAndRampAngle() {
+        val packet = FitnessMachineConstants.buildTreadmillDataPacket(5f, 3.5f, 145)
+        assertArrayEquals(byteArrayOf(8, 1, 0xf4.toByte(), 1, 35, 0, 20, 0, 145.toByte()), packet)
+        for (invalid in listOf(null, 0, -1, 256)) {
+            assertArrayEquals(FitnessMachineConstants.buildTreadmillDataPacket(5f, 3.5f),
+                FitnessMachineConstants.buildTreadmillDataPacket(5f, 3.5f, invalid))
+        }
+    }
 
     // Same mph -> km/h factor the service applies before packing.
     private fun kmh(mph: Float) = mph * 1.60934f

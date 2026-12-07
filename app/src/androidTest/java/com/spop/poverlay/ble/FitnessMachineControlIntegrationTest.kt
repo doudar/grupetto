@@ -7,14 +7,50 @@ import com.spop.poverlay.control.BikeControl
 import com.spop.poverlay.control.BikeSample
 import com.spop.poverlay.control.ControlMode
 import com.spop.poverlay.sensor.interfaces.DeviceType
+import com.spop.poverlay.sensor.interfaces.EmulatedModel
+import com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Runs against Android's real GATT classes, with a recording motor sink and no radio server. */
 class FitnessMachineControlIntegrationTest {
+    @Test fun emulatedTreadAppliesGradeAndAdvertisesTheMatchingProfile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val sensor = EmulatedSensorInterface(EmulatedModel.Tread)
+        val server = BleServer(context, context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager, sensor)
+        try {
+            val ftms = FitnessMachineService(server, sensor.deviceType, sensor.bikeControl, sensor.treadGradeControl)
+            val profile = ftms.service
+            assertArrayEquals(byteArrayOf(2, 0, 0, 0),
+                profile.getCharacteristic(FitnessMachineConstants.FeatureUUID).value.copyOfRange(4, 8))
+            assertArrayEquals(byteArrayOf(0, 0, 125, 0, 5, 0),
+                profile.getCharacteristic(FitnessMachineConstants.SupportedInclinationRangeUUID).value)
+            assertNull(profile.getCharacteristic(FitnessMachineConstants.SupportedResistanceRangeUUID))
+            assertNull(profile.getCharacteristic(FitnessMachineConstants.SupportedPowerRangeUUID))
+            assertNull(profile.getCharacteristic(FitnessMachineConstants.IndoorBikeDataUUID))
+            val response = CompletableDeferred<ByteArray>()
+            ftms.dispatchControl("dircon:test", byteArrayOf(0)) { response.complete(it) }
+            assertFalse(response.isCompleted)
+            assertEquals(5, ftms.handleControl("dircon:test", byteArrayOf(3, 35, 0))[2].toInt())
+            val grade = requireNotNull(sensor.treadGradeControl)
+            grade.decide(requireNotNull(grade.request.value), true)
+            assertArrayEquals(byteArrayOf(0x80.toByte(), 0, 1), runBlocking { withTimeout(5000) { response.await() } })
+            assertEquals(1, ftms.handleControl("dircon:test", byteArrayOf(3, 35, 0))[2].toInt())
+            assertEquals(3.5f, sensor.incline.value, 0f)
+            assertArrayEquals(byteArrayOf(6, 35, 0), profile.getCharacteristic(FitnessMachineConstants.MachineStatusUUID).value)
+            ftms.onSensorDataUpdated(0f, 0f, sensor.speed.value, 0f, sensor.incline.value)
+            assertEquals(35, profile.getCharacteristic(FitnessMachineConstants.TreadmillDataUUID).value[4].toInt())
+        } finally {
+            sensor.stop()
+            server.coroutineContext.cancel()
+        }
+    }
     private fun fixture(type: DeviceType, controllable: Boolean, block: (FitnessMachineService, BikeControl) -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val control = BikeControl(controllable, { 1000L }) { true }
