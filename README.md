@@ -112,6 +112,9 @@ details, Sim behavior, limits, and hardware validation still needed.
   ANT Radio Service installed and a compatible radio. Pair device **1** for power,
   **2** for speed/cadence, and **3** for heart rate. The cycling ANT+ option is
   hidden on detected Treads; their BLE speed/incline support is unchanged.
+- On **Bike+**, the same **ANT+ sensors & trainer** switch also enables FE-C.
+  Pair **indoor trainer 4** on your head unit to set target watts (25–1000 W),
+  resistance (0–100%), or simulated grade. Turning ANT+ off releases trainer control.
 - **Auto-start on boot** is opt-in and requires permission to draw over other
   apps. For automatic heart-rate reconnection after boot, allow background
   location when Android requests it and keep the saved monitor nearby.

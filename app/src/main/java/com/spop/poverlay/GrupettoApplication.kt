@@ -79,7 +79,11 @@ class GrupettoApplication : Application() {
             bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
         ) else bike
         bleServer = BleServer(this, bluetoothManager, sensorInterface)
-        antPlusServer = AntPlusServer(this, sensorInterface)
+        // The native control interface supports both Titan and G700. Only Bike+ advertises FE-C.
+        val trainer = bike.bikeControl.takeIf {
+            bike is PelotonBikePlusSensorInterface && !com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)
+        }
+        antPlusServer = AntPlusServer(this, sensorInterface, fitnessControl = trainer)
     }
 
     private fun createSensorInterface(): SensorInterface {

@@ -24,6 +24,7 @@ import com.dsi.ant.message.fromant.ChannelEventMessage
 import com.dsi.ant.message.fromant.MessageFromAntType
 import com.dsi.ant.message.ipc.AntMessageParcel
 import com.spop.poverlay.BuildConfig
+import com.spop.poverlay.control.BikeControl
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,8 @@ class AntPlusHandler(
     private var antChannel: AntChannel? = null  // Power meter channel
     private var cscChannel: AntChannel? = null  // Speed/Cadence channel
     private var hrmChannel: AntChannel? = null  // Heart Rate Monitor channel
+    private var fitnessControl: BikeControl? = null
+    private var fitnessChannel: AntChannel? = null
     private var isServiceBound = false
     private var isChannelOpen = false
     private var isCscChannelOpen = false
@@ -118,6 +121,72 @@ class AntPlusHandler(
     // needs the ANT lock: an AB-BA deadlock (seen as an ANR when quitting with the HRM relay
     // active). Events are handed to one serial dispatcher so the ANT thread never waits on us.
     private val antEventDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    @Synchronized
+    internal fun enableFitnessEquipment(control: BikeControl) {
+        fitnessControl = control
+    }
+
+    // Every listener captures its channel. Queued events from a closed session must never
+    // change resistance or release a replacement channel.
+    private fun setupFitnessChannel(provider: AntChannelProvider) {
+        val control = fitnessControl ?: return
+        if (fitnessChannel != null) return
+        try {
+            val channel = acquireChannelByNetworkId(provider, 1) ?: return
+            fitnessChannel = channel
+            val profile = FitnessEquipment(control, buildManufacturerInfoPage().copyOf(), buildProductInfoPage().copyOf())
+            fun dispatch(action: () -> Unit) = handleOffAntThread {
+                synchronized(this) { if (!closed && fitnessChannel === channel) action() }
+            }
+            fun transmit() {
+                val data = profile.nextPage(SystemClock.elapsedRealtime(), latestPowerWatts, latestCadenceRpm,
+                    latestSpeedKmh, latestHeartRateBpm)
+                try {
+                    if (profile.sendAcknowledged) channel.startSendAcknowledgedData(data)
+                    else channel.setBroadcastData(data)
+                } catch (e: Exception) {
+                    if (profile.sendAcknowledged) profile.ackFinished(false)
+                    logWarn("Failed to send ANT+ FE-C data", e)
+                }
+            }
+            fun channelLost() = dispatch {
+                releaseFitnessChannel()
+                scope.launch { syncProviderStateFromProvider("FE-C channel lost") }
+            }
+            val listener = object : IAntChannelEventHandler {
+                override fun onChannelDeath() = channelLost()
+                override fun onReceiveMessage(type: MessageFromAntType, parcel: AntMessageParcel) {
+                    when (type) {
+                        MessageFromAntType.ACKNOWLEDGED_DATA -> {
+                            val data = AcknowledgedDataMessage(parcel).payload.copyOf()
+                            dispatch { profile.receive(data) }
+                        }
+                        MessageFromAntType.CHANNEL_EVENT -> when (ChannelEventMessage(parcel).eventCode) {
+                            EventCode.TX -> dispatch { transmit() }
+                            EventCode.TRANSFER_TX_COMPLETED -> dispatch { profile.ackFinished(true) }
+                            EventCode.TRANSFER_TX_FAILED -> dispatch { profile.ackFinished(false) }
+                            EventCode.CHANNEL_CLOSED -> channelLost()
+                            else -> Unit
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+            configureMasterChannel(channel, listener, 8192, ChannelId(4, 17, 0x05))
+            transmit()
+        } catch (e: Exception) {
+            releaseFitnessChannel()
+            logWarn("Failed to open ANT+ FE-C channel", e)
+        }
+    }
+
+    private fun releaseFitnessChannel() {
+        val channel = fitnessChannel ?: return
+        fitnessChannel = null
+        fitnessControl?.disconnectFitnessEquipment()
+        runCatching { channel.release() }.onFailure { logWarn("Failed to release ANT+ FE-C channel", it) }
+    }
 
     private fun handleOffAntThread(block: () -> Unit) {
         if (closed) return
@@ -314,6 +383,7 @@ class AntPlusHandler(
     override fun onServiceDisconnected(name: ComponentName?) {
         logDebug("ANT_DEBUG: ANT Radio Service disconnected")
         unregisterChannelProviderReceiverIfNeeded()
+        releaseFitnessChannel()
         cleanupChannel()
         antService = null
         antChannelProvider = null
@@ -347,7 +417,7 @@ class AntPlusHandler(
                 val setupAttempt = attempt + 1
                 logDebug("ANT_DEBUG: Channel setup attempt $setupAttempt/4")
                 val result = synchronized(this) {
-                    if (closed || !scope.isActive) return
+                    if (closed || !scope.isActive || antChannelProvider !== channelProvider) return
                     trySetupAntChannelOnce(channelProvider)
                 }
                 if (result.success) {
@@ -462,15 +532,18 @@ class AntPlusHandler(
         return antChannelConstructor.newInstance(channelCommunicator) as AntChannel
     }
 
-    private fun configurePowerChannel(channel: AntChannel, transmissionType: Int) {
+    private fun configurePowerChannel(channel: AntChannel, transmissionType: Int) =
+        configureMasterChannel(channel, channelEventHandler, AntPlusConstants.POWER_METER_PERIOD,
+            ChannelId(AntPlusConstants.DEVICE_NUMBER, AntPlusConstants.DEVICE_TYPE_POWER_METER, transmissionType))
+
+    private fun configureMasterChannel(channel: AntChannel, listener: IAntChannelEventHandler, period: Int, id: ChannelId) {
         logDebug("ANT_DEBUG: Setting channel event handler")
-        channel.setChannelEventHandler(channelEventHandler)
+        channel.setChannelEventHandler(listener)
 
         logDebug("ANT_DEBUG: Assigning channel as ${ChannelType.BIDIRECTIONAL_MASTER}")
         channel.assign(ChannelType.BIDIRECTIONAL_MASTER)
 
-        logDebug("ANT_DEBUG: Setting channel period=${AntPlusConstants.POWER_METER_PERIOD}")
-        channel.setPeriod(AntPlusConstants.POWER_METER_PERIOD)
+        channel.setPeriod(period)
 
         // Managed ANT+ networks can reject frequency changes because the service owns them.
         try {
@@ -490,14 +563,7 @@ class AntPlusHandler(
             logWarn("ANT_DEBUG: Failed to set channel transmit power; continuing", e)
         }
 
-        logDebug("ANT_DEBUG: Setting channel ID (device=${AntPlusConstants.DEVICE_NUMBER}, type=${AntPlusConstants.DEVICE_TYPE_POWER_METER}, tx=$transmissionType)")
-        channel.setChannelId(
-            ChannelId(
-                AntPlusConstants.DEVICE_NUMBER,
-                AntPlusConstants.DEVICE_TYPE_POWER_METER,
-                transmissionType
-            )
-        )
+        channel.setChannelId(id)
 
         logDebug("ANT_DEBUG: Opening channel")
         channel.open()
@@ -532,12 +598,13 @@ class AntPlusHandler(
     }
 
     @Synchronized
-    fun hasConnectedDevices(): Boolean = isServiceBound && isChannelOpen
+    fun hasConnectedDevices(): Boolean = isServiceBound && (isChannelOpen || fitnessChannel != null)
 
     @Synchronized
     fun shutdown() {
         closed = true
         logDebug("ANT_DEBUG: Shutting down ANT+")
+        releaseFitnessChannel()
         cleanupChannel()
         unregisterChannelProviderReceiverIfNeeded()
 
@@ -884,7 +951,12 @@ class AntPlusHandler(
             return
         }
 
-        val shouldSetupPowerChannel = synchronized(this) { !isChannelOpen && !isChannelSetupInProgress }
+        val shouldSetupPowerChannel = synchronized(this) {
+            if (closed || !scope.isActive) return
+            val provider = antChannelProvider ?: return
+            setupFitnessChannel(provider)
+            !isChannelOpen && !isChannelSetupInProgress
+        }
         if (shouldSetupPowerChannel) {
             setupAntChannel()
             return
@@ -905,6 +977,12 @@ class AntPlusHandler(
     fun retryChannelSetupIfNeeded() {
         if (closed || !scope.isActive) return
         if (isChannelSetupInProgress) return
+        val activeProvider = antChannelProvider
+        if (fitnessControl != null && activeProvider != null) {
+            // Re-check capacity without tearing down a working trainer on a limited-channel radio.
+            scope.launch { syncProviderStateFromProvider("FE-C retry") }
+            return
+        }
         if (isChannelOpen) {
             val provider = antChannelProvider ?: return
             if (!isCscChannelOpen) setupCscChannel(provider, currentTransmissionType)
@@ -917,7 +995,8 @@ class AntPlusHandler(
     }
 
     @Synchronized
-    fun isChannelReady(): Boolean = isChannelOpen && isCscChannelOpen && isHrmChannelOpen
+    fun isChannelReady(): Boolean = isChannelOpen && isCscChannelOpen && isHrmChannelOpen &&
+        (fitnessControl == null || fitnessChannel != null)
 
     private fun logDebug(message: String) = Timber.d(message)
 

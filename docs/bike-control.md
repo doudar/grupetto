@@ -56,10 +56,27 @@ one integer resistance argument, and the remote exception reply.
   The next accepted Bluetooth or DirCon command overrides the local mode and
   target, including the controls in an open settings dialog. Only one remote
   client may own control at a time. BLE shutdown/restart releases BLE ownership.
-- The dashboard and trainer dialog show **External control · Bluetooth/DirCon**
+- The dashboard and trainer dialog show the active transport (Bluetooth, DirCon, or ANT+ FE-C)
   after an accepted remote target or resume. Request Control alone does not show
   it. Local mode/target/shift actions, Stop/Reset/Pause, disconnects, and safety
   stops clear it. The flag indicates the source of active control, not radio traffic.
+
+## ANT+ FE-C on Bike+
+
+The ANT+ switch on the Connections card enables trainer device **4**. Pair it
+as an indoor trainer. The Bike+ opens the trainer channel first, then adds its
+power, speed/cadence and heart-rate channels as radio capacity permits.
+
+The head unit can send basic resistance (page 48), target power (49), wind
+resistance (50) and track grade (51). The Bike+ rounds resistance to whole
+levels and ERG to whole watts within its 25–1000 W range. The existing motor
+controller applies the targets and handles cadence, stale samples and knob overrides.
+The head unit can request capabilities (54) and the most recent command result (71).
+
+FE-C commands arrive on a shared radio channel. An explicit Bluetooth or
+DirCon Request Control takes priority, and the trainer rejects FE-C targets
+while that client owns control. A head unit going silent leaves its last target
+active. Switching ANT+ off or losing the trainer channel ends active FE-C control.
 
 ## FTMS
 

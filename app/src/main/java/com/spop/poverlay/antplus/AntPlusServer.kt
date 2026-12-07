@@ -2,6 +2,7 @@ package com.spop.poverlay.antplus
 
 import android.content.Context
 import android.content.pm.PackageManager
+import com.spop.poverlay.control.BikeControl
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.interfaces.DeviceType
 import com.spop.poverlay.sensor.interfaces.SensorInterface
@@ -16,6 +17,7 @@ class AntPlusServer(
     private val context: Context,
     private val sensorInterface: SensorInterface,
     private val heartRate: Flow<Int?> = HeartRateManager.heartRate,
+    private val fitnessControl: BikeControl? = null,
     private val handlerFactory: (CoroutineScope) -> AntPlusHandler = {
         AntPlusHandler(context, "Grupetto ANT+", it)
     }
@@ -24,6 +26,7 @@ class AntPlusServer(
     private var session: Session? = null
 
     val isSupported: Boolean get() = sensorInterface.deviceType == DeviceType.Bike
+    val supportsFitnessEquipment: Boolean get() = isSupported && fitnessControl?.supported == true
 
     fun isAntPlusAvailable(): Boolean = try {
         context.packageManager.getPackageInfo("com.dsi.ant.service.socket", 0)
@@ -44,6 +47,7 @@ class AntPlusServer(
         try {
             val activeHandler = handlerFactory(scope)
             handler = activeHandler
+            fitnessControl?.takeIf { it.supported }?.let(activeHandler::enableFitnessEquipment)
             activeHandler.initialize()
             session = Session(scope, activeHandler)
             scope.launch {

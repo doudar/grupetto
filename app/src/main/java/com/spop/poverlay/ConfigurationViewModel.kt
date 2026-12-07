@@ -137,6 +137,7 @@ class ConfigurationViewModel(
 
     val antPlusTxEnabled
         get() = configurationRepository.antPlusTxEnabled
+    val fitnessEquipmentSupported get() = antPlusServer.supportsFitnessEquipment
 
 
     private val bleServer = (application as GrupettoApplication).bleServer

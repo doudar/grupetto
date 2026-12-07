@@ -35,6 +35,17 @@ class AntPlusServerTest {
 
     @After fun cleanup() { server.stop() }
 
+    @Test fun `normal ANT switch enables trainer only with a supported Bike+ controller`() {
+        server.start()
+        verify(exactly = 0) { handler.enableFitnessEquipment(any()) }
+        server.stop()
+        val control = com.spop.poverlay.control.BikeControl(true, { 0L }) { true }
+        server = AntPlusServer(context, sensor, hr, control) { handler }
+        server.start()
+        server.start()
+        verify(exactly = 1) { handler.enableFitnessEquipment(control) }
+    }
+
     @Test fun `repeated starts and stops own one session and allow restart`() {
         server.start()
         server.start()
