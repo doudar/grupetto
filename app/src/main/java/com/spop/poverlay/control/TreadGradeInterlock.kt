@@ -40,12 +40,14 @@ class TreadGradeInterlock(private val clock: () -> Long) {
         return remaining
     }
 
-    @Synchronized fun sample(timestamp: Long, lock: Int, key: Int) {
-        if (closed) return
+    /** Returns whether the packet continues a fresh, unlocked workout. */
+    @Synchronized fun sample(timestamp: Long, lock: Int, key: Int): Boolean {
+        if (closed) return false
         if (timestamp <= packetTime || timestamp <= 0) {
             observed.value = TreadInterlockStatus.Unknown
-            return
+            return false
         }
+        val continuous = packetTime == Long.MIN_VALUE || remainingMillis() > 0
         packetTime = timestamp
         receivedAt = clock()
         observed.value = when {
@@ -54,6 +56,7 @@ class TreadGradeInterlock(private val clock: () -> Long) {
             lock != 0 || key != 1 || (lockEvent != null && lockEvent != 0) -> TreadInterlockStatus.Unknown
             else -> TreadInterlockStatus.UnlockedWithKey
         }
+        return continuous && observed.value == TreadInterlockStatus.UnlockedWithKey
     }
 
     @Synchronized fun lockChanged(raw: Int) {

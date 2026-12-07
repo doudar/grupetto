@@ -27,6 +27,12 @@ status. A missing or stale safety reading shows as unknown. DirCon identifies
 the machine as a treadmill. In developer Tread emulation, **Set Tread grade** adjusts
 the simulated incline from 0 to 12.5% in 0.5% steps. Emulation keeps the radios off.
 
+When a Bluetooth or DirCon client requests FTMS workout control, the Tread shows
+its address and asks for approval. Start the Grupetto overlay to see the prompt
+while another app is open. Approval applies to that connection for one workout.
+Use **Revoke workout access** in settings to end it early. On physical Treads,
+approval covers the FTMS workout session and incline remains read-only.
+
 ***Note: This project is wholly unaffiliated with Peloton. Please do not approach them for support
 with this app. It relies on undocumented interfaces that are subject to change with any update.***
 

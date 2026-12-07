@@ -6,6 +6,7 @@ import android.os.IBinder
 import android.os.Parcel
 import com.spop.poverlay.sensor.TreadData
 import com.spop.poverlay.control.TreadGradeInterlock
+import com.spop.poverlay.control.TreadGradeControl
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -39,7 +40,8 @@ class TreadCombinedSensor(
     // Retained so [stop] can unbind it and prevent ServiceConnectionLeaked. May be
     // null in tests that drive the binder directly without a real bind.
     private val connection: ServiceConnection? = null,
-    val gradeInterlock: TreadGradeInterlock = TreadGradeInterlock(android.os.SystemClock::elapsedRealtime)
+    val gradeInterlock: TreadGradeInterlock = TreadGradeInterlock(android.os.SystemClock::elapsedRealtime),
+    private val control: TreadGradeControl? = null
 ) {
     private val mutablePower = MutableSharedFlow<Float>(
         replay = 1,
@@ -142,6 +144,7 @@ class TreadCombinedSensor(
 
     fun stop() {
         gradeInterlock.close()
+        control?.endWorkout()
         // CRITICAL ORDER: unregister the callback (txn 49) FIRST, then unbind the
         // service. Never unbind while the callback is still registered remotely.
         if (callbackRegistered) {
@@ -249,6 +252,11 @@ class TreadCombinedSensor(
         return if (power < 0f) 0f else power
     }
 
+    private fun invalidateWorkout() {
+        gradeInterlock.invalidate()
+        control?.endWorkout()
+    }
+
     private fun createCallback() = object : android.os.Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             return when (code) {
@@ -262,7 +270,9 @@ class TreadCombinedSensor(
                         val hasData = data.readInt()
                         if (hasData == 1) {
                             val treadData = TreadData.CREATOR.createFromParcel(data)
-                            gradeInterlock.sample(treadData.packetTime, treadData.treadLocked, treadData.scEmergencyKeyState)
+                            val continuing = gradeInterlock.sample(treadData.packetTime, treadData.treadLocked, treadData.scEmergencyKeyState)
+                            if (!continuing) control?.endWorkout()
+                            else control?.beltMoving(treadData.mcbCurrentSpeed > 0)
                             val mph = mphFromRaw(treadData.mcbCurrentSpeed)
                             val gradePercent = inclinePercentFromRaw(treadData.mcbCurrentIncline)
                             mutableSpeed.tryEmit(mph)
@@ -270,16 +280,16 @@ class TreadCombinedSensor(
                             mutableCadence.tryEmit(0f)
                             mutableResistance.tryEmit(0f)
                             mutablePower.tryEmit(derivePower(mph, gradePercent))
-                        } else gradeInterlock.invalidate()
+                        } else invalidateWorkout()
                         true
                     } catch (e: Exception) {
-                        gradeInterlock.invalidate()
+                        invalidateWorkout()
                         Timber.e(e, "Error processing tread sensor data")
                         false
                     }
                 }
                 CALLBACK_SENSOR_ERROR -> { // onSensorError(long)
-                    gradeInterlock.invalidate()
+                    invalidateWorkout()
                     try {
                         data.enforceInterface(CALLBACK_DESCRIPTOR)
                         val errorCode = data.readLong()
@@ -296,11 +306,13 @@ class TreadCombinedSensor(
                         require(data.dataAvail() >= 8)
                         val locked = data.readInt()
                         gradeInterlock.lockChanged(locked)
+                        if (locked != 0) control?.endWorkout()
                         val reason = data.readInt()
                         Timber.d("Tread locked=$locked reason=$reason")
                         true
                     } catch (e: Exception) {
                         gradeInterlock.lockChanged(-1)
+                        control?.endWorkout()
                         Timber.e(e, "Error processing tread locked event")
                         false
                     }

@@ -7,6 +7,9 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.interfaces.DeviceType
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 @Suppress("DEPRECATION")
 class FitnessMachineService(
@@ -18,6 +21,7 @@ class FitnessMachineService(
 
     private val isTread = deviceType == DeviceType.Tread
     private val grade = gradeControl.takeIf { isTread }
+    private val treadBleSessions = mutableMapOf<String, String>()
     private val canControl = !isTread && control?.supported == true
     private var lastPermissionLostCount = control?.state?.value?.permissionLostCount ?: 0
 
@@ -76,7 +80,7 @@ class FitnessMachineService(
         }
 
         val targetFlags = when {
-            grade != null -> FitnessMachineConstants.FitnessMachineTargetFlags.InclinationTargetSettingSupported
+            grade?.canSetGrade == true -> FitnessMachineConstants.FitnessMachineTargetFlags.InclinationTargetSettingSupported
             canControl -> (1 shl 2) or (1 shl 3) or (1 shl 13)
             else -> 0
         }
@@ -144,6 +148,26 @@ class FitnessMachineService(
         BluetoothGattCharacteristic.PERMISSION_READ
     ).apply { value = byteArrayOf(25, 0, 0xe8.toByte(), 3, 1, 0) }
 
+    /** Wait for a human without holding the GATT server lock or blocking other sessions. */
+    fun dispatchControl(client: String, value: ByteArray, respond: (ByteArray) -> Unit) {
+        val request = if (value.size == 1 && value[0].toInt() == FitnessMachineConstants.FitnessMachineControlPointProcedure.RequestControl)
+            grade?.beginRequest(client) else null
+        if (request == null) {
+            respond(handleControl(client, value))
+            return
+        }
+        server.launch {
+            withTimeoutOrNull(25_000L) { request.decision.await() }
+            grade?.decide(request, false)
+            synchronized(server) {
+                val result = if (grade?.controller?.value === request)
+                    FitnessMachineConstants.FitnessMachineControlPointResultCode.Success
+                else FitnessMachineConstants.FitnessMachineControlPointResultCode.ControlNotPermitted
+                respond(byteArrayOf(0x80.toByte(), 0, result.toByte()))
+            }
+        }.invokeOnCompletion { grade?.decide(request, false) }
+    }
+
     fun handleControl(client: String, value: ByteArray): ByteArray = synchronized(server) {
         val opcode = value.firstOrNull()?.toInt()?.and(255) ?: 0
         val reply = if (grade != null) grade.procedure(client, value)
@@ -151,7 +175,7 @@ class FitnessMachineService(
         else com.spop.poverlay.control.BikeControl.Reply(
             if (value.size == 1 && opcode in listOf(0, 1, 7) ||
                 value.size == 2 && opcode == 8 && value[1].toInt() in 1..2) 1 else 2)
-        reply.status?.let { status ->
+        reply.status?.takeIf { canControl || grade?.canSetGrade == true }?.let { status ->
             machineStatusCharacteristic.value = status
             server.notifyDirConCharacteristicChanged(machineStatusCharacteristic)
             connectedDevices.toList().forEach { server.notifyCharacteristicChanged(it, machineStatusCharacteristic, false) }
@@ -166,8 +190,13 @@ class FitnessMachineService(
         byteArrayOf(0x80.toByte(), opcode.toByte(), reply.result.toByte())
     }
 
+    override fun onConnected(device: BluetoothDevice) {
+        super.onConnected(device)
+        if (grade != null) treadBleSessions.getOrPut(device.address) { "ble:${device.address}#${UUID.randomUUID()}" }
+    }
+
     override fun onDisconnected(device: BluetoothDevice) {
-        grade?.disconnect("ble:${device.address}")
+        treadBleSessions.remove(device.address)?.let { grade?.disconnect(it) }
         control?.disconnect("ble:${device.address}")
         super.onDisconnected(device)
     }
@@ -186,7 +215,7 @@ class FitnessMachineService(
         addCharacteristic(controlPointCharacteristic)
         if (!isTread) addCharacteristic(supportedResistanceRangeCharacteristic)
         addCharacteristic(trainingStatusCharacteristic)
-        grade?.let {
+        grade?.takeIf { it.canSetGrade }?.let {
             addCharacteristic(BluetoothGattCharacteristic(FitnessMachineConstants.SupportedInclinationRangeUUID,
                 BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ).apply {
                 value = it.rangeBytes
@@ -215,8 +244,13 @@ class FitnessMachineService(
                 return
             }
             if (responseNeeded) server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-            controlPointCharacteristic.value = handleControl("ble:${device.address}", value)
-            server.notifyCharacteristicChanged(device, controlPointCharacteristic, true)
+            val client = if (grade == null) "ble:${device.address}" else treadBleSessions[device.address] ?: return
+            dispatchControl(client, value) { response ->
+                if (grade == null || treadBleSessions[device.address] == client) {
+                    controlPointCharacteristic.value = response
+                    server.notifyCharacteristicChanged(device, controlPointCharacteristic, true)
+                }
+            }
             return
         }
 

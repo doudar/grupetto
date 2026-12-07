@@ -14,6 +14,7 @@ class TreadGradeInterlockTest {
 
     @Test fun localAndRemoteAllowOnlyExplicitUnlockedAndInserted() {
         assertFalse(control.localGrade(35))
+        control.decide(requireNotNull(control.beginRequest("ble:a")), true)
         assertEquals(1, control.procedure("ble:a", byteArrayOf(0)).result)
         for (lock in listOf(-1, 0, 1, 2)) for (key in listOf(-1, 0, 1, 2)) {
             gate.sample(++packet, lock, key)

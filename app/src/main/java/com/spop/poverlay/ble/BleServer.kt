@@ -274,8 +274,9 @@ class BleServer(
         override fun writeCharacteristic(client: String, uuid: UUID, value: ByteArray): Boolean {
             if (uuid != FitnessMachineConstants.ControlPointUUID) return writeCharacteristic(uuid, value)
             val service = advertisedServices().filterIsInstance<FitnessMachineService>().firstOrNull() ?: return false
-            val response = service.handleControl(client, value)
-            if (dirConDelegate.isInitialized()) dirConServer.notifyCharacteristicChanged(uuid, response, client)
+            service.dispatchControl(client, value) { response ->
+                if (dirConDelegate.isInitialized()) dirConServer.notifyCharacteristicChanged(uuid, response, client)
+            }
             return true
         }
 

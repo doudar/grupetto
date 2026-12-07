@@ -50,5 +50,10 @@ class EmulatedSensorInterface(val model: EmulatedModel) : SensorInterface {
             }
         }
     }
-    fun stop() { gradeInterlock.close(); bikeControl?.stop(); scope.cancel() }
+    fun stop() {
+        gradeInterlock.close()
+        treadGradeControl?.endWorkout()
+        bikeControl?.stop()
+        scope.cancel()
+    }
 }

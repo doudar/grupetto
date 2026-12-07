@@ -1,6 +1,7 @@
 package com.spop.poverlay.sensor.interfaces
 
 import android.content.Context
+import com.spop.poverlay.control.TreadGradeControl
 import com.spop.poverlay.control.TreadGradeInterlock
 import com.spop.poverlay.sensor.tread.TreadCombinedSensor
 import com.spop.poverlay.sensor.tread.getTreadBinder
@@ -27,6 +28,7 @@ import timber.log.Timber
 class PelotonTreadSensorInterface(val context: Context) : SensorInterface, CoroutineScope {
 
     private val job = SupervisorJob()
+    override val treadGradeControl = TreadGradeControl(maxTenths = 125, stepTenths = 5)
 
     override val coroutineContext: CoroutineContext
         get() = job + Dispatchers.IO
@@ -35,6 +37,7 @@ class PelotonTreadSensorInterface(val context: Context) : SensorInterface, Corou
         get() = DeviceType.Tread
 
     fun stop() {
+        treadGradeControl.endWorkout()
         job.cancel()
     }
 
@@ -43,8 +46,11 @@ class PelotonTreadSensorInterface(val context: Context) : SensorInterface, Corou
         // There must be no suspension between a successful bind and entering try/finally.
         try {
             val interlock = TreadGradeInterlock(android.os.SystemClock::elapsedRealtime)
-            val binding = getTreadBinder(context, onConnectionLost = interlock::close)
-            val sensor = TreadCombinedSensor(binding.binder, context, binding.connection, interlock)
+            val binding = getTreadBinder(context, onConnectionLost = {
+                interlock.close()
+                treadGradeControl.endWorkout()
+            })
+            val sensor = TreadCombinedSensor(binding.binder, context, binding.connection, interlock, treadGradeControl)
             try {
                 sensor.start()
                 emit(sensor)

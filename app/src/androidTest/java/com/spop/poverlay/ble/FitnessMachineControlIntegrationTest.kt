@@ -11,6 +11,9 @@ import com.spop.poverlay.sensor.interfaces.EmulatedModel
 import com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,7 +34,13 @@ class FitnessMachineControlIntegrationTest {
             assertNull(profile.getCharacteristic(FitnessMachineConstants.SupportedResistanceRangeUUID))
             assertNull(profile.getCharacteristic(FitnessMachineConstants.SupportedPowerRangeUUID))
             assertNull(profile.getCharacteristic(FitnessMachineConstants.IndoorBikeDataUUID))
-            assertEquals(1, ftms.handleControl("dircon:test", byteArrayOf(0))[2].toInt())
+            val response = CompletableDeferred<ByteArray>()
+            ftms.dispatchControl("dircon:test", byteArrayOf(0)) { response.complete(it) }
+            assertFalse(response.isCompleted)
+            assertEquals(5, ftms.handleControl("dircon:test", byteArrayOf(3, 35, 0))[2].toInt())
+            val grade = requireNotNull(sensor.treadGradeControl)
+            grade.decide(requireNotNull(grade.request.value), true)
+            assertArrayEquals(byteArrayOf(0x80.toByte(), 0, 1), runBlocking { withTimeout(5000) { response.await() } })
             assertEquals(1, ftms.handleControl("dircon:test", byteArrayOf(3, 35, 0))[2].toInt())
             assertEquals(3.5f, sensor.incline.value, 0f)
             assertArrayEquals(byteArrayOf(6, 35, 0), profile.getCharacteristic(FitnessMachineConstants.MachineStatusUUID).value)

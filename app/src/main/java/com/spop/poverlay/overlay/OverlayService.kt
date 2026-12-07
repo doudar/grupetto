@@ -119,6 +119,14 @@ class OverlayService : LifecycleEnabledService() {
             app.powerMeterManager.start()
         syncBackgroundExecutionGuards()
         buildDialog()
+        app.sensorInterface.treadGradeControl?.let { control ->
+            lifecycleScope.launch {
+                val requests = combine(control.request, configurationVisible) { request, visible ->
+                    request.takeUnless { visible }
+                }
+                showTreadApprovalRequests(this@OverlayService, control, requests, overlay = true)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -133,6 +141,7 @@ class OverlayService : LifecycleEnabledService() {
     }
 
     override fun onDestroy() {
+        (application as GrupettoApplication).sensorInterface.treadGradeControl?.endWorkout()
         mutableIsRunning.value = false
         removeOverlayViews()
         releaseWakeLock()

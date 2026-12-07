@@ -510,6 +510,7 @@ class ConfigurationViewModel(
     }
 
     fun onQuitClicked() {
+        treadGradeControl?.endWorkout()
         calibration.setEnabled(false)
         bikeControl?.stop()
         powerMeters.stop()

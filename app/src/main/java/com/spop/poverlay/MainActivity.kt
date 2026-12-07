@@ -31,6 +31,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.spop.poverlay.overlay.OverlayService
+import com.spop.poverlay.overlay.showTreadApprovalRequests
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.releases.ReleaseChecker
 import com.spop.poverlay.ui.theme.PTONOverlayTheme
@@ -116,6 +117,13 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 viewModel.onResume()
+            }
+        }
+        viewModel.treadGradeControl?.let { control ->
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    showTreadApprovalRequests(this@MainActivity, control, control.request)
+                }
             }
         }
     }

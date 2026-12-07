@@ -223,7 +223,7 @@ class DirConServer(
         )
 
     private inner class ClientSession(private val socket: Socket) {
-        val id = "dircon:${UUID.randomUUID()}"
+        val id = "dircon:${socket.remoteSocketAddress}#${UUID.randomUUID()}"
         private val subscriptions = Collections.synchronizedSet(mutableSetOf<UUID>())
 
         fun run() {

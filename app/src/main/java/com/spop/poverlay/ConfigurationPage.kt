@@ -263,12 +263,18 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
                         if (viewModel.isTread) speed.isFinite() && incline.isFinite() else watts.isFinite() || cadence.isFinite(),
-                        viewModel.treadGradeControl != null, treadInterlock,
+                        viewModel.treadGradeControl?.canSetGrade == true, treadInterlock,
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
                         onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,
                         onDirCon = viewModel::onDirConEnabledClicked, onAnt = viewModel::onAntPlusTxEnabledClicked,
                         onShifters = viewModel::setShowShifters, onDialog = { dialog = it }, onAdvanced = { advanced = true }, onStartOverlay = viewModel::startOverlay)
+                }
+                viewModel.treadGradeControl?.let { grade ->
+                    val controller by grade.controller.collectAsStateWithLifecycle()
+                    controller?.let { owner ->
+                        TextButton({ grade.disconnect(owner.client) }) { Text("Revoke workout access · ${owner.label}") }
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Grupetto ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = Color(0xFF9EAEC0),
@@ -296,7 +302,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
         }
     }
     when (dialog) {
-        "grade" -> viewModel.treadGradeControl?.let { grade ->
+        "grade" -> viewModel.treadGradeControl?.takeIf { it.canSetGrade }?.let { grade ->
             SettingsDialog("Tread grade", { dialog = null }) {
                 var selection by remember { mutableStateOf(
                     if (incline.isFinite()) kotlin.math.round(incline * 10 / grade.stepTenths).toInt() * grade.stepTenths else 0
