@@ -26,6 +26,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         OverlayHorizontalOffset("overlayHorizontalOffset"),
         OverlayLocation("overlayLocation"),
         OverlaySideOffset("overlaySideOffset"),
+        OverlayMinimized("overlayMinimized"),
         AntPlusTxEnabled("antPlusTxEnabled"),
         AutoStartOnBoot("autoStartOnBoot"),
         SerialNumber("serialNumber")
@@ -40,6 +41,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     }
 
     private val mutableShowTimerWhenMinimized = MutableStateFlow(true)
+    private val mutableOverlayMinimized = MutableStateFlow(false)
+    val overlayMinimized = mutableOverlayMinimized.asStateFlow()
     /** What the overlay shows; see [OverlayItem]. */
     val overlayItems = MutableStateFlow(OverlayItem.defaults)
     val showShifters = MutableStateFlow(true)
@@ -190,11 +193,17 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         }
     }
 
+    fun setOverlayMinimized(minimized: Boolean) {
+        mutableOverlayMinimized.value = minimized
+        sharedPreferences.edit { putBoolean(Preferences.OverlayMinimized.key, minimized) }
+    }
+
     // A serial already stored is kept, so updating never renames the device. A new install
     // derives it from ANDROID_ID, so reinstalling the same build gives the same serial back.
     private fun generateSerialHex(): String = com.spop.poverlay.util.DeviceSerial.generate(appContext)
 
     private fun updateFromSharedPrefs() {
+        mutableOverlayMinimized.value = sharedPreferences.getBoolean(Preferences.OverlayMinimized.key, false)
         mutableFtpWatts.value = sharedPreferences.getInt(Preferences.FtpWatts.key, 0).takeIf { it > 0 }
         mutableShowPowerZonesWhenExpanded.value =
             sharedPreferences.getBoolean(Preferences.ShowPowerZonesWhenExpanded.key, true)

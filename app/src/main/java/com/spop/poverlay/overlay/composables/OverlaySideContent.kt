@@ -30,8 +30,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -124,17 +122,7 @@ fun OverlaySideContent(
         if (emulationLabel != null) Text("DEMO", color = Color(0xFFFFCC44), fontSize = 11.sp)
         // "Timer when minimized" off means off, as on the bar.
         if (!isMinimized || showTimerWhenMinimized) {
-            SideField(
-                modifier = Modifier
-                    .semantics { if (timerPaused) stateDescription = "Paused" }
-                    .pointerInput(Unit) {
-                        detectTapGestures(onTap = { onTimerTap() }, onLongPress = { onTimerLongPress() })
-                    },
-                value = timerLabel,
-                unit = null,
-                iconDrawable = if (timerPaused) R.drawable.ic_timer_paused else R.drawable.ic_timer,
-                large = false,
-            )
+            OverlayClock(timerLabel, timerPaused, onTimerTap, onTimerLongPress)
         }
         if (showPowerField) {
             SideField(

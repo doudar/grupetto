@@ -77,6 +77,7 @@ class ReleaseChecker(
                     createdAt = releaseDate,
                     url = Uri.parse(release.getString("html_url")),
                     apk = apk,
+                    notes = releaseNotes(release.opt("body") as? String),
                 )
             }
         }

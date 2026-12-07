@@ -11,9 +11,22 @@ data class Release(
     val friendlyName: String,
     val createdAt: Date,
     val url: Uri,
-    val apk: ReleaseApk? = null
+    val apk: ReleaseApk? = null,
+    val notes: String = ""
 ) {
     val isUpdateAvailable = isNewerRelease(tagName, BuildConfig.VERSION_NAME)
+}
+
+internal fun releaseNotes(body: String?): String {
+    val lines = body.orEmpty().trim().lines()
+    val changes = lines.indexOf("### Changes")
+    // The release workflow wraps its notes in build metadata and APK installation instructions.
+    val notes = if (lines.first().startsWith("## Grupetto Release ") && changes >= 0) {
+        lines.drop(changes + 1).takeWhile { it != "### Installation" }
+    } else lines
+    return notes.joinToString("\n") { line ->
+        if (line.startsWith("- ")) "• ${line.removePrefix("- ")}" else line
+    }.trim()
 }
 
 private val versionTag = Regex("""v(\d+)\.(\d+)\.(\d+)""", RegexOption.IGNORE_CASE)

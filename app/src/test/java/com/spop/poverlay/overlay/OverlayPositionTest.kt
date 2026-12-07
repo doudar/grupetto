@@ -59,6 +59,7 @@ class OverlayPositionTest {
     fun `new installation defaults to bottom center`() {
         repository().use { config ->
             val dialog = dialog(config.overlayHorizontalOffset, config.overlayLocation)
+            assertEquals(false, config.overlayMinimized.value)
             assertEquals(Offset.Zero, dialog.dialogOrigin.value)
             assertEquals(OverlayLocation.Bottom, dialog.dialogLocation.value)
         }
@@ -102,6 +103,58 @@ class OverlayPositionTest {
         assertEquals(Offset(430f, 0f), dialog.dialogOrigin.value)
         dialog.onOverlayLayout(IntSize(2000, 110))
         assertEquals(Offset.Zero, dialog.dialogOrigin.value)
+    }
+
+    @Test
+    fun `minimized bar can move past expanded bounds and expand on screen`() {
+        val minimized = MutableStateFlow(false)
+        val dialog = OverlayDialogViewModel(Size(1920f, 1080f), minimized)
+        dialog.onOverlayLayout(IntSize(1920, 110))
+        dialog.onTimerOverlayLayout(IntSize(400, 60))
+        minimized.value = true
+        dialog.processHideProgress(110f, 110f)
+        dialog.processHorizontalDrag(800f)
+        assertEquals(Offset(760f, 0f), dialog.dialogOrigin.value)
+        minimized.value = false
+        dialog.processHideProgress(0f, 110f)
+        assertEquals(Offset.Zero, dialog.dialogOrigin.value)
+        minimized.value = true
+        dialog.processHideProgress(110f, 110f)
+        assertEquals(Offset(760f, 0f), dialog.dialogOrigin.value)
+    }
+
+    @Test
+    fun `resizing the screen keeps the chosen dock and offset until the next drag`() {
+        val dialog = dialog(location = OverlayLocation.Right, side = 300f)
+        dialog.onOverlayLayout(IntSize(150, 400))
+        val smallScreen = Size(1080f, 720f)
+        val originalScreen = Size(1920f, 1080f)
+        dialog.onScreenSizeChanged(smallScreen)
+        assertEquals(Offset(0f, 160f), dialog.dialogOrigin.value)
+        dialog.onScreenSizeChanged(originalScreen)
+        assertEquals(Offset(0f, 300f), dialog.dialogOrigin.value)
+        dialog.onScreenSizeChanged(smallScreen)
+        dialog.processSideDrag(0f, -30f)
+        dialog.onScreenSizeChanged(originalScreen)
+        assertEquals(Offset(0f, 130f), dialog.dialogOrigin.value)
+        assertEquals(OverlayLocation.Right, dialog.dialogLocation.value)
+    }
+
+    @Test
+    fun `both modes survive recreation independently of the saved dock and position`() {
+        repository().use { config ->
+            config.setOverlayPosition(0f, OverlayLocation.Right, -200f)
+        }
+        for (minimized in listOf(true, false)) {
+            repository().use { it.setOverlayMinimized(minimized) }
+            repository().use { config ->
+                assertEquals(minimized, config.overlayMinimized.value)
+                val restored = OverlayDialogViewModel(Size(1920f, 1080f), config.overlayMinimized,
+                    config.overlayHorizontalOffset, config.overlayLocation, config.overlaySideOffset)
+                assertEquals(OverlayLocation.Right, restored.dialogLocation.value)
+                assertEquals(Offset(0f, -200f), restored.dialogOrigin.value)
+            }
+        }
     }
 
     @Test

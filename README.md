@@ -126,7 +126,8 @@ details, Sim behavior, limits, and hardware validation still needed.
 <img width="639" alt="Permissions Screenshot" src="https://user-images.githubusercontent.com/17497673/192136649-ebbda631-c5d6-4233-a8d0-b7573a8d8250.png">
 </p>
 
-- By default the overlay is shown in its _expanded_ form.
+- The overlay starts expanded on first use. It remembers the edge, position, and minimized or
+  expanded state you last chose, including after an idle restart.
 
   Pressing and holding on power graph will shrink it, and the overlay be dragged around the screen
   to position it:
@@ -135,9 +136,9 @@ details, Sim behavior, limits, and hardware validation still needed.
 <img width="400" alt="Example of Dragging Overlay" src="https://user-images.githubusercontent.com/17497673/192136764-2f351135-366c-467d-a78d-b5f15de93aee.gif">
 </p>
 
-- Clicking once on either edge of the overlay enters _minimized_ mode. In this mode the overlay can
-  no longer be relocated, but it continues to show updated values. Click on it again to re-enter the
-  exapnded mode
+- Drag the minimized bar to reposition it. Slide it along the top or bottom, drag it across half the
+  screen to switch between those edges, or drag it to a side to dock it as a column. Tap the bar
+  to expand it. On a side column, tap the expand arrow.
 
 <p align="center">
 

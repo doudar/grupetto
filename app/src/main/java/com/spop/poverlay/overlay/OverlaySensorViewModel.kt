@@ -174,10 +174,6 @@ class OverlaySensorViewModel(
             this, SharingStarted.Eagerly, metric in visibleMetrics.value
         )
 
-    //TODO: Move this logic to dialog view model
-    private val mutableIsMinimized = MutableStateFlow(false)
-    val isMinimized = mutableIsMinimized.asStateFlow()
-
     private val mutableErrorMessage = MutableStateFlow<String?>(null)
     val errorMessage = mutableErrorMessage.asStateFlow()
 
@@ -186,18 +182,6 @@ class OverlaySensorViewModel(
 
     fun onDismissErrorPressed() {
         mutableErrorMessage.tryEmit(null)
-    }
-
-    fun onOverlayPressed() {
-        mutableIsMinimized.apply { value = !value }
-    }
-
-    fun minimizeOverlay() {
-        mutableIsMinimized.value = true
-    }
-
-    fun setMinimized(minimized: Boolean) {
-        mutableIsMinimized.value = minimized
     }
 
     fun onOverlayDoubleTap() {
@@ -625,16 +609,6 @@ class OverlaySensorViewModel(
             })
         }
 
-        launch(Dispatchers.IO) {
-            errorMessage.collect(object : FlowCollector<String?> {
-                override suspend fun emit(value: String?) {
-                    // Leave minimized state if we're showing an error message
-                    if (value != null && mutableIsMinimized.value) {
-                        mutableIsMinimized.value = false
-                    }
-                }
-            })
-        }
     }
 }
 

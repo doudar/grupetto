@@ -562,9 +562,7 @@ class ConfigurationViewModel(
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
                 getApplication(),
-                Intent(getApplication(), OverlayService::class.java).apply {
-                    action = OverlayService.ActionMinimizeOverlay
-                }
+                Intent(getApplication(), OverlayService::class.java)
             )
         }
         if (isPreview) return
@@ -586,9 +584,7 @@ class ConfigurationViewModel(
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
                 getApplication(),
-                Intent(getApplication(), OverlayService::class.java).apply {
-                    action = OverlayService.ActionRestoreOverlay
-                }
+                Intent(getApplication(), OverlayService::class.java)
             )
         }
     }
