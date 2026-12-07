@@ -3,6 +3,7 @@ package com.spop.poverlay.sensor.interfaces
 import android.os.SystemClock
 import com.spop.poverlay.control.BikeControl
 import com.spop.poverlay.control.BikeSample
+import com.spop.poverlay.control.TreadGradeInterlock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -19,9 +20,19 @@ class EmulatedSensorInterface(val model: EmulatedModel) : SensorInterface {
     override val resistance = MutableStateFlow(if (deviceType == DeviceType.Tread) 0f else 40f)
     override val speed = MutableStateFlow(if (deviceType == DeviceType.Tread) 6.2f else 19.5f)
     override val incline = MutableStateFlow(if (deviceType == DeviceType.Tread) 3f else 0f)
+    private val gradeInterlock = TreadGradeInterlock(SystemClock::elapsedRealtime)
+    override val treadInterlockStatus = gradeInterlock.status
+    override val treadGradeControl = if (model == EmulatedModel.Tread)
+        com.spop.poverlay.control.TreadGradeControl(maxTenths = 125, stepTenths = 5) { tenths ->
+            gradeInterlock.submit {
+                incline.value = tenths / 10f
+                true
+            }
+        } else null
     override val bikeControl = if (model == EmulatedModel.BikePlus || model == EmulatedModel.CrossTrainer)
         BikeControl(true, SystemClock::elapsedRealtime) { resistance.value = it.toFloat(); true } else null
     init {
+        if (deviceType == DeviceType.Tread) gradeInterlock.sample(SystemClock.elapsedRealtime(), 0, 1)
         bikeControl?.acceptSample(BikeSample(power.value, cadence.value, resistance.value.toInt(), SystemClock.elapsedRealtime()))
         bikeControl?.localSimulation()
         scope.launch {
@@ -35,8 +46,9 @@ class EmulatedSensorInterface(val model: EmulatedModel) : SensorInterface {
                 bikeControl?.acceptSample(BikeSample(power.value, cadence.value, resistance.value.toInt(), SystemClock.elapsedRealtime()))
                 bikeControl?.tick()
                 delay(200)
+                if (deviceType == DeviceType.Tread) gradeInterlock.sample(SystemClock.elapsedRealtime(), 0, 1)
             }
         }
     }
-    fun stop() { bikeControl?.stop(); scope.cancel() }
+    fun stop() { gradeInterlock.close(); bikeControl?.stop(); scope.cancel() }
 }

@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
-        viewModel.showCalibration.value = intent.getBooleanExtra("showCalibration", false)
+        viewModel.showCalibration.value = viewModel.calibrationSupported && intent.getBooleanExtra("showCalibration", false)
         val upgradeNotice = (application as GrupettoApplication).serialNameUpgradeNotice
         setContent {
             PTONOverlayTheme {

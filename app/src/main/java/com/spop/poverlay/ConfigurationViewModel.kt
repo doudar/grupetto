@@ -146,6 +146,8 @@ class ConfigurationViewModel(
     val appConnected = bleServer.connectedAppCount.map { it > 0 }
     private val antPlusServer = (application as GrupettoApplication).antPlusServer
     private val bikeControl = (application as GrupettoApplication).sensorInterface.bikeControl
+    val treadGradeControl = (application as GrupettoApplication).sensorInterface.treadGradeControl
+    val treadInterlockStatus = (application as GrupettoApplication).sensorInterface.treadInterlockStatus
     private val powerMeters = (application as GrupettoApplication).powerMeterManager
     private val calibration = (application as GrupettoApplication).bikeCalibration
     val calibrationSupported get() = calibration.supported
@@ -312,7 +314,7 @@ class ConfigurationViewModel(
     init {
         updatePermissionState()
         if (!isPreview) HeartRateManager.start(getApplication())
-        if (!isPreview) powerMeters.start()
+        if (!isPreview && !isTread) powerMeters.start()
         syncOutboundTransports()
         syncAntPlusTransport()
     }
@@ -406,7 +408,7 @@ class ConfigurationViewModel(
 
     fun onBluetoothPermissionsResult(granted: Boolean) {
         if (granted) {
-            if (!isPreview) {
+            if (!isPreview && !isTread) {
                 powerMeters.start()
                 if (managingPowerMeters) powerMeters.manage(true)
             }

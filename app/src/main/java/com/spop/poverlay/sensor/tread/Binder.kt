@@ -38,6 +38,7 @@ internal val defaultTreadServiceIntentFactory: () -> Intent = {
 suspend fun getTreadBinder(
     context: Context,
     intentFactory: () -> Intent = defaultTreadServiceIntentFactory,
+    onConnectionLost: () -> Unit = {},
 ) = suspendCancellableCoroutine<TreadBinding> { ctx ->
     // The service callbacks below can fire more than once (e.g. onServiceConnected
     // succeeds and onBindingDied fires later), and resuming a continuation twice throws
@@ -72,16 +73,19 @@ suspend fun getTreadBinder(
         }
 
         override fun onBindingDied(name: ComponentName?) {
+            onConnectionLost()
             Timber.i("Tread sensor service binding died $name")
             fail("Tread sensor service binding died")
         }
 
         override fun onNullBinding(name: ComponentName?) {
+            onConnectionLost()
             Timber.i("Tread sensor service null binding $name")
             fail("Tread sensor service returned a null binding")
         }
 
         override fun onServiceDisconnected(p0: ComponentName?) {
+            onConnectionLost()
             Timber.i("Tread sensor service disconnected $p0")
         }
     }

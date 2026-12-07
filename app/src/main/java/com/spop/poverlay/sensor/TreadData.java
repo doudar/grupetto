@@ -192,6 +192,8 @@ public class TreadData implements Parcelable {
         this.eKeyDebounce = p.readInt();
         this.mcbMotorType = p.readInt();
         this.mcbProcessorId = p.readInt();
+        // Android Parcel can return zero on an over-read. Zero is a valid unlocked value.
+        if (p.dataAvail() < Integer.BYTES) throw new IllegalArgumentException("Missing Tread lock field");
         this.treadLocked = p.readInt();
         this.keyAdcValue = p.readInt();
         this.treadControlFlags = p.readInt();
@@ -266,6 +268,10 @@ public class TreadData implements Parcelable {
 
     public int getTreadLocked() {
         return treadLocked;
+    }
+
+    public int getScEmergencyKeyState() {
+        return scEmergencyKeyState;
     }
 
     public boolean isTreadLocked() {

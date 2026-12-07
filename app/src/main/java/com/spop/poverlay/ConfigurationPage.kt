@@ -1,6 +1,7 @@
 package com.spop.poverlay
 
 import com.spop.poverlay.ui.components.GrupettoTabs
+import com.spop.poverlay.control.TreadInterlockStatus
 import com.spop.poverlay.ui.components.SavedSensorList
 import com.spop.poverlay.ui.components.SensorPickerScanEffect
 import androidx.compose.foundation.rememberScrollState
@@ -67,14 +68,18 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val scanning by viewModel.hrIsScanning.collectAsStateWithLifecycle()
     val match by viewModel.hrMatchByName.collectAsStateWithLifecycle()
     val bike by viewModel.bikeControlState.collectAsStateWithLifecycle()
+    val treadInterlock = if (viewModel.isTread)
+        viewModel.treadInterlockStatus.collectAsStateWithLifecycle(TreadInterlockStatus.Unknown).value
+        else TreadInterlockStatus.Unknown
     val showShifters by viewModel.showShifters.collectAsStateWithLifecycle()
     val shifterInset by viewModel.shifterInset.collectAsStateWithLifecycle()
-    val displayedPower by viewModel.livePowerDisplay.collectAsStateWithLifecycle(initialValue = PowerDisplay(Float.NaN))
+    val displayedPower = if (viewModel.isTread) PowerDisplay(Float.NaN)
+        else viewModel.livePowerDisplay.collectAsStateWithLifecycle(initialValue = PowerDisplay(Float.NaN)).value
     val watts = displayedPower.watts
-    val cadence by viewModel.liveCadence.collectAsStateWithLifecycle(initialValue = Float.NaN)
-    val resistance by viewModel.liveResistance.collectAsStateWithLifecycle(initialValue = Float.NaN)
-    val speed by viewModel.liveSpeed.collectAsStateWithLifecycle(initialValue = Float.NaN)
-    val incline by viewModel.liveIncline.collectAsStateWithLifecycle(initialValue = Float.NaN)
+    val cadence = if (viewModel.isTread) Float.NaN else viewModel.liveCadence.collectAsStateWithLifecycle(Float.NaN).value
+    val resistance = if (viewModel.isTread) Float.NaN else viewModel.liveResistance.collectAsStateWithLifecycle(Float.NaN).value
+    val speed = if (viewModel.isTread) viewModel.liveSpeed.collectAsStateWithLifecycle(Float.NaN).value else Float.NaN
+    val incline = if (viewModel.isTread) viewModel.liveIncline.collectAsStateWithLifecycle(Float.NaN).value else Float.NaN
     val bpm by HeartRateManager.heartRate.collectAsStateWithLifecycle()
     val heartStatus by HeartRateManager.status.collectAsStateWithLifecycle()
     val powerStatus by viewModel.powerMeterStatus.collectAsStateWithLifecycle()
@@ -110,14 +115,14 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Grupetto", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                            Text("  /  RIDE CONSOLE", color = Color(0xFF34D399), fontSize = 11.sp, letterSpacing = 1.sp)
+                            Text(if (viewModel.isTread) "  /  RUN CONSOLE" else "  /  RIDE CONSOLE", color = Color(0xFF34D399), fontSize = 11.sp, letterSpacing = 1.sp)
                             bike.externalControl?.let {
                                 Spacer(Modifier.width(12.dp))
                                 ExternalControlFlag(it)
                             }
                         }
                         Text(viewModel.emulatedModel?.let { "${it.label} emulation · Simulated data · Radios off" }
-                            ?: "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp)
+                            ?: if (viewModel.isTread) "Peloton Tread" else "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp)
                     }
                     // Start the overlay and stay here (more settings to change); Ride hides this screen.
                     if (!running) {
@@ -128,7 +133,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         if (advanced) OutlinedButton(viewModel::onStartServiceClicked, Modifier.heightIn(min = 48.dp).padding(end = 12.dp)) {
                             Text("Restart overlay")
                         }
-                        Button(viewModel::onRideClicked, Modifier.heightIn(min = 48.dp)) { Text("Ride (hide settings)") }
+                        Button(viewModel::onRideClicked, Modifier.heightIn(min = 48.dp)) {
+                            Text(if (viewModel.isTread) "Run (hide settings)" else "Ride (hide settings)")
+                        }
                     }
                     // Quitting drops the overlay, ERG and every app's connection: name it fully and ask first.
                     TextButton({ dialog = "quit" }, Modifier.padding(start = 12.dp)) { Text("Quit Grupetto") }
@@ -150,11 +157,11 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     // One page per section, chosen on the left; everything Basic already has stays on Basic.
                     val sections = listOfNotNull(
                         ("trainer" to "Trainer tuning").takeIf { bike.connected },
-                        "power" to "Power & calibration",
+                        ("power" to "Power & calibration").takeUnless { viewModel.isTread },
                         "heart" to "Heart rate",
                         "connections" to "Connections",
                         ("shifters" to "Shift buttons").takeIf { bike.connected },
-                        "diagnostics" to "Diagnostics",
+                        ("diagnostics" to "Diagnostics").takeUnless { viewModel.isTread },
                         "about" to "About & updates",
                     )
                     val current = sections.firstOrNull { it.first == section } ?: sections.first()
@@ -255,7 +262,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
-                        watts.isFinite() || cadence.isFinite(),
+                        if (viewModel.isTread) speed.isFinite() && incline.isFinite() else watts.isFinite() || cadence.isFinite(),
+                        viewModel.treadGradeControl != null, treadInterlock,
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
                         onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,
@@ -288,6 +296,23 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
         }
     }
     when (dialog) {
+        "grade" -> viewModel.treadGradeControl?.let { grade ->
+            SettingsDialog("Tread grade", { dialog = null }) {
+                var selection by remember { mutableStateOf(
+                    if (incline.isFinite()) kotlin.math.round(incline * 10 / grade.stepTenths).toInt() * grade.stepTenths else 0
+                ) }
+                Text("Measured incline  ${displayMetric(incline, 1)}%")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton({ selection -= grade.stepTenths }, enabled = selection >= grade.stepTenths) { Text("−") }
+                    Text("Target  ${displayMetric(selection / 10f, 1)}%")
+                    OutlinedButton({ selection += grade.stepTenths }, enabled = selection + grade.stepTenths <= grade.maxTenths) { Text("+") }
+                }
+                Button({
+                    if (grade.localGrade(selection)) dialog = null
+                    else viewModel.infoPopup.value = "The Tread could not apply this grade."
+                }, enabled = incline.isFinite() && treadInterlock == TreadInterlockStatus.UnlockedWithKey) { Text("Apply grade") }
+            }
+        }
         "power" -> PowerMeterDialog(viewModel) { dialog = null }
         "grupetto-calibration" -> SettingsDialog("Calibrate using power pedals", { dialog = null }, compact = true) {
             val calibration by viewModel.calibrationState.collectAsStateWithLifecycle()
@@ -367,7 +392,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
             title = { Text("Quit Grupetto?") },
             text = {
-                Text("The overlay closes, ERG stops, and " +
+                if (viewModel.isTread) Text("The overlay closes and training apps disconnect from the Tread.")
+                else Text("The overlay closes, ERG stops, and " +
                     (bike.externalControl?.let { "the app connected over $it loses the bike." } ?: "training apps lose the bike."))
             },
             confirmButton = { TextButton({ dialog = null; viewModel.onQuitClicked() }) { Text("Quit") } },
@@ -592,7 +618,7 @@ private fun PermissionPage(onClickedGrantPermission: () -> Unit, uiScale: UiScal
             fontWeight = FontWeight.Bold
     )
     Text(
-            text = "It uses this permission to draw an overlay with your bike's sensor data",
+            text = "It uses this permission to show your live metrics over other apps",
             fontSize = uiScale.sp(20f),
             fontWeight = FontWeight.Normal
     )
@@ -692,7 +718,8 @@ private fun BasicSettings(
     ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, boot: Boolean, shifters: Boolean,
     backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
-    heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?, bikeReporting: Boolean,
+    heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?, bikeReporting: Boolean, canSetGrade: Boolean,
+    treadInterlock: TreadInterlockStatus,
     onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
     onBackgroundLocation: () -> Unit,
     onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
@@ -704,9 +731,14 @@ private fun BasicSettings(
             StatusCheck(Modifier.weight(1f), bikeReporting,
                 if (bikeReporting) "$machine found" else "Looking for the ${machine.lowercase()}",
                 when {
-                    !bikeReporting -> "Pedal or walk a few seconds"
+                    !bikeReporting -> if (isTread) "Waiting for belt speed and incline" else "Pedal a few seconds"
                     bike.connected -> "ERG ready"
-                    isTread -> "Reading speed and incline"
+                    isTread -> when (treadInterlock) {
+                        TreadInterlockStatus.Locked -> "Tread locked"
+                        TreadInterlockStatus.KeyRemoved -> "Safety key removed"
+                        TreadInterlockStatus.Unknown -> "Waiting for lock and key status"
+                        TreadInterlockStatus.UnlockedWithKey -> "Unlocked · safety key inserted"
+                    }
                     else -> "Reading power and cadence"
                 })
             // Off: the check itself starts it (people tap the card, not the button in the corner).
@@ -722,6 +754,7 @@ private fun BasicSettings(
                 when {
                     app != null -> "Over $app, in control"
                     connected -> "Receiving the ${if (isTread) "Tread" else "bike"}'s numbers"
+                    isTread -> "In your app, pair Grupetto as a treadmill"
                     else -> "In your app, pick the trainer called Grupetto"
                 })
         }
@@ -745,8 +778,8 @@ private fun BasicSettings(
                 SettingSwitch("Bluetooth", ble, onBle)
                 SettingSwitch("Network (DirCon)", dircon, onDirCon)
                 // Always shown, so nobody hunts for it: greyed out where the tablet has no ANT+ radio.
-                SettingSwitch(antLabel, ant && antSupported, onAnt, enabled = antSupported)
-                if (!antSupported) Text("Not available on this ${if (isTread) "Tread" else "bike"} (no ANT+ radio)",
+                if (!isTread) SettingSwitch(antLabel, ant && antSupported, onAnt, enabled = antSupported)
+                if (!isTread && !antSupported) Text("Not available on this bike (no ANT+ radio)",
                     fontSize = 12.sp, color = Color(0xFF9EAEC0))
                 if (bike.connected) {
                     Spacer(Modifier.weight(1f))
@@ -754,13 +787,17 @@ private fun BasicSettings(
                     if (shifters) TileActionButton("Shift button position", { onDialog("shifters") })
                 }
             }
-            SettingsTile("Sensors", Modifier.weight(1f).fillMaxHeight(), Color(0xFFFB7185)) {
+            SettingsTile(if (canSetGrade) "Sensors & controls" else "Sensors",
+                Modifier.weight(1f).fillMaxHeight(), Color(0xFFFB7185)) {
                 SensorSummary("Heart rate", heartRateMonitor ?: "Not paired", bpm?.let { "$it bpm" } ?: "—", Color(0xFFFB7185))
                 TileActionButton(if (heartRateMonitor == null) "Pair a heart-rate monitor" else "Heart-rate monitors", { onDialog("heart") })
                 Spacer(Modifier.height(4.dp))
-                SensorSummary("Power meter (optional)", powerMeter ?: "None · using the bike's power",
-                    meterWatts?.let { "${it.coerceAtLeast(0)} W" } ?: "—", Color(0xFFFBBF24))
-                TileActionButton(if (powerMeter == null) "Pair a power meter" else "Power meters", { onDialog("power") })
+                if (canSetGrade) TileActionButton("Set Tread grade", { onDialog("grade") })
+                if (!isTread) {
+                    SensorSummary("Power meter (optional)", powerMeter ?: "None · using the bike's power",
+                        meterWatts?.let { "${it.coerceAtLeast(0)} W" } ?: "—", Color(0xFFFBBF24))
+                    TileActionButton(if (powerMeter == null) "Pair a power meter" else "Power meters", { onDialog("power") })
+                }
                 // Without it Android hides Bluetooth sensors from Grupetto while it is in the background,
                 // so saved sensors only reconnect with the settings screen open.
                 if (!backgroundLocation) LocationPermissionButton(onBackgroundLocation)

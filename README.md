@@ -22,6 +22,10 @@ estimates remain on the bike display. Missing or unknown platform values retain
 the existing bike behavior. Tread+ is not included in this support.
 
 The Tread connection reads telemetry only; it does not control belt speed or incline.
+On the Tread, settings show speed, measured incline, heart rate, and lock and safety-key
+status. A missing or stale safety reading shows as unknown. DirCon identifies
+the machine as a treadmill. In developer Tread emulation, **Set Tread grade** adjusts
+the simulated incline from 0 to 12.5% in 0.5% steps. Emulation keeps the radios off.
 
 ***Note: This project is wholly unaffiliated with Peloton. Please do not approach them for support
 with this app. It relies on undocumented interfaces that are subject to change with any update.***

@@ -114,8 +114,9 @@ class OverlayService : LifecycleEnabledService() {
             startForeground(OverlayServiceId, notification)
         }
         if ((application as GrupettoApplication).emulatedModel == null) HeartRateManager.start(this)
-        if ((application as GrupettoApplication).emulatedModel == null)
-            (application as GrupettoApplication).powerMeterManager.start()
+        val app = application as GrupettoApplication
+        if (app.emulatedModel == null && app.sensorInterface.deviceType == com.spop.poverlay.sensor.interfaces.DeviceType.Bike)
+            app.powerMeterManager.start()
         syncBackgroundExecutionGuards()
         buildDialog()
     }

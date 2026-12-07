@@ -5,6 +5,7 @@ import kotlin.math.atan
 import kotlin.math.roundToInt
 
 object FitnessMachineConstants {
+    val SupportedInclinationRangeUUID: UUID = UUID.fromString("00002ad5-0000-1000-8000-00805f9b34fb")
     val MachineStatusUUID: UUID = UUID.fromString("00002ada-0000-1000-8000-00805f9b34fb")
     val SupportedPowerRangeUUID: UUID = UUID.fromString("00002ad8-0000-1000-8000-00805f9b34fb")
     val ServiceUUID: UUID = UUID.fromString("00001826-0000-1000-8000-00805f9b34fb")
@@ -65,8 +66,10 @@ object FitnessMachineConstants {
      * @param inclinePct inclination as a percent grade (encoded as sint16, 0.1 %).
      * Ramp angle (sint16, 0.1 deg) is derived as atan(incline/100).
      */
-    fun buildTreadmillDataPacket(speedKmh: Float, inclinePct: Float): ByteArray {
-        val flags = TreadmillDataFlags.InclinationAndRampAnglePresent
+    fun buildTreadmillDataPacket(speedKmh: Float, inclinePct: Float, heartRate: Int? = null): ByteArray {
+        val bpm = heartRate?.takeIf { it in 1..255 }
+        val flags = TreadmillDataFlags.InclinationAndRampAnglePresent or
+            (if (bpm != null) TreadmillDataFlags.HeartRatePresent else 0)
         // Clamp to the FTMS field ranges before serializing. Out-of-range or unexpected
         // negative inputs would otherwise wrap when masked into 16 bits and produce
         // invalid notifications. Scaling/rounding is unchanged; only the results are bounded.
@@ -75,7 +78,7 @@ object FitnessMachineConstants {
         val inclineValue = (inclinePct * 10f).roundToInt().coerceIn(-32768, 32767)
         val rampDeg = Math.toDegrees(atan((inclinePct / 100f).toDouble()))
         val rampValue = (rampDeg * 10.0).roundToInt().coerceIn(-32768, 32767)
-        return byteArrayOf(
+        val packet = byteArrayOf(
             (flags and 0xFF).toByte(),
             (flags shr 8 and 0xFF).toByte(),
             (speedValue and 0xFF).toByte(),
@@ -85,6 +88,7 @@ object FitnessMachineConstants {
             (rampValue and 0xFF).toByte(),
             (rampValue shr 8 and 0xFF).toByte()
         )
+        return if (bpm == null) packet else packet + bpm.toByte()
     }
 
     object FeatureFlags {

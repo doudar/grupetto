@@ -279,12 +279,21 @@ class BleServer(
             return true
         }
 
-        override fun disconnected(client: String) { sensorInterface.bikeControl?.disconnect(client) }
+        override fun disconnected(client: String) {
+            sensorInterface.bikeControl?.disconnect(client)
+            sensorInterface.treadGradeControl?.disconnect(client)
+        }
+    }
+
+    private fun disconnectBleControl() {
+        sensorInterface.bikeControl?.disconnectTransport("ble:")
+        sensorInterface.treadGradeControl?.disconnectTransport("ble:")
     }
 
     private fun baseServices(): List<BaseBleService> {
         return buildList {
-            add(FitnessMachineService(this@BleServer, sensorInterface.deviceType, sensorInterface.bikeControl))
+            add(FitnessMachineService(this@BleServer, sensorInterface.deviceType, sensorInterface.bikeControl,
+                sensorInterface.treadGradeControl))
             if (sensorInterface.deviceType != DeviceType.Tread) {
                 add(CyclingPowerService(this@BleServer))
                 add(CyclingSpeedAndCadenceService(this@BleServer))
@@ -523,7 +532,7 @@ class BleServer(
 
     @Synchronized
     fun stop() {
-        sensorInterface.bikeControl?.disconnectTransport("ble:")
+        disconnectBleControl()
         isServerStarted = false
         isDirConOnlyStarted = false
         gattServerGeneration++
@@ -851,7 +860,7 @@ class BleServer(
         when (state) {
             BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
                 bluetoothSuspended = true
-                sensorInterface.bikeControl?.disconnectTransport("ble:")
+                disconnectBleControl()
                 advertisingRestartJob?.cancel()
                 advertisingRestartJob = null
                 stopAdvertising()
@@ -978,7 +987,7 @@ class BleServer(
         }
 
         Timber.i("Restarting GATT and advertising: $reason")
-        sensorInterface.bikeControl?.disconnectTransport("ble:")
+        disconnectBleControl()
         
         try {
             // Stop current advertising

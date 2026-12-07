@@ -1,6 +1,7 @@
 package com.spop.poverlay.sensor.interfaces
 
 import android.content.Context
+import com.spop.poverlay.control.TreadGradeInterlock
 import com.spop.poverlay.sensor.tread.TreadCombinedSensor
 import com.spop.poverlay.sensor.tread.getTreadBinder
 import kotlinx.coroutines.Dispatchers
@@ -41,8 +42,9 @@ class PelotonTreadSensorInterface(val context: Context) : SensorInterface, Corou
         // Acquire the binding only when collected, and retain ownership through cleanup.
         // There must be no suspension between a successful bind and entering try/finally.
         try {
-            val binding = getTreadBinder(context)
-            val sensor = TreadCombinedSensor(binding.binder, context, binding.connection)
+            val interlock = TreadGradeInterlock(android.os.SystemClock::elapsedRealtime)
+            val binding = getTreadBinder(context, onConnectionLost = interlock::close)
+            val sensor = TreadCombinedSensor(binding.binder, context, binding.connection, interlock)
             try {
                 sensor.start()
                 emit(sensor)
@@ -71,4 +73,6 @@ class PelotonTreadSensorInterface(val context: Context) : SensorInterface, Corou
 
     override val incline: Flow<Float>
         get() = combinedSensorState.flatMapLatest { it.incline }
+
+    override val treadInterlockStatus = combinedSensorState.flatMapLatest { it.gradeInterlock.status }
 }

@@ -309,6 +309,10 @@ internal fun List<String>.toDirConMdnsServiceUuidList(): List<String> {
         "180d", // Heart Rate
         "1826"  // Fitness Machine Service
     )
-    val hasTrainerService = available.any { it in setOf("1816", "1818", "1826") }
-    return if (hasTrainerService) preferred else emptyList()
+    // Preserve the bike compatibility hint. A treadmill exposes FTMS without either cycling service.
+    return when {
+        "1816" in available || "1818" in available -> preferred
+        "1826" in available -> preferred.filter { it in available }
+        else -> emptyList()
+    }
 }

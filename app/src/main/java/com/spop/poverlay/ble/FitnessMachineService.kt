@@ -12,10 +12,12 @@ import com.spop.poverlay.sensor.interfaces.DeviceType
 class FitnessMachineService(
     server: BleServer,
     private val deviceType: DeviceType = DeviceType.Bike,
-    private val control: com.spop.poverlay.control.BikeControl? = null
+    private val control: com.spop.poverlay.control.BikeControl? = null,
+    gradeControl: com.spop.poverlay.control.TreadGradeControl? = null
 ) : BaseBleService(server) {
 
     private val isTread = deviceType == DeviceType.Tread
+    private val grade = gradeControl.takeIf { isTread }
     private val canControl = !isTread && control?.supported == true
     private var lastPermissionLostCount = control?.state?.value?.permissionLostCount ?: 0
 
@@ -63,9 +65,8 @@ class FitnessMachineService(
     ).apply {
         // 8-byte payload: 4 bytes FeatureFlags + 4 bytes TargetFlags (LE)
         val featureFlags = if (isTread) {
-            // Only advertise what we actually broadcast: instantaneous speed (implicit)
-            // plus inclination (and its derived ramp angle).
-            FitnessMachineConstants.FeatureFlags.InclinationSupported
+            FitnessMachineConstants.FeatureFlags.InclinationSupported or
+                FitnessMachineConstants.FeatureFlags.HeartRateMeasurementSupported
         } else {
             FitnessMachineConstants.FeatureFlags.CadenceSupported or
             FitnessMachineConstants.FeatureFlags.PowerMeasurementSupported or
@@ -74,8 +75,11 @@ class FitnessMachineService(
             FitnessMachineConstants.FeatureFlags.HeartRateMeasurementSupported
         }
 
-    // No control supported -> all target flags 0
-    val targetFlags = if (canControl) (1 shl 2) or (1 shl 3) or (1 shl 13) else 0
+        val targetFlags = when {
+            grade != null -> FitnessMachineConstants.FitnessMachineTargetFlags.InclinationTargetSettingSupported
+            canControl -> (1 shl 2) or (1 shl 3) or (1 shl 13)
+            else -> 0
+        }
 
         val payload = byteArrayOf(
             // Feature flags (uint32 LE)
@@ -142,7 +146,8 @@ class FitnessMachineService(
 
     fun handleControl(client: String, value: ByteArray): ByteArray = synchronized(server) {
         val opcode = value.firstOrNull()?.toInt()?.and(255) ?: 0
-        val reply = if (canControl) control!!.procedure(client, value)
+        val reply = if (grade != null) grade.procedure(client, value)
+        else if (canControl) control!!.procedure(client, value)
         else com.spop.poverlay.control.BikeControl.Reply(
             if (value.size == 1 && opcode in listOf(0, 1, 7) ||
                 value.size == 2 && opcode == 8 && value[1].toInt() in 1..2) 1 else 2)
@@ -162,6 +167,7 @@ class FitnessMachineService(
     }
 
     override fun onDisconnected(device: BluetoothDevice) {
+        grade?.disconnect("ble:${device.address}")
         control?.disconnect("ble:${device.address}")
         super.onDisconnected(device)
     }
@@ -180,6 +186,13 @@ class FitnessMachineService(
         addCharacteristic(controlPointCharacteristic)
         if (!isTread) addCharacteristic(supportedResistanceRangeCharacteristic)
         addCharacteristic(trainingStatusCharacteristic)
+        grade?.let {
+            addCharacteristic(BluetoothGattCharacteristic(FitnessMachineConstants.SupportedInclinationRangeUUID,
+                BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ).apply {
+                value = it.rangeBytes
+            })
+            addCharacteristic(machineStatusCharacteristic)
+        }
         if (canControl) {
             supportedResistanceRangeCharacteristic.value = byteArrayOf(0, 0, 0xe8.toByte(), 3, 10, 0)
             addCharacteristic(machineStatusCharacteristic)
@@ -247,7 +260,7 @@ class FitnessMachineService(
     private fun onTreadDataUpdated(speedMph: Float, incline: Float) {
         val speedKmh = speedMph * 1.60934f
         treadmillDataCharacteristic.setValue(
-            FitnessMachineConstants.buildTreadmillDataPacket(speedKmh, incline)
+            FitnessMachineConstants.buildTreadmillDataPacket(speedKmh, incline, HeartRateManager.heartRate.value)
         )
         server.notifyDirConCharacteristicChanged(treadmillDataCharacteristic)
         for (device in connectedDevices) {
