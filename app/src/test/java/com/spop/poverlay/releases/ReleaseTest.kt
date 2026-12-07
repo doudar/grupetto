@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReleaseTest {
+    @Test fun showsOnlyChangesFromTheReleaseWorkflowTemplate() {
+        val body = listOf("## Grupetto Release v1.2.3", "**Version:** v1.2.3",
+            "### Changes", "- First change", "- Second change", "", "### Installation", "Download the APK.")
+        assertEquals("• First change\n• Second change", releaseNotes(body.joinToString("\r\n")))
+    }
+
+    @Test fun preservesStandaloneNotesAndHandlesMissingNotes() {
+        assertEquals("An easier setup.\n\nMore detail.", releaseNotes("An easier setup.\n\nMore detail."))
+        assertEquals("", releaseNotes(null))
+        assertEquals("", releaseNotes("  \n "))
+    }
+
     @Test fun onlyStrictlyNewerStableVersionsAreOffered() {
         assertTrue(isNewerRelease("v0.10.0", "v0.9.99"))
         assertFalse(isNewerRelease("v0.0.9", "v0.0.10"))

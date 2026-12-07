@@ -1,11 +1,8 @@
-@file:OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
-
 package com.spop.poverlay.overlay
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntOffsetAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -16,8 +13,10 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.motionEventSpy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -44,17 +43,12 @@ import com.spop.poverlay.ui.theme.HrZone4Color
 import com.spop.poverlay.ui.theme.HrZone5Color
 import com.spop.poverlay.ui.theme.MetricHeartRateColor
 import com.spop.poverlay.util.livechart.ZoneBand
-import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.onEach
 import timber.log.Timber
+import kotlin.math.roundToInt
 
 const val VisibilityChangeDurationMs = 150
-// After the overlay changes shape mid-drag (bar to side column or back), drag readings are ignored this long
-// while its window moves to the new edge.
-const val ShapeChangeSettleMs = 120L
 val OverlayCornerRadius = 25.dp
 val StatCardWidth = 105.dp
 val PowerChartFullWidth = 200.dp
@@ -76,16 +70,14 @@ internal fun heartRateZoneColor(bpm: Int, zones: List<Int>): Color = when {
 fun Overlay(
     sensorViewModel: OverlaySensorViewModel,
     timerViewModel: OverlayTimerViewModel,
+    minimizedState: StateFlow<Boolean>,
+    onMinimizeToggle: () -> Unit,
     height: Dp,
     locationState: State<OverlayLocation>,
-    horizontalDragCallback: (Float) -> Unit,
-    verticalDragCallback: (Float) -> Float,
+    dragModifier: Modifier,
     offsetCallback: (Float, Float) -> Unit,
-    onLayout: (IntSize) -> Unit,
+    onLayout: (IntSize, OverlayLocation) -> Unit,
     onTimerLayout: (IntSize) -> Unit,
-    onDragFinished: () -> Unit,
-    sideDragCallback: (Float, Float) -> Unit = { _, _ -> },
-    fingerAtEdgeCallback: (Float) -> Unit = {},
     ftpWattsFlow: StateFlow<Int?>? = null,
     showPowerZonesWhenExpandedFlow: StateFlow<Boolean>? = null,
 ) {
@@ -165,19 +157,7 @@ fun Overlay(
     val avgResistance by sensorViewModel.avgResistance.collectAsState()
     val avgHeartRate by sensorViewModel.avgHeartRate.collectAsState()
 
-    var isCurrentlyAnimating by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        sensorViewModel.isMinimized
-            .drop(1) // Ignore the initial value since animations only happen after new updates
-            .collect(object : FlowCollector<Boolean> {
-                override suspend fun emit(value: Boolean) {
-                    isCurrentlyAnimating = true
-                }
-            })
-    }
-
-    val minimized by sensorViewModel.isMinimized.collectAsState(initial = false)
+    val minimized by minimizedState.collectAsState()
     val showHeartRateCard = connectedHeartRateDevice != null && showHeartRate
     val location by locationState
     LaunchedEffect(showHeartRateCard, selectedMetric) {
@@ -185,9 +165,6 @@ fun Overlay(
             sensorViewModel.onMetricSelected(defaultMetric)
         }
     }
-
-    val size = remember { mutableStateOf(IntSize.Zero) }
-
 
     val ftpWatts = ftpWattsFlow?.collectAsState()?.value?.takeIf { showPowerCard && !isTread }
     val showPowerZonesWhenExpanded = showPowerZonesWhenExpandedFlow?.collectAsState()?.value ?: true
@@ -201,34 +178,20 @@ fun Overlay(
         contentHeight.roundToPx()
     }
 
-    val timerAlpha by animateFloatAsState(
-        if (minimized) .5f else 1f,
+    // Only a mode change animates. A drag can change the edge or measured height on any frame.
+    val minimizeProgress by animateFloatAsState(
+        if (minimized) 1f else 0f,
         animationSpec = TweenSpec(VisibilityChangeDurationMs, 0, LinearEasing)
     )
-
-    val targetVisibilityOffset = if (minimized) {
-        when (location) {
-            // When the main content is hidden, move it off screen completely
-            OverlayLocation.Top -> IntOffset(0, -mainContentHeight)
-            OverlayLocation.Bottom -> IntOffset(0, mainContentHeight)
-            // A docked column swaps its content in place: nothing slides off screen.
-            OverlayLocation.Left, OverlayLocation.Right -> IntOffset.Zero
-        }
-    } else {
-        IntOffset.Zero
+    val timerAlpha = 1f - .5f * minimizeProgress
+    val compactBar = minimized && minimizeProgress == 1f
+    val slideY = if (compactBar) 0 else when (location) {
+        OverlayLocation.Top -> (-mainContentHeight * minimizeProgress).roundToInt()
+        OverlayLocation.Bottom -> (mainContentHeight * minimizeProgress).roundToInt()
+        OverlayLocation.Left, OverlayLocation.Right -> 0
     }
-    val visibilityOffset by animateIntOffsetAsState(
-        targetVisibilityOffset,
-        animationSpec = TweenSpec(VisibilityChangeDurationMs, 0, LinearEasing),
-        finishedListener = {
-            isCurrentlyAnimating = false
-        }
-    )
-
-    // A docked column never hides behind a touch target, so it always reports nothing hidden.
-    offsetCallback(if (location.isSide) 0f else visibilityOffset.y.toFloat(), size.value.height.toFloat())
-
-    var verticalDragOffset by remember { mutableStateOf(0f) }
+    // The temporary touch window covers the slide. Once settled, the visible row handles its own controls.
+    offsetCallback(if (errorMessage == null) slideY.toFloat() else 0f, mainContentHeight.toFloat())
 
     val backgroundShape = when (location) {
         OverlayLocation.Top -> RoundedCornerShape(
@@ -278,39 +241,17 @@ fun Overlay(
             onTap = { timerViewModel.onTimerTap() },
             onLongPress = { timerViewModel.onTimerLongPress() },
             onOpenSettings = { sensorViewModel.onOverlayDoubleTap() },
-            onMinimizeToggle = { sensorViewModel.onOverlayPressed() },
+            onMinimizeToggle = onMinimizeToggle,
             onLayout = onTimerLayout,
             emulationLabel = sensorViewModel.emulatedModel
         )
     }
-    // Once the minimize slide has finished, the main content is fully off screen. Composing it
-    // there still recomposed every stat card and rebuilt the chart twice a second for nothing,
-    // so a same-sized placeholder stands in until the overlay is expanded again.
-    // Keyed on the offset reaching its target, not on isCurrentlyAnimating, which can stay set
-    // if a toggle never starts an animation.
-    val mainContentHidden = minimized &&
-        targetVisibilityOffset != IntOffset.Zero && visibilityOffset == targetVisibilityOffset
     var shrinkChart by remember { mutableStateOf(false) }
-    val reportMainContentSize = Modifier.onSizeChanged {
-        if (it.width != size.value.width || it.height != size.value.height) {
-            size.value = it
-            onLayout(size.value)
-        }
-    }
     val mainContent = @Composable {
-        if (mainContentHidden) {
-            val hiddenWidth = with(LocalDensity.current) { size.value.width.toDp() }
-            Spacer(
-                modifier = Modifier
-                    .requiredHeight(contentHeight)
-                    .requiredWidth(hiddenWidth)
-                    .then(reportMainContentSize)
-            )
-        } else {
+        if (!compactBar) {
             Box(modifier = Modifier
                 .requiredHeight(contentHeight)
                 .wrapContentWidth(unbounded = true)
-                .then(reportMainContentSize)
                 .background(
                     color = BackgroundColorDefault,
                     shape = backgroundShape,
@@ -334,9 +275,7 @@ fun Overlay(
                         powerComparison = powerComparison,
                         powerSourceLabel = powerSource,
                         rpm = rpm,
-                        // Paused only while the slide is actually moving: a docked column has no slide, so the flag set by
-                        // its minimize toggle is never cleared, and the chart would stay frozen after undocking (review).
-                        pauseChart = isCurrentlyAnimating && visibilityOffset != targetVisibilityOffset,
+                        pauseChart = slideY != 0,
                         currentGraph = currentGraph,
                         selectedMetric = selectedMetric,
                         resistance = resistance,
@@ -371,7 +310,7 @@ fun Overlay(
                         showResistanceCard = showResistanceCard,
                         onMetricSelected = { sensorViewModel.onMetricSelected(it) },
                         onSpeedUnitClicked = { sensorViewModel.onClickedSpeedUnit() },
-                        onChartClicked = { sensorViewModel.onOverlayPressed() },
+                        onChartClicked = onMinimizeToggle,
                         shrinkChart = shrinkChart,
                         onShrinkChartToggled = { shrinkChart = !shrinkChart },
                         showSpeedCard = showSpeed,
@@ -397,48 +336,6 @@ fun Overlay(
     // in Constraints"). Cap the Snackbar to the screen width so it always has a bounded
     // width regardless of the unbounded parent.
     val maxSnackbarWidth = LocalConfiguration.current.screenWidthDp.dp
-    // One drag handler for the whole overlay, so a drag carries on when the bar turns into a
-    // column at a side edge (or back): the piece under the finger changes, the gesture doesn't.
-    val currentLocation by rememberUpdatedState(location)
-    var dragLocation by remember { mutableStateOf(location) }
-    // Where the finger is across the screen, for docking when it reaches a side edge. Only compared with the edge:
-    // moves stay measured as before (screen-measured moves made the bar jitter while its window followed the finger).
-    val overlayView = LocalView.current
-    val dragModifier = Modifier.pointerInput(Unit) {
-        var settleUntil = 0L
-        val windowAt = IntArray(2)
-        detectDragGestures(onDrag = { change, offset ->
-            overlayView.getLocationOnScreen(windowAt)
-            val fingerScreenX = change.position.x + windowAt[0]
-            val now = currentLocation
-            if (now != dragLocation) {
-                // Changed shape mid-drag. The window jumps to its new edge while the finger stays put, so the next
-                // readings carry a jump the rider never made (it flipped the bar top/bottom, or blocked docking).
-                // Ignore them until the window has settled, then start the top/bottom flip distance over.
-                dragLocation = now
-                settleUntil = change.uptimeMillis + ShapeChangeSettleMs
-            }
-            if (change.uptimeMillis < settleUntil) {
-                change.consume()
-                verticalDragOffset = 0f
-            } else if (now.isSide) {
-                change.consume()
-                sideDragCallback(offset.x, offset.y)
-            } else {
-                horizontalDragCallback(offset.x)
-                fingerAtEdgeCallback(fingerScreenX)
-
-                verticalDragOffset += offset.y
-                verticalDragOffset = verticalDragCallback(verticalDragOffset)
-            }
-        }, onDragEnd = {
-            verticalDragOffset = 0f
-            onDragFinished()
-        }, onDragCancel = {
-            verticalDragOffset = 0f
-            onDragFinished()
-        })
-    }
     Box(
         modifier = Modifier
             .wrapContentSize(unbounded = true)
@@ -453,7 +350,12 @@ fun Overlay(
                 },
                 backgroundColor = Color.White,
                 modifier = Modifier
-                    .widthIn(max = maxSnackbarWidth)
+                    .widthIn(max = minOf(maxSnackbarWidth, 360.dp))
+                    .onSizeChanged { size ->
+                        // The warning temporarily occupies the window in either mode.
+                        onTimerLayout(size)
+                        onLayout(size, location)
+                    }
                     .padding(8.dp)
                     .zIndex(1f)
             ) {
@@ -497,20 +399,16 @@ fun Overlay(
                 onTimerTap = { timerViewModel.onTimerTap() },
                 onTimerLongPress = { timerViewModel.onTimerLongPress() },
                 onOpenSettings = { sensorViewModel.onOverlayDoubleTap() },
-                onMinimizeToggle = { sensorViewModel.onOverlayPressed() },
-                onLayout = {
-                    if (it != size.value) {
-                        size.value = it
-                        onLayout(it)
-                    }
-                },
+                onMinimizeToggle = onMinimizeToggle,
+                onLayout = { onLayout(it, location) },
             )
             return@Box
         }
         Column(
             modifier = Modifier
                 .wrapContentSize()
-                .offset { visibilityOffset },
+                .onSizeChanged { onLayout(it, location) }
+                .offset { IntOffset(0, slideY) },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
 
@@ -528,4 +426,51 @@ fun Overlay(
         }
     }
 
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun overlayDragModifier(dialog: OverlayDialogViewModel, onDragFinished: () -> Unit): Modifier {
+    // Android's raw coordinates stay under the finger while the overlay window moves or resizes.
+    // Keep them outside Compose state: pointer samples do not need to recompose the overlay.
+    val finger = remember { android.graphics.PointF() }
+    val overlayView = LocalView.current
+    return Modifier.motionEventSpy { event ->
+        if (event.pointerCount == 1) finger.set(event.rawX, event.rawY) else finger.set(Float.NaN, Float.NaN)
+    }.pointerInput(dialog) {
+        var previousX = Float.NaN
+        var previousY = Float.NaN
+        val windowAt = IntArray(2)
+        var verticalDragOffset = 0f
+        detectDragGestures(onDragStart = {
+            previousX = Float.NaN
+            verticalDragOffset = 0f
+        }, onDrag = { change, offset ->
+            // Use Compose's over-slop delta for the first sample and its active pointer for multi-touch.
+            val hasPrevious = previousX.isFinite() && finger.x.isFinite()
+            val dx = if (hasPrevious) finger.x - previousX else offset.x
+            val dy = if (hasPrevious) finger.y - previousY else offset.y
+            previousX = finger.x
+            previousY = finger.y
+            change.consume()
+            if (dialog.dialogLocation.value.isSide) {
+                dialog.processSideDrag(dx, dy)
+                verticalDragOffset = 0f
+            } else {
+                val fingerScreenX = if (finger.x.isFinite()) finger.x else {
+                    overlayView.getLocationOnScreen(windowAt)
+                    change.position.x + windowAt[0]
+                }
+                dialog.processHorizontalDrag(dx)
+                dialog.processFingerAtEdge(fingerScreenX)
+                verticalDragOffset = dialog.processVerticalDrag(verticalDragOffset + dy)
+            }
+        }, onDragEnd = {
+            verticalDragOffset = 0f
+            onDragFinished()
+        }, onDragCancel = {
+            verticalDragOffset = 0f
+            onDragFinished()
+        })
+    }
 }

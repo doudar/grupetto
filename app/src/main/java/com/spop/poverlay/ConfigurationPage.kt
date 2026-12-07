@@ -422,32 +422,17 @@ private fun OneLineText(text: String, modifier: Modifier = Modifier, color: Colo
         onTextLayout = { if (it.didOverflowWidth && fontSize > 10f) fontSize -= 0.5f })
 }
 
-/**
- * "Allow all the time" location, which saved sensors need to reconnect in the background: a button
- * while it is missing, and a confirmation once it is granted. An app cannot take the permission
- * away itself, so there is nothing to switch off here.
- */
 @Composable
-private fun LocationAllTheTime(granted: Boolean, onAllow: () -> Unit) {
-    if (granted) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF34D399))
-            Spacer(Modifier.width(8.dp))
-            OneLineText("Location allowed all the time", Modifier.weight(1f), Color(0xFFB4C2D1))
-        }
-    } else {
-        // Set apart from the pairing buttons above: it opens an Android permission page rather than
-        // a Grupetto screen, so it is a smaller outlined button in the warning color.
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onAllow, Modifier.heightIn(min = 40.dp),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24)),
-            colors = ButtonDefaults.outlinedButtonColors(backgroundColor = Color.Transparent, contentColor = Color(0xFFFBBF24)),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-            Icon(Icons.Filled.Info, contentDescription = null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            OneLineText("Allow all the time location for reconnecting devices", weight = FontWeight.SemiBold)
-        }
+private fun LocationPermissionButton(onAllow: () -> Unit) {
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onAllow, Modifier.heightIn(min = 40.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24)),
+        colors = ButtonDefaults.outlinedButtonColors(backgroundColor = Color.Transparent, contentColor = Color(0xFFFBBF24)),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+        Icon(Icons.Filled.Info, contentDescription = null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        OneLineText("Allow all the time location for reconnecting devices", weight = FontWeight.SemiBold)
     }
 }
 
@@ -752,15 +737,13 @@ private fun BasicSettings(
                     SettingSwitch("Start with the tablet", boot, onBoot)
                 }
             }
-            SettingsTile("Training apps", Modifier.weight(1f).fillMaxHeight(), Color(0xFF60A5FA)) {
+            SettingsTile("Connectivity", Modifier.weight(1f).fillMaxHeight(), Color(0xFF60A5FA)) {
                 SettingSwitch("Bluetooth", ble, onBle)
                 SettingSwitch("Network (DirCon)", dircon, onDirCon)
                 // Always shown, so nobody hunts for it: greyed out where the tablet has no ANT+ radio.
                 SettingSwitch("ANT+ broadcast", ant && antSupported, onAnt, enabled = antSupported)
                 if (!antSupported) Text("Not available on this ${if (isTread) "Tread" else "bike"} (no ANT+ radio)",
                     fontSize = 12.sp, color = Color(0xFF9EAEC0))
-                Text("Leave Bluetooth and DirCon on. In Zwift, Gregario or any other app, pick the trainer called Grupetto: the app sets ERG or resistance.",
-                    fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFF9EAEC0))
                 if (bike.connected) {
                     Spacer(Modifier.weight(1f))
                     SettingSwitch("Shift buttons on screen", shifters, onShifters)
@@ -776,7 +759,7 @@ private fun BasicSettings(
                 TileActionButton(if (powerMeter == null) "Pair a power meter" else "Power meters", { onDialog("power") })
                 // Without it Android hides Bluetooth sensors from Grupetto while it is in the background,
                 // so saved sensors only reconnect with the settings screen open.
-                LocationAllTheTime(backgroundLocation, onBackgroundLocation)
+                if (!backgroundLocation) LocationPermissionButton(onBackgroundLocation)
                 Spacer(Modifier.weight(1f))
                 TileActionButton("Advanced settings", onAdvanced)
             }

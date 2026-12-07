@@ -10,9 +10,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.ceil
 
+data class OverlayWindowLayout(val location: OverlayLocation, val width: Int)
+
 @Suppress("LiftReturnOrAssignment")
 class OverlayDialogViewModel(
-    private val screenSize: Size,
+    screenSize: Size,
     private val isMinimized : StateFlow<Boolean>,
     initialHorizontalOffset: Float = 0f,
     initialLocation: OverlayLocation = OverlayLocation.Bottom,
@@ -38,6 +40,7 @@ class OverlayDialogViewModel(
         const val DefaultSideOffsetFraction = .11f
     }
 
+    private var screenSize = screenSize
     private val initialSideOffset = savedSideOffset ?: (screenSize.height * DefaultSideOffsetFraction)
 
     val dialogOrigin = MutableStateFlow(
@@ -52,13 +55,11 @@ class OverlayDialogViewModel(
     private var sideAway = 0f
     private var overlayWidthPx = 0
     private var overlayHeightPx = 0
-    // Defined as width to height
-    val dialogSizeParams = MutableStateFlow(LayoutParams.WRAP_CONTENT to LayoutParams.WRAP_CONTENT)
     val minimizedDialogSizeParams = MutableStateFlow(LayoutParams.WRAP_CONTENT to LayoutParams.WRAP_CONTENT)
     val partialOverlayFlags = MutableStateFlow(0)
     val touchTargetVisiblity = MutableStateFlow(View.GONE)
     val dialogLocation = MutableStateFlow(initialLocation)
-    val dialogGravity = MutableStateFlow(dialogLocation.value.gravity)
+    val windowLayout = MutableStateFlow(OverlayWindowLayout(initialLocation, LayoutParams.WRAP_CONTENT))
 
 
     val touchTargetHeight = MutableStateFlow(0f)
@@ -80,10 +81,10 @@ class OverlayDialogViewModel(
         }
 
 
-        partialOverlayFlags.value = if (isMinimizeDone) {
-            LayoutParams.FLAG_NOT_TOUCHABLE
-        } else {
-            0
+        val flags = if (isMinimizeDone) LayoutParams.FLAG_NOT_TOUCHABLE else 0
+        if (partialOverlayFlags.value != flags) {
+            partialOverlayFlags.value = flags
+            updateHorizontalDragScreenRange()
         }
     }
 
@@ -94,7 +95,8 @@ class OverlayDialogViewModel(
     // - Kept pushing against the left or right edge, dock there as a column
     fun processHorizontalDrag(delta: Float) {
         if (dialogLocation.value.isSide) return
-        val wanted = horizontalDragOffset + delta
+        if (delta == 0f) return
+        val wanted = horizontalDragOffset.coerceIn(horizontalDragScreenRange) + delta
         horizontalDragOffset = wanted.coerceIn(horizontalDragScreenRange)
         val x = if (horizontalDragOffset in HorizontalDragSnapRange) 0f else horizontalDragOffset
         updateOrigin(dialogOrigin, x = x)
@@ -117,8 +119,10 @@ class OverlayDialogViewModel(
     fun processSideDrag(deltaX: Float, deltaY: Float) {
         val location = dialogLocation.value
         if (!location.isSide) return
-        sideOffset = (sideOffset + deltaY).coerceIn(sideDragScreenRange())
-        updateOrigin(dialogOrigin, x = 0f, y = sideOffset)
+        if (deltaY != 0f) {
+            sideOffset = (dialogOrigin.value.y + deltaY).coerceIn(sideDragScreenRange())
+            updateOrigin(dialogOrigin, x = 0f, y = sideOffset)
+        }
 
         val away = if (location == OverlayLocation.Left) deltaX else -deltaX
         sideAway = (sideAway + away).coerceAtLeast(0f)
@@ -158,10 +162,13 @@ class OverlayDialogViewModel(
         edgePush = 0f
         sideAway = 0f   // a new shape starts its own count (a column docked after an undock must not undock at once)
         dialogLocation.value = location
-        dialogGravity.value = location.gravity
+        // Top and bottom share dimensions. Across a corner, wait for the new shape to measure
+        // before moving the window so Android never displays the old width at the new edge.
+        if (location.isSide == windowLayout.value.location.isSide) {
+            windowLayout.value = windowLayout.value.copy(location = location)
+        }
         if (location.isSide) {
-            sideOffset = sideOffset.coerceIn(sideDragScreenRange())
-            updateOrigin(dialogOrigin, x = 0f, y = sideOffset)
+            updateOrigin(dialogOrigin, x = 0f, y = sideOffset.coerceIn(sideDragScreenRange()))
         }
     }
 
@@ -170,34 +177,42 @@ class OverlayDialogViewModel(
         return -range..range
     }
 
-    fun onOverlayLayout(size : IntSize){
-        val (_, currentHeight) = dialogSizeParams.value
-        dialogSizeParams.value = size.width to currentHeight
+    fun onOverlayLayout(size: IntSize, location: OverlayLocation = dialogLocation.value) {
+        if (location != dialogLocation.value) return
         overlayHeightPx = size.height
         overlayWidthPx = size.width
+        updatePositionForBounds()
+        windowLayout.value = OverlayWindowLayout(location, size.width)
+    }
+
+    fun onScreenSizeChanged(size: Size) {
+        screenSize = size
+        updatePositionForBounds()
+    }
+
+    private fun updatePositionForBounds() {
         if (dialogLocation.value.isSide) {
-            // Keep a docked column on screen when it grows (expanded) or the display changes.
-            sideOffset = sideOffset.coerceIn(sideDragScreenRange())
-            updateOrigin(dialogOrigin, x = 0f, y = sideOffset)
+            updateOrigin(dialogOrigin, x = 0f, y = sideOffset.coerceIn(sideDragScreenRange()))
         } else {
             updateHorizontalDragScreenRange()
         }
     }
 
     fun onTimerOverlayLayout(size : IntSize){
-        val (_, currentHeight) = dialogSizeParams.value
-        minimizedDialogSizeParams.value = size.width to currentHeight
+        minimizedDialogSizeParams.value = size.width to size.height
         updateHorizontalDragScreenRange()
     }
     private var horizontalDragScreenRange = calculateHorizontalDragScreenRange(0)
 
     private fun updateHorizontalDragScreenRange() {
         if (dialogLocation.value.isSide) return
-        val width = maxOf(dialogSizeParams.value.first, minimizedDialogSizeParams.value.first, 0)
+        val compactWidth = minimizedDialogSizeParams.value.first
+        val width = if (isMinimized.value && compactWidth > 0) compactWidth
+            else maxOf(overlayWidthPx, compactWidth)
         horizontalDragScreenRange = calculateHorizontalDragScreenRange(width)
-        horizontalDragOffset = horizontalDragOffset.coerceIn(horizontalDragScreenRange)
-        // Keep a restored position reachable if the display or overlay size has changed.
-        updateOrigin(dialogOrigin, x = dialogOrigin.value.x.coerceIn(horizontalDragScreenRange))
+        // Clamp the visible position without losing the rider's offset when the available space changes.
+        val x = if (horizontalDragOffset in HorizontalDragSnapRange) 0f else horizontalDragOffset
+        updateOrigin(dialogOrigin, x = x.coerceIn(horizontalDragScreenRange))
     }
 
     // Takes the current vertical progress of a drag and returns a new progress

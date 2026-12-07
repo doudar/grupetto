@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.material.Button
+import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.*
@@ -32,7 +33,6 @@ internal fun AboutUpdates(viewModel: ConfigurationViewModel) {
     } else {
         key(current.tagName) { ReleaseActions(current, viewModel::downloadUpdate) }
     }
-    Text("Bike+ ERG work based on dwj300's contribution (PR #50).", fontSize = 14.sp)
 }
 
 @Composable
@@ -105,5 +105,9 @@ private fun ReleaseActions(release: Release, download: suspend (Release) -> File
     message?.let { Text(it) }
     TextButton({ open(Intent(Intent.ACTION_VIEW, release.url), "No browser is available to open the release.") }) {
         Text("View release")
+    }
+    if (release.notes.isNotBlank()) {
+        Text("Release notes · ${release.tagName}", style = MaterialTheme.typography.subtitle2)
+        Text(release.notes, fontSize = 14.sp, lineHeight = 20.sp)
     }
 }

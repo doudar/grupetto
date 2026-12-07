@@ -15,9 +15,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
-import android.widget.FrameLayout
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -54,8 +56,6 @@ import kotlin.math.roundToInt
 
 class OverlayService : LifecycleEnabledService() {
     companion object {
-        const val ActionMinimizeOverlay = "com.spop.poverlay.action.MINIMIZE_OVERLAY"
-        const val ActionRestoreOverlay = "com.spop.poverlay.action.RESTORE_OVERLAY"
         private const val DefaultOverlayFlags = (LayoutParams.FLAG_NOT_TOUCH_MODAL
                 or LayoutParams.FLAG_NOT_FOCUSABLE
                 or LayoutParams.FLAG_LAYOUT_NO_LIMITS)
@@ -85,9 +85,8 @@ class OverlayService : LifecycleEnabledService() {
     private var overlayView: View? = null
     private var touchTargetView: View? = null
     private var windowManager: WindowManager? = null
-    private var sensorViewModel: OverlaySensorViewModel? = null
+    private var dialog: OverlayDialogViewModel? = null
     private var shifterWindows: FixedShifterWindows? = null
-    private var minimizedStateBeforeConfiguration: Boolean? = null
     private val bleServer by lazy { (application as GrupettoApplication).bleServer }
     private val antPlusServer by lazy { (application as GrupettoApplication).antPlusServer }
 
@@ -128,22 +127,6 @@ class OverlayService : LifecycleEnabledService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Timber.i("overlay service received intent")
-        when (intent?.action) {
-            ActionMinimizeOverlay -> {
-                sensorViewModel?.let { viewModel ->
-                    if (minimizedStateBeforeConfiguration == null) {
-                        minimizedStateBeforeConfiguration = viewModel.isMinimized.value
-                    }
-                    viewModel.minimizeOverlay()
-                }
-            }
-            ActionRestoreOverlay -> {
-                minimizedStateBeforeConfiguration?.let { previousState ->
-                    sensorViewModel?.setMinimized(previousState)
-                    minimizedStateBeforeConfiguration = null
-                }
-            }
-        }
         syncBackgroundExecutionGuards()
         return START_STICKY
     }
@@ -152,22 +135,24 @@ class OverlayService : LifecycleEnabledService() {
         mutableIsRunning.value = false
         removeOverlayViews()
         releaseWakeLock()
-        sensorViewModel = null
+        dialog = null
         super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        dialog?.onScreenSizeChanged(screenSize())
         shifterWindows?.refresh()
     }
+
+    private fun screenSize() = Size(
+        resources.displayMetrics.widthPixels.toFloat(),
+        resources.displayMetrics.heightPixels.toFloat()
+    )
 
     private fun buildDialog() {
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager = wm
-        val screenSize = Size(
-            resources.displayMetrics.widthPixels.toFloat(),
-            resources.displayMetrics.heightPixels.toFloat()
-        )
 
         // Shared, Application-scoped sensor interface (also used by bleServer/antPlusServer) -
         // do not .stop() it here, its lifetime is the process lifetime.
@@ -188,24 +173,17 @@ class OverlayService : LifecycleEnabledService() {
             timerViewModel,
             this.coroutineContext,
         )
-        this.sensorViewModel = sensorViewModel
-        // Started from the settings screen (Start overlay): the screen was already showing when it asked overlays to
-        // minimize, so this one starts minimized too, instead of opening over the settings header and its buttons.
-        // Leaving settings opens it up, as for an overlay that was already running.
-        if (configurationVisible.value) {
-            minimizedStateBeforeConfiguration = false
-            sensorViewModel.minimizeOverlay()
-        }
         // Wire up timer to auto-start/pause based on movement
         timerViewModel.observeMovement(sensorViewModel.isMoving, sensorViewModel.sessionReset)
 
         val dialogViewModel = OverlayDialogViewModel(
-            screenSize,
-            sensorViewModel.isMinimized,
+            screenSize(),
+            configurationRepository.overlayMinimized,
             configurationRepository.overlayHorizontalOffset,
             configurationRepository.overlayLocation,
             configurationRepository.overlaySideOffset
         )
+        dialog = dialogViewModel
 
         // Initialize and start watchdog (always enabled)
         val watchdogThreshold = 30.minutes
@@ -239,12 +217,15 @@ class OverlayService : LifecycleEnabledService() {
 
 
         val overlayParams = LayoutParams(
-            200,
+            LayoutParams.WRAP_CONTENT,
             LayoutParams.WRAP_CONTENT,
             layoutFlag,
             DefaultOverlayFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
+            gravity = dialogViewModel.dialogLocation.value.gravity
+            x = dialogViewModel.dialogOrigin.value.x.roundToInt()
+            y = dialogViewModel.dialogOrigin.value.y.roundToInt()
             disableAnimations()
         }
 
@@ -253,12 +234,22 @@ class OverlayService : LifecycleEnabledService() {
             disableAnimations()
         }
 
-        touchTargetView = FrameLayout(this).apply {
+        val finishDrag = {
+            dialogViewModel.onDragFinished()
+            configurationRepository.setOverlayPosition(
+                dialogViewModel.dialogOrigin.value.x,
+                dialogViewModel.dialogLocation.value,
+                dialogViewModel.sideOffset.takeIf { dialogViewModel.dialogLocation.value.isSide }
+            )
+        }
+        touchTargetView = ComposeView(this).apply {
             lifecycleViaService()
-            setOnClickListener {
-                sensorViewModel.onOverlayPressed()
+            visibility = View.GONE
+            setContent {
+                Box(Modifier.fillMaxSize()
+                    .then(overlayDragModifier(dialogViewModel, finishDrag))
+                    .clickable(onClickLabel = "Expand") { configurationRepository.setOverlayMinimized(false) })
             }
-            layoutParams = ViewGroup.LayoutParams(100, 100)
         }
 
         overlayView = ComposeView(this).apply {
@@ -271,23 +262,14 @@ class OverlayService : LifecycleEnabledService() {
                 Overlay(
                     sensorViewModel,
                     timerViewModel,
+                    configurationRepository.overlayMinimized,
+                    { configurationRepository.setOverlayMinimized(!configurationRepository.overlayMinimized.value) },
                     OverlayHeightDp,
                     dialogViewModel.dialogLocation.collectAsState(),
-                    dialogViewModel::processHorizontalDrag,
-                    dialogViewModel::processVerticalDrag,
+                    overlayDragModifier(dialogViewModel, finishDrag),
                     dialogViewModel::processHideProgress,
                     dialogViewModel::onOverlayLayout,
                     dialogViewModel::onTimerOverlayLayout,
-                    onDragFinished = {
-                        dialogViewModel.onDragFinished()
-                        configurationRepository.setOverlayPosition(
-                            dialogViewModel.dialogOrigin.value.x,
-                            dialogViewModel.dialogLocation.value,
-                            dialogViewModel.sideOffset.takeIf { dialogViewModel.dialogLocation.value.isSide }
-                        )
-                    },
-                    sideDragCallback = dialogViewModel::processSideDrag,
-                    fingerAtEdgeCallback = dialogViewModel::processFingerAtEdge,
                     ftpWattsFlow = configurationRepository.ftpWatts,
                     showPowerZonesWhenExpandedFlow = configurationRepository.showPowerZonesWhenExpanded,
                 )
@@ -301,6 +283,7 @@ class OverlayService : LifecycleEnabledService() {
         val overlay = overlayView!!
         val touchTarget = touchTargetView!!
         wm.addView(overlay, overlayParams)
+        disableClipOnParents(overlay)
 
         wm.addView(touchTarget, touchTargetParams)
         if (sensorInterface.bikeControl?.supported == true) {
@@ -321,33 +304,23 @@ class OverlayService : LifecycleEnabledService() {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 combine(
                     dialogViewModel.dialogOrigin,
-                    dialogViewModel.dialogGravity,
+                    dialogViewModel.windowLayout,
                     dialogViewModel.partialOverlayFlags,
                     dialogViewModel.touchTargetHeight,
-                    dialogViewModel.dialogSizeParams,
                     dialogViewModel.minimizedDialogSizeParams
-                ) { values ->
-                    val origin = values[0] as Offset
-                    val gravity = values[1] as Int
-                    val overlayFlags = values[2] as Int
-                    val touchTargetHeight = values[3] as Float
-                    val (width, height)  = values[4] as Pair<Int,Int>
-                    val (mWidth, mHeight)  = values[5] as Pair<Int,Int>
+                ) { origin, layout, overlayFlags, touchTargetHeight, (mWidth, mHeight) ->
+                    if (layout.location != dialogViewModel.dialogLocation.value) return@combine
+                    val gravity = layout.location.gravity
                     overlayParams.x = origin.x.roundToInt()
                     overlayParams.y = origin.y.roundToInt()
                     overlayParams.flags = DefaultOverlayFlags or overlayFlags
                     overlayParams.gravity = gravity
-                    overlayParams.width = width
-                    overlayParams.height = if(sensorViewModel.isMinimized.value){
-                        mHeight
-                    }else{
-                        height
-                    }
+                    overlayParams.width = layout.width
                     touchTargetParams.x = origin.x.roundToInt()
                     touchTargetParams.y = origin.y.roundToInt()
                     touchTargetParams.gravity = gravity
                     touchTargetParams.width = mWidth
-                    touchTargetParams.height = touchTargetHeight.roundToInt()
+                    touchTargetParams.height = maxOf(touchTargetHeight.roundToInt(), mHeight)
                     val currentOverlay = overlayView
                     val currentTouchTarget = touchTargetView
                     if (currentOverlay == null || currentTouchTarget == null) {
@@ -359,9 +332,8 @@ class OverlayService : LifecycleEnabledService() {
                     }else{
                         View.GONE
                     }
-                    disableClipOnParents(currentOverlay)
                     wm.updateViewLayout(currentOverlay, overlayParams)
-                    wm.updateViewLayout(currentTouchTarget, touchTargetParams)
+                    if (touchTargetHeight > 0f) wm.updateViewLayout(currentTouchTarget, touchTargetParams)
                 }.collect {}
             }
         }

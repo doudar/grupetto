@@ -2,6 +2,8 @@ package com.spop.poverlay.overlay.composables
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -23,10 +25,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Color.Companion.White
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
@@ -104,34 +108,27 @@ fun OverlayMinimizedContent(
                 color = BackgroundColorDefault,
                 shape = backgroundShape,
             )
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = 2.dp)
             .padding(top = 1.dp)
             .animateContentSize()
-            .pointerInput(Unit) {
+            .pointerInput(isMinimized) {
                 detectTapGestures(
                     onTap = {
-                        onTap()
+                        if (isMinimized) onMinimizeToggle() else onTap()
                     },
-                    onLongPress = {
-                        onLongPress()
-                    }
+                    onLongPress = if (isMinimized) null else { _ -> onLongPress() }
                 )
             },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        BarButton(Icons.Filled.Settings, "Open settings", onOpenSettings)
         if (emulationLabel != null) Text("DEMO", color = Color(0xFFFFCC44), fontSize = 11.sp,
             modifier = Modifier.padding(end = 6.dp))
         // "Timer when minimized" off means off: the timer used to come back whenever the rider stopped pedaling
         // (and before the first pedal stroke), because a paused timer was always shown.
         if (!isMinimized || showTimerWhenMinimized) {
-            OverlayTimerField(
-                modifier = Modifier.width(80.dp).semantics {
-                    if (timerPaused) stateDescription = "Paused"
-                },
-                timerLabel = timerLabel,
-                iconDrawable = if (timerPaused) R.drawable.ic_timer_paused else R.drawable.ic_timer
-            )
+            OverlayClock(timerLabel, timerPaused, onTap, onLongPress, Modifier.widthIn(min = 80.dp))
         }
 
         if (rampLabel != null) {
@@ -149,37 +146,6 @@ fun OverlayMinimizedContent(
             )
         }
         if (flywheelLabel != null) FlywheelChip(flywheelLabel)
-        Spacer(modifier = Modifier.width(6.dp))
-        Icon(
-            imageVector = Icons.Filled.Settings,
-            contentDescription = "Open settings",
-            tint = Color.White,
-            modifier = Modifier
-                .size(20.dp)
-                .clickable { onOpenSettings() }
-        )
-
-        // Minimize/Maximize button
-        Spacer(modifier = Modifier.width(8.dp))
-        Icon(
-            imageVector = if (isMinimized) {
-                when (location) {
-                    OverlayLocation.Bottom -> Icons.Filled.KeyboardArrowUp
-                    else -> Icons.Filled.KeyboardArrowDown
-                }
-            } else {
-                when (location) {
-                    OverlayLocation.Bottom -> Icons.Filled.KeyboardArrowDown
-                    else -> Icons.Filled.KeyboardArrowUp
-                }
-            },
-            contentDescription = if (isMinimized) "Expand" else "Minimize",
-            tint = Color.White,
-            modifier = Modifier
-                .size(24.dp)
-                .clickable { onMinimizeToggle() }
-        )
-
         if (isMinimized) {
             if (showPowerField) {
                 Spacer(modifier = Modifier.width(4.dp))
@@ -248,6 +214,50 @@ fun OverlayMinimizedContent(
                 )
             }
         }
+        BarButton(
+            icon = if (isMinimized) {
+                when (location) {
+                    OverlayLocation.Bottom -> Icons.Filled.KeyboardArrowUp
+                    else -> Icons.Filled.KeyboardArrowDown
+                }
+            } else {
+                when (location) {
+                    OverlayLocation.Bottom -> Icons.Filled.KeyboardArrowDown
+                    else -> Icons.Filled.KeyboardArrowUp
+                }
+            },
+            contentDescription = if (isMinimized) "Expand" else "Minimize",
+            onClick = onMinimizeToggle,
+        )
+    }
+}
+
+@Composable
+private fun BarButton(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(width = 48.dp, height = 32.dp).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription, Modifier.size(24.dp), tint = White)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun OverlayClock(
+    label: String, paused: Boolean, onTap: () -> Unit, onLongPress: () -> Unit, modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.heightIn(min = 32.dp)
+            .semantics { stateDescription = if (paused) "Paused" else "Running" }
+            .combinedClickable(role = Role.Button, onClickLabel = if (paused) "Resume timer" else "Pause timer",
+                onLongClickLabel = "Reset timer", onLongClick = onLongPress, onClick = onTap),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+    ) {
+        Text(label, color = White, fontSize = 18.sp, maxLines = 1)
+        Image(painterResource(if (paused) R.drawable.ic_timer_paused else R.drawable.ic_timer),
+            contentDescription = null, modifier = Modifier.size(16.dp))
     }
 }
 
