@@ -7,9 +7,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.spop.poverlay.control.ManualSimulationGuidance
+import com.spop.poverlay.control.OfflineSimulationParameters
 import com.spop.poverlay.overlay.OverlayLocation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+internal fun SharedPreferences.readOfflineSimulationParameters(): OfflineSimulationParameters {
+    val defaults = OfflineSimulationParameters()
+    return OfflineSimulationParameters(
+        grade = getFloat(ConfigurationRepository.Preferences.OfflineSimulationGrade.key, defaults.grade),
+        windMps = getFloat(ConfigurationRepository.Preferences.OfflineSimulationWind.key, defaults.windMps),
+        rollingResistance = getFloat(ConfigurationRepository.Preferences.OfflineSimulationRolling.key, defaults.rollingResistance),
+        dragArea = getFloat(ConfigurationRepository.Preferences.OfflineSimulationDragArea.key, defaults.dragArea),
+        airDensity = getFloat(ConfigurationRepository.Preferences.OfflineSimulationAirDensity.key, defaults.airDensity),
+        drivetrainEfficiency = getFloat(ConfigurationRepository.Preferences.OfflineSimulationEfficiency.key, defaults.drivetrainEfficiency),
+        gravity = getFloat(ConfigurationRepository.Preferences.OfflineSimulationGravity.key, defaults.gravity),
+    ).takeIf { it.isValid } ?: defaults
+}
 
 class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, preferencesName: String = SharedPrefsName) : AutoCloseable {
 
@@ -23,6 +37,14 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         ManualSimulationGuidance("manualSimulationGuidance"),
         ManualSimulationBaseline("manualSimulationBaseline"),
         ManualSimulationShowSpeed("manualSimulationShowSpeed"),
+        ManualSimulationUseFlatRoad("manualSimulationUseFlatRoad"),
+        OfflineSimulationGrade("offlineSimulationGrade"),
+        OfflineSimulationWind("offlineSimulationWind"),
+        OfflineSimulationRolling("offlineSimulationRolling"),
+        OfflineSimulationDragArea("offlineSimulationDragArea"),
+        OfflineSimulationAirDensity("offlineSimulationAirDensity"),
+        OfflineSimulationEfficiency("offlineSimulationEfficiency"),
+        OfflineSimulationGravity("offlineSimulationGravity"),
         ManualSimulationMassKg("manualSimulationMassKg"),
         ShowPowerZonesWhenExpanded("showPowerZonesWhenExpanded"),
         BleTxEnabled("bleTxEnabled"),
@@ -60,6 +82,10 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val manualSimulationBaseline = mutableManualSimulationBaseline.asStateFlow()
     private val mutableManualSimulationShowSpeed = MutableStateFlow(true)
     val manualSimulationShowSpeed = mutableManualSimulationShowSpeed.asStateFlow()
+    private val mutableManualSimulationUseFlatRoad = MutableStateFlow(false)
+    val manualSimulationUseFlatRoad = mutableManualSimulationUseFlatRoad.asStateFlow()
+    private val mutableOfflineSimulationParameters = MutableStateFlow(OfflineSimulationParameters())
+    val offlineSimulationParameters = mutableOfflineSimulationParameters.asStateFlow()
     private val mutableManualSimulationMassKg = MutableStateFlow(ManualSimulationGuidance.DEFAULT_MASS_KG)
     val manualSimulationMassKg = mutableManualSimulationMassKg.asStateFlow()
     private val mutableShowPowerZonesWhenExpanded = MutableStateFlow(true)
@@ -123,6 +149,25 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     fun setManualSimulationShowSpeed(shown: Boolean) {
         mutableManualSimulationShowSpeed.value = shown
         sharedPreferences.edit { putBoolean(Preferences.ManualSimulationShowSpeed.key, shown) }
+    }
+
+    fun setManualSimulationUseFlatRoad(enabled: Boolean) {
+        mutableManualSimulationUseFlatRoad.value = enabled
+        sharedPreferences.edit { putBoolean(Preferences.ManualSimulationUseFlatRoad.key, enabled) }
+    }
+
+    fun setOfflineSimulationParameters(parameters: OfflineSimulationParameters) {
+        if (!parameters.isValid) return
+        mutableOfflineSimulationParameters.value = parameters
+        sharedPreferences.edit {
+            putFloat(Preferences.OfflineSimulationGrade.key, parameters.grade)
+            putFloat(Preferences.OfflineSimulationWind.key, parameters.windMps)
+            putFloat(Preferences.OfflineSimulationRolling.key, parameters.rollingResistance)
+            putFloat(Preferences.OfflineSimulationDragArea.key, parameters.dragArea)
+            putFloat(Preferences.OfflineSimulationAirDensity.key, parameters.airDensity)
+            putFloat(Preferences.OfflineSimulationEfficiency.key, parameters.drivetrainEfficiency)
+            putFloat(Preferences.OfflineSimulationGravity.key, parameters.gravity)
+        }
     }
 
     fun setManualSimulationMassKg(kg: Int) {
@@ -243,6 +288,9 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
             sharedPreferences.getBoolean(Preferences.ManualSimulationGuidance.key, false)
         mutableManualSimulationShowSpeed.value =
             sharedPreferences.getBoolean(Preferences.ManualSimulationShowSpeed.key, true)
+        mutableManualSimulationUseFlatRoad.value =
+            sharedPreferences.getBoolean(Preferences.ManualSimulationUseFlatRoad.key, false)
+        mutableOfflineSimulationParameters.value = sharedPreferences.readOfflineSimulationParameters()
         mutableManualSimulationMassKg.value = sharedPreferences.getInt(
             Preferences.ManualSimulationMassKg.key, ManualSimulationGuidance.DEFAULT_MASS_KG,
         ).coerceIn(ManualSimulationGuidance.MASS_RANGE_KG)

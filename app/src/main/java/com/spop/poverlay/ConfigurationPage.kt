@@ -39,6 +39,7 @@ import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.control.ManualSimulationGuidance
+import com.spop.poverlay.control.OfflineSimulationParameters
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -190,11 +191,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             SettingSwitch("Simulation resistance target", enabled, viewModel::setManualSimulationGuidanceEnabled)
                                             Text("Show the resistance to match with your knob when a connected training app sends simulation terrain.",
                                                 fontSize = 13.sp, color = Color(0xFF9EAEC0))
-                                            if (enabled) {
-                                                ManualSimulationBaselineSetting(viewModel)
-                                                Divider()
-                                                ManualSimulationSpeedSettings(viewModel)
-                                            }
+                                            if (enabled) ManualSimulationBaselineSetting(viewModel)
+                                            Divider()
+                                            ManualSimulationSpeedSettings(viewModel)
                                         } else {
                                             Text("A connected training app sets the mode by itself. Pick one here only to ride without an app; the sliders change how it feels.",
                                                 fontSize = 13.sp, color = Color(0xFF9EAEC0))
@@ -538,6 +537,20 @@ private fun ManualSimulationSpeedSettings(viewModel: ConfigurationViewModel) {
         color = Color(0xFF9EAEC0),
     )
     if (showSpeed) {
+        val useFlatRoad by viewModel.manualSimulationUseFlatRoad.collectAsStateWithLifecycle()
+        SettingSwitch("Sim Speed without FTMS", useFlatRoad, viewModel::setManualSimulationUseFlatRoad)
+        var editingParameters by rememberSaveable { mutableStateOf(false) }
+        if (useFlatRoad) {
+            Text(
+                "Sim Speed uses these settings when no training app supplies terrain.",
+                fontSize = 13.sp,
+                color = Color(0xFF9EAEC0),
+            )
+            OutlinedButton(onClick = { editingParameters = true }) { Text("Edit offline speed parameters") }
+            if (editingParameters) {
+                OfflineSimulationParametersDialog(viewModel) { editingParameters = false }
+            }
+        }
         val savedMass by viewModel.manualSimulationMassKg.collectAsStateWithLifecycle()
         val range = ManualSimulationGuidance.MASS_RANGE_KG
         var input by rememberSaveable(savedMass) { mutableStateOf(savedMass.toString()) }
@@ -556,13 +569,97 @@ private fun ManualSimulationSpeedSettings(viewModel: ConfigurationViewModel) {
                 Text("Save mass")
             }
         }
-        if (mass == null) {
-            Text(
-                "Enter a whole number from ${range.first} to ${range.last} kg.",
-                color = MaterialTheme.colors.error,
-                fontSize = 13.sp,
-            )
+        Text(
+            if (mass == null) "Enter a whole number from ${range.first} to ${range.last} kg."
+            else "Default ${ManualSimulationGuidance.DEFAULT_MASS_KG} kg combined.",
+            color = if (mass == null) MaterialTheme.colors.error else Color(0xFF9EAEC0),
+            fontSize = 13.sp,
+        )
+    }
+}
+
+@Composable
+private fun OfflineSimulationParametersDialog(viewModel: ConfigurationViewModel, onDismiss: () -> Unit) {
+    val saved by viewModel.offlineSimulationParameters.collectAsStateWithLifecycle()
+    val defaults = remember { OfflineSimulationParameters() }
+    var grade by rememberSaveable(saved.grade) { mutableStateOf(saved.grade.toString()) }
+    var wind by rememberSaveable(saved.windMps) { mutableStateOf(saved.windMps.toString()) }
+    var rolling by rememberSaveable(saved.rollingResistance) { mutableStateOf(saved.rollingResistance.toString()) }
+    var dragArea by rememberSaveable(saved.dragArea) { mutableStateOf(saved.dragArea.toString()) }
+    var airDensity by rememberSaveable(saved.airDensity) { mutableStateOf(saved.airDensity.toString()) }
+    var efficiency by rememberSaveable(saved.drivetrainEfficiency) {
+        mutableStateOf((saved.drivetrainEfficiency * 100).toString())
+    }
+    var gravity by rememberSaveable(saved.gravity) { mutableStateOf(saved.gravity.toString()) }
+
+    fun parse(input: String): Float = input.trim().replace(',', '.').toFloatOrNull() ?: Float.NaN
+
+    val parameters = OfflineSimulationParameters(
+        grade = parse(grade),
+        windMps = parse(wind),
+        rollingResistance = parse(rolling),
+        dragArea = parse(dragArea),
+        airDensity = parse(airDensity),
+        drivetrainEfficiency = parse(efficiency) / 100,
+        gravity = parse(gravity),
+    )
+    SettingsDialog("Offline speed parameters", onDismiss, scrollable = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Use a negative grade for downhill and a negative wind speed for a tailwind.")
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OfflineSpeedField("Grade (%)", grade, { grade = it }, defaults.grade, Modifier.weight(1f), signed = true)
+                OfflineSpeedField("Wind speed (m/s)", wind, { wind = it }, defaults.windMps, Modifier.weight(1f), signed = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OfflineSpeedField("Rolling resistance (Crr)", rolling, { rolling = it },
+                    defaults.rollingResistance, Modifier.weight(1f))
+                OfflineSpeedField("Drag area (CdA, m²)", dragArea, { dragArea = it },
+                    defaults.dragArea, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OfflineSpeedField("Air density (kg/m³)", airDensity, { airDensity = it },
+                    defaults.airDensity, Modifier.weight(1f))
+                OfflineSpeedField("Drivetrain efficiency (%)", efficiency, { efficiency = it },
+                    defaults.drivetrainEfficiency * 100, Modifier.weight(1f))
+            }
+            OfflineSpeedField("Gravity (m/s²)", gravity, { gravity = it }, defaults.gravity)
+            if (!parameters.isValid) {
+                Text(
+                    "Enter valid numbers. Rolling resistance, drag area, and air density must be zero or higher. " +
+                        "Efficiency must be above 0% and at most 100%, and gravity must be positive.",
+                    color = MaterialTheme.colors.error,
+                    fontSize = 13.sp,
+                )
+            }
+            Button(onClick = {
+                viewModel.setOfflineSimulationParameters(parameters)
+                onDismiss()
+            }, enabled = parameters.isValid && parameters != saved) {
+                Text("Save parameters")
+            }
         }
+    }
+}
+
+@Composable
+private fun OfflineSpeedField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    default: Float,
+    modifier: Modifier = Modifier,
+    signed: Boolean = false,
+) {
+    Column(modifier) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            keyboardOptions = KeyboardOptions(keyboardType = if (signed) KeyboardType.Text else KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text("Default $default", fontSize = 12.sp, color = Color(0xFF9EAEC0))
     }
 }
 

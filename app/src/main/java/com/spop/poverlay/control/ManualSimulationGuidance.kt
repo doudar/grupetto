@@ -10,6 +10,8 @@ class ManualSimulationGuidance(
     initialBaseline: Int = DEFAULT_BASELINE,
     initiallyShowSpeed: Boolean = true,
     initialMassKg: Int = DEFAULT_MASS_KG,
+    initiallyUseFlatRoad: Boolean = false,
+    initialOfflineParameters: OfflineSimulationParameters = OfflineSimulationParameters(),
 ) {
     companion object {
         const val DEFAULT_BASELINE = 40
@@ -34,6 +36,9 @@ class ManualSimulationGuidance(
     private var terrainOffset: Float? = null
     private var terrain: Simulation? = null
     private var showSpeed = initiallyShowSpeed
+    private var useFlatRoad = initiallyUseFlatRoad
+    private var offlineParameters = initialOfflineParameters.takeIf { it.isValid } ?: OfflineSimulationParameters()
+    private var offlineTerrain = offlineParameters.terrain()
     private var massKg = initialMassKg.coerceIn(MASS_RANGE_KG).toFloat()
     private var speedMps: Float? = null
     private var lastSpeedSampleMs: Long? = null
@@ -46,14 +51,28 @@ class ManualSimulationGuidance(
     }
 
     @Synchronized
+    fun setUseFlatRoad(enabled: Boolean) {
+        useFlatRoad = enabled
+        if (!enabled && terrain == null) clearSpeed()
+    }
+
+    @Synchronized
+    fun setOfflineParameters(parameters: OfflineSimulationParameters) {
+        if (!parameters.isValid) return
+        offlineParameters = parameters
+        offlineTerrain = parameters.terrain()
+    }
+
+    @Synchronized
     fun setMassKg(kg: Int) {
         massKg = kg.coerceIn(MASS_RANGE_KG).toFloat()
     }
 
     @Synchronized
     fun updateSpeed(cadence: Float?, speedMph: Float?, watts: Float?, nowMs: Long) {
-        val simulation = terrain
-        if (!showSpeed || !enabled || paused || simulation == null) return
+        if (!showSpeed || paused) return
+        val liveTerrain = terrain
+        val simulation = liveTerrain ?: offlineTerrain.takeIf { useFlatRoad } ?: return
         if (cadence == null || !cadence.isFinite() || cadence < 0f) {
             clearSpeed()
             return
@@ -65,14 +84,26 @@ class ManualSimulationGuidance(
             speedMph?.takeIf { cadence > 0f && it.isFinite() && it > 0f }?.times(MPH_TO_MPS) ?: 0f
         } else {
             val riderWatts = watts?.takeIf { cadence > 0f && it.isFinite() && it > 0f } ?: 0f
-            simulation.virtualSpeed(previousSpeed, riderWatts, massKg, elapsedSeconds)
+            simulation.virtualSpeed(
+                speedMps = previousSpeed,
+                watts = riderWatts,
+                massKg = massKg,
+                seconds = elapsedSeconds,
+                drivetrainEfficiency = if (liveTerrain == null) offlineParameters.drivetrainEfficiency else Simulation.DEFAULT_EFFICIENCY,
+                gravity = if (liveTerrain == null) offlineParameters.gravity else Simulation.DEFAULT_GRAVITY,
+            )
+        }
+        if (!nextSpeed.isFinite()) {
+            clearSpeed()
+            return
         }
         speedMps = nextSpeed
         lastSpeedSampleMs = nowMs
         mutableVirtualSpeedMph.value = nextSpeed / MPH_TO_MPS
     }
 
-    private fun clearSpeed() {
+    @Synchronized
+    internal fun clearSpeed() {
         speedMps = null
         lastSpeedSampleMs = null
         mutableVirtualSpeedMph.value = null
@@ -174,6 +205,6 @@ class ManualSimulationGuidance(
         terrainOffset = null
         terrain = null
         mutableTarget.value = null
-        clearSpeed()
+        if (!useFlatRoad) clearSpeed()
     }
 }

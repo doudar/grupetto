@@ -4,9 +4,11 @@ package com.spop.poverlay.overlay
 
 import android.app.Application
 import android.content.Intent
+import android.os.SystemClock
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.spop.poverlay.MainActivity
+import com.spop.poverlay.control.ManualSimulationGuidance
 import com.spop.poverlay.sensor.DeadSensorDetector
 import com.spop.poverlay.sensor.interfaces.DeviceType
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
@@ -87,6 +89,7 @@ class OverlaySensorViewModel(
     private val deadSensorDetector: DeadSensorDetector,
     private val timerViewModel: OverlayTimerViewModel,
     override val coroutineContext: CoroutineContext,
+    private val manualSimulationGuidance: ManualSimulationGuidance? = null,
 ) : CoroutineScope {
     val emulatedModel = (sensorInterface as? com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface)?.model?.label
     val bikeControlState = sensorInterface.bikeControl?.state
@@ -427,6 +430,8 @@ class OverlaySensorViewModel(
         powerMetric, cadenceMetric, resistanceMetric, speedMetric, inclineMetric, heartRateMetric
     )
 
+    private var lastSimulationCadenceAtMs: Long? = null
+
     private val mutableRpmValue = MutableStateFlow(SensorValuePlaceholderText)
     val rpmValue = mutableRpmValue.asStateFlow()
 
@@ -527,12 +532,25 @@ class OverlaySensorViewModel(
 
         // Readouts are StateFlows, so an unchanged string doesn't recompose anything.
         mutablePowerDisplay.value = latestPowerDisplay
-        cadenceMetric.takeMean()?.let { mutableRpmValue.value = "%.0f".format(it) }
+        val cadence = cadenceMetric.takeMean()
+        cadence?.let { mutableRpmValue.value = "%.0f".format(it) }
         resistanceMetric.takeMean()?.let { mutableResistanceValue.value = "%.0f".format(it) }
         speedMetric.takeMean()?.let { mutableSpeedValue.value = formatSpeed(it) }
         inclineMetric.takeMean()?.let { mutableInclineValue.value = "%.1f".format(it) }
         // The heart rate readout comes from HeartRateManager; drain this chart-only accumulator.
         heartRateMetric.takeMean()
+
+        // Reuse the overlay tick and its sensor subscriptions, even with both transports off.
+        manualSimulationGuidance?.let { guidance ->
+            val nowMs = SystemClock.elapsedRealtime()
+            if (cadence != null) lastSimulationCadenceAtMs = nowMs
+            if (publishGraphs) {
+                val freshCadence = lastSimulationCadenceAtMs
+                    ?.takeIf { nowMs - it <= 2_000L }
+                    ?.let { cadenceMetric.displayed }
+                guidance.updateSpeed(freshCadence, speedMetric.displayed, latestPowerDisplay.watts, nowMs)
+            }
+        }
         if (!publishGraphs) return
         var anyGraphPoint = false
         for (metric in graphedMetrics) {

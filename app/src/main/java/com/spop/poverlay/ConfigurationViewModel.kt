@@ -145,11 +145,23 @@ class ConfigurationViewModel(
     val manualSimulationGuidanceEnabled get() = configurationRepository.manualSimulationGuidanceEnabled
     val manualSimulationBaseline get() = configurationRepository.manualSimulationBaseline
     val manualSimulationShowSpeed get() = configurationRepository.manualSimulationShowSpeed
+    val manualSimulationUseFlatRoad get() = configurationRepository.manualSimulationUseFlatRoad
+    val offlineSimulationParameters get() = configurationRepository.offlineSimulationParameters
     val manualSimulationMassKg get() = configurationRepository.manualSimulationMassKg
 
     fun setManualSimulationShowSpeed(shown: Boolean) {
         configurationRepository.setManualSimulationShowSpeed(shown)
         bleServer.setManualSimulationShowSpeed(shown)
+    }
+
+    fun setManualSimulationUseFlatRoad(enabled: Boolean) {
+        configurationRepository.setManualSimulationUseFlatRoad(enabled)
+        bleServer.setManualSimulationUseFlatRoad(enabled)
+    }
+
+    fun setOfflineSimulationParameters(parameters: com.spop.poverlay.control.OfflineSimulationParameters) {
+        configurationRepository.setOfflineSimulationParameters(parameters)
+        bleServer.manualSimulationGuidance?.setOfflineParameters(parameters)
     }
 
     fun setManualSimulationMassKg(kg: Int) {

@@ -93,6 +93,10 @@ class GrupettoApplication : Application() {
                     initiallyShowSpeed = preferences.getBoolean(
                         ConfigurationRepository.Preferences.ManualSimulationShowSpeed.key, true,
                     ),
+                    initiallyUseFlatRoad = preferences.getBoolean(
+                        ConfigurationRepository.Preferences.ManualSimulationUseFlatRoad.key, false,
+                    ),
+                    initialOfflineParameters = preferences.readOfflineSimulationParameters(),
                     initialMassKg = preferences.getInt(
                         ConfigurationRepository.Preferences.ManualSimulationMassKg.key,
                         com.spop.poverlay.control.ManualSimulationGuidance.DEFAULT_MASS_KG,
