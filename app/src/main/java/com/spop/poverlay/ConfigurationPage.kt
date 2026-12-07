@@ -58,6 +58,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val dirconStatus by viewModel.dirConStatus.collectAsStateWithLifecycle()
     val appConnected by viewModel.appConnected.collectAsStateWithLifecycle(initialValue = false)
     val ant by viewModel.antPlusTxEnabled.collectAsStateWithLifecycle()
+    val antLabel = if (viewModel.fitnessEquipmentSupported) "ANT+ sensors & trainer" else "ANT+ broadcast"
     val running by viewModel.isOverlayRunning.collectAsStateWithLifecycle()
     val background by viewModel.backgroundLocationGranted.collectAsStateWithLifecycle()
     val hr by viewModel.hrConnectedDevice.collectAsStateWithLifecycle()
@@ -225,8 +226,11 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             fontSize = 12.sp, color = Color(0xFFFBBF24))
                                         if (viewModel.antPlusSupported) {
                                             Divider(Modifier.padding(vertical = 8.dp))
-                                            SettingSwitch("ANT+ broadcast", ant, viewModel::onAntPlusTxEnabledClicked)
+                                            SettingSwitch(antLabel, ant, viewModel::onAntPlusTxEnabledClicked)
                                             Text("ANT+ sensor IDs: power 1 · speed/cadence 2 · HR 3", fontSize = 14.sp)
+                                            if (viewModel.fitnessEquipmentSupported) {
+                                                Text("Pair indoor trainer 4 on your head unit to control the Bike+.", fontSize = 14.sp)
+                                            }
                                         }
                                     }
                                     "shifters" -> ShifterSettings(showShifters, shifterInset, viewModel::setShowShifters, viewModel::setShifterInset,
@@ -247,7 +251,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     }
                 } else {
                     BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, ant,
-                        viewModel.antPlusSupported, timer, boot, showShifters,
+                        viewModel.antPlusSupported, antLabel, timer, boot, showShifters,
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
@@ -685,7 +689,7 @@ private fun HeartRateManagerDialog(
 @Composable
 private fun BasicSettings(
     modifier: Modifier, isTread: Boolean, bike: com.spop.poverlay.control.ControlState, appConnected: Boolean, overlayRunning: Boolean,
-    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, timer: Boolean, boot: Boolean, shifters: Boolean,
+    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, boot: Boolean, shifters: Boolean,
     backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?, bikeReporting: Boolean,
@@ -741,7 +745,7 @@ private fun BasicSettings(
                 SettingSwitch("Bluetooth", ble, onBle)
                 SettingSwitch("Network (DirCon)", dircon, onDirCon)
                 // Always shown, so nobody hunts for it: greyed out where the tablet has no ANT+ radio.
-                SettingSwitch("ANT+ broadcast", ant && antSupported, onAnt, enabled = antSupported)
+                SettingSwitch(antLabel, ant && antSupported, onAnt, enabled = antSupported)
                 if (!antSupported) Text("Not available on this ${if (isTread) "Tread" else "bike"} (no ANT+ radio)",
                     fontSize = 12.sp, color = Color(0xFF9EAEC0))
                 if (bike.connected) {

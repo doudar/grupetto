@@ -33,14 +33,21 @@ data class ControlState(
     val permissionLostCount: Int = 0,
     val message: String = "Waiting for Bike+"
 )
-data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val drag: Float) {
+internal sealed interface TrainerTarget {
+    data class Power(val watts: Int) : TrainerTarget
+    data class Resistance(val level: Int) : TrainerTarget
+}
+
+data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val drag: Float,
+    val massKg: Float = 85f) : TrainerTarget {
     // A repeatable resistance model: 2 Peloton points per percent grade, with wind and
     // rolling resistance expressed as equivalent grade at 30 km/h and 85 kg total mass.
     // This is a trainer feel model, not a claim of calibrated road power or rider mass.
     fun resistanceOffset(sensitivity: Float = 2f): Float {
         val airSpeed = 30f / 3.6f + wind
         val extraForce = drag * airSpeed * abs(airSpeed) - .51f * (30f / 3.6f) * (30f / 3.6f)
-        return sensitivity * (grade + (rolling - .004f) * 100f + extraForce / (85f * 9.80665f) * 100f)
+        val terrain = (grade + (rolling - .004f) * 100f) * (massKg / 85f)
+        return sensitivity * (terrain + extraForce / (85f * 9.80665f) * 100f)
     }
 }
 
@@ -251,18 +258,43 @@ class BikeControl(
         }
         mutableState.value = state.value.copy(message = "${mode.name} active")
     }
-    @Synchronized fun localErg(watts: Int): Boolean {
-        if (!fresh() || watts !in 25..1000) return false
-        setMode(ControlMode.Erg)
-        mutableState.value = state.value.copy(targetWatts = watts, externalControl = null)
+    private fun applyTarget(target: TrainerTarget, source: String?): Boolean {
+        if (!fresh()) return false
+        when (target) {
+            is TrainerTarget.Power -> {
+                if (target.watts !in 25..1000) return false
+                setMode(ControlMode.Erg)
+                mutableState.value = state.value.copy(targetWatts = target.watts, externalControl = source)
+            }
+            is TrainerTarget.Resistance -> {
+                if (target.level !in 0..100) return false
+                setMode(ControlMode.Resistance)
+                mutableState.value = state.value.copy(targetResistance = target.level, message = "Manual active", externalControl = source)
+            }
+            is Simulation -> {
+                if (!target.grade.isFinite() || target.grade !in -327.68f..327.67f) return false
+                simulation = target
+                setMode(ControlMode.Simulation)
+                mutableState.value = state.value.copy(targetIncline = target.grade, externalControl = source)
+            }
+        }
         return true
     }
+
+    // A broadcast ANT channel has no per-head-unit connect/disconnect or Request Control.
+    // An explicit FTMS lease takes precedence for its entire lifetime.
+    @Synchronized internal fun applyFitnessEquipmentTarget(target: TrainerTarget): Boolean =
+        owner == null && applyTarget(target, FITNESS_EQUIPMENT_SOURCE)
+
+    @Synchronized internal fun disconnectFitnessEquipment() {
+        if (state.value.externalControl == FITNESS_EQUIPMENT_SOURCE) stop("ANT+ trainer disconnected")
+    }
+
+    @Synchronized internal fun measuredResistance(): Int? = if (fresh()) sample?.resistance else null
+
+    @Synchronized fun localErg(watts: Int): Boolean = applyTarget(TrainerTarget.Power(watts), null)
     @Synchronized fun localSimulation(grade: Float = state.value.targetIncline): Boolean {
-        if (!fresh() || !grade.isFinite() || grade !in -327.68f..327.67f) return false
-        simulation = Simulation(0f, grade, .004f, .51f)
-        setMode(ControlMode.Simulation)
-        mutableState.value = state.value.copy(targetIncline = grade, externalControl = null)
-        return true
+        return applyTarget(Simulation(0f, grade, .004f, .51f), null)
     }
     // Local adjustments do not acquire or revoke the remote FTMS lease. The next
     // command from its owner wins, including while the settings dialog is open.
@@ -271,10 +303,7 @@ class BikeControl(
         return localResistance(sample!!.resistance)
     }
     @Synchronized fun localResistance(level: Int): Boolean {
-        if (!fresh() || level !in 0..100) return false
-        setMode(ControlMode.Resistance)
-        mutableState.value = state.value.copy(targetResistance = level, message = "Manual active", externalControl = null)
-        return true
+        return applyTarget(TrainerTarget.Resistance(level), null)
     }
     @Synchronized fun shift(direction: Int) {
         if (!fresh()) return
@@ -788,6 +817,7 @@ class BikeControl(
     }
 
     companion object {
+        private const val FITNESS_EQUIPMENT_SOURCE = "ANT+ FE-C"
         const val RESISTANCE_RATE = 3f
         // Most a rise's remembered effort cadence may exceed the current one (rpm): 90 rpm floats to 110 rpm efforts.
         const val RISE_CADENCE_ALLOWANCE = 20f
@@ -908,10 +938,12 @@ class BikeControl(
         if (!fresh()) return Reply(4)
         if (op == 0) {
             if (owner != null && owner != client) return Reply(5)
+            disconnectFitnessEquipment()
             owner = client
             return Reply(1)
         }
         if (owner != client) return Reply(5)
+        val source = if (client.startsWith("dircon:")) "DirCon" else "Bluetooth"
         fun signed(index: Int) = ((bytes[index].toInt() and 255) or (bytes[index + 1].toInt() shl 8)).toShort().toInt()
         val reply = when (op) {
             1 -> { stop("Reset", releaseControl = false); Reply(1, byteArrayOf(1)) }
@@ -941,30 +973,24 @@ class BikeControl(
             4 -> {
                 // Corrected FTMS format: SINT16 in tenths (FTMS TS p6 BV-25-C).
                 val level = signed(1)
-                if (level !in 0..1000 || level % 10 != 0) Reply(3) else {
-                    setMode(ControlMode.Resistance)
-                    mutableState.value = state.value.copy(targetResistance = level / 10, message = "Manual active")
+                if (level % 10 != 0 || !applyTarget(TrainerTarget.Resistance(level / 10), source)) Reply(3) else {
                     Reply(1, byteArrayOf(7) + bytes.copyOfRange(1, 3))
                 }
             }
             5 -> {
                 val watts = signed(1)
-                if (watts !in 25..1000) Reply(3) else {
-                    setMode(ControlMode.Erg)
-                    mutableState.value = state.value.copy(targetWatts = watts)
+                if (!applyTarget(TrainerTarget.Power(watts), source)) Reply(3) else {
                     Reply(1, byteArrayOf(8) + bytes.copyOfRange(1, 3))
                 }
             }
             else -> {
-                simulation = Simulation(signed(1) * .001f, signed(3) * .01f,
+                val params = Simulation(signed(1) * .001f, signed(3) * .01f,
                     (bytes[5].toInt() and 255) * .0001f, (bytes[6].toInt() and 255) * .01f)
-                setMode(ControlMode.Simulation)
-                mutableState.value = state.value.copy(targetIncline = simulation.grade)
-                Reply(1, byteArrayOf(0x12) + bytes.copyOfRange(1, 7))
+                if (applyTarget(params, source)) Reply(1, byteArrayOf(0x12) + bytes.copyOfRange(1, 7)) else Reply(3)
             }
         }
-        if (reply.result == 1 && (op == 4 || op == 5 || op == 0x11 || (op == 7 && state.value.mode != ControlMode.Manual))) {
-            mutableState.value = state.value.copy(externalControl = if (client.startsWith("dircon:")) "DirCon" else "Bluetooth")
+        if (reply.result == 1 && op == 7 && state.value.mode != ControlMode.Manual) {
+            mutableState.value = state.value.copy(externalControl = source)
         }
         return reply
     }
