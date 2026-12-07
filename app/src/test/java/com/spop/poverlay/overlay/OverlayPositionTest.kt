@@ -79,7 +79,7 @@ class OverlayPositionTest {
             val restored = dialog(config.overlayHorizontalOffset, config.overlayLocation)
             assertEquals(Offset(-250f, 0f), restored.dialogOrigin.value)
             assertEquals(OverlayLocation.Top, restored.dialogLocation.value)
-            assertEquals(OverlayLocation.Top.gravity, restored.dialogGravity.value)
+            assertEquals(OverlayLocation.Top, restored.windowLayout.value.location)
 
             restored.processHorizontalDrag(30f)
             assertEquals(Offset(-220f, 0f), restored.dialogOrigin.value)
@@ -184,7 +184,11 @@ class OverlayPositionTest {
         assertEquals(OverlayLocation.Bottom, dialog.dialogLocation.value)
         dialog.processHorizontalDrag(-60f)  // past 8% of the screen width
         assertEquals(OverlayLocation.Left, dialog.dialogLocation.value)
-        assertEquals(OverlayLocation.Left.gravity, dialog.dialogGravity.value)
+        assertEquals(OverlayWindowLayout(OverlayLocation.Bottom, 1000), dialog.windowLayout.value)
+        dialog.onOverlayLayout(IntSize(1000, 110), OverlayLocation.Bottom)
+        assertEquals(OverlayWindowLayout(OverlayLocation.Bottom, 1000), dialog.windowLayout.value)
+        dialog.onOverlayLayout(IntSize(150, 400), OverlayLocation.Left)
+        assertEquals(OverlayWindowLayout(OverlayLocation.Left, 150), dialog.windowLayout.value)
         assertEquals(Offset.Zero, dialog.dialogOrigin.value)
     }
 
@@ -298,7 +302,7 @@ class OverlayPositionTest {
             val restored = OverlayDialogViewModel(Size(1920f, 1080f), MutableStateFlow(false),
                 config.overlayHorizontalOffset, config.overlayLocation, config.overlaySideOffset)
             assertEquals(Offset(0f, 120f), restored.dialogOrigin.value)
-            assertEquals(OverlayLocation.Left.gravity, restored.dialogGravity.value)
+            assertEquals(OverlayLocation.Left, restored.windowLayout.value.location)
         }
     }
 

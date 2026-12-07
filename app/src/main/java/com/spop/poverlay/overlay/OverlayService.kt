@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -218,13 +217,13 @@ class OverlayService : LifecycleEnabledService() {
 
 
         val overlayParams = LayoutParams(
-            200,
+            LayoutParams.WRAP_CONTENT,
             LayoutParams.WRAP_CONTENT,
             layoutFlag,
             DefaultOverlayFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = dialogViewModel.dialogGravity.value
+            gravity = dialogViewModel.dialogLocation.value.gravity
             x = dialogViewModel.dialogOrigin.value.x.roundToInt()
             y = dialogViewModel.dialogOrigin.value.y.roundToInt()
             disableAnimations()
@@ -284,6 +283,7 @@ class OverlayService : LifecycleEnabledService() {
         val overlay = overlayView!!
         val touchTarget = touchTargetView!!
         wm.addView(overlay, overlayParams)
+        disableClipOnParents(overlay)
 
         wm.addView(touchTarget, touchTargetParams)
         if (sensorInterface.bikeControl?.supported == true) {
@@ -304,24 +304,18 @@ class OverlayService : LifecycleEnabledService() {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 combine(
                     dialogViewModel.dialogOrigin,
-                    dialogViewModel.dialogGravity,
+                    dialogViewModel.windowLayout,
                     dialogViewModel.partialOverlayFlags,
                     dialogViewModel.touchTargetHeight,
-                    dialogViewModel.dialogSizeParams,
                     dialogViewModel.minimizedDialogSizeParams
-                ) { values ->
-                    val origin = values[0] as Offset
-                    val gravity = values[1] as Int
-                    val overlayFlags = values[2] as Int
-                    val touchTargetHeight = values[3] as Float
-                    val (width, height)  = values[4] as Pair<Int,Int>
-                    val (mWidth, mHeight)  = values[5] as Pair<Int,Int>
+                ) { origin, layout, overlayFlags, touchTargetHeight, (mWidth, mHeight) ->
+                    if (layout.location != dialogViewModel.dialogLocation.value) return@combine
+                    val gravity = layout.location.gravity
                     overlayParams.x = origin.x.roundToInt()
                     overlayParams.y = origin.y.roundToInt()
                     overlayParams.flags = DefaultOverlayFlags or overlayFlags
                     overlayParams.gravity = gravity
-                    overlayParams.width = width
-                    overlayParams.height = height
+                    overlayParams.width = layout.width
                     touchTargetParams.x = origin.x.roundToInt()
                     touchTargetParams.y = origin.y.roundToInt()
                     touchTargetParams.gravity = gravity
@@ -338,9 +332,8 @@ class OverlayService : LifecycleEnabledService() {
                     }else{
                         View.GONE
                     }
-                    disableClipOnParents(currentOverlay)
                     wm.updateViewLayout(currentOverlay, overlayParams)
-                    wm.updateViewLayout(currentTouchTarget, touchTargetParams)
+                    if (touchTargetHeight > 0f) wm.updateViewLayout(currentTouchTarget, touchTargetParams)
                 }.collect {}
             }
         }
