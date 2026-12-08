@@ -257,6 +257,7 @@ fun Overlay(
         )
     }
     var shrinkChart by remember { mutableStateOf(false) }
+    var visibleChartTraces by remember { mutableStateOf(setOf(MetricType.POWER)) }
     val mainContent = @Composable {
         if (!compactBar) {
             Box(modifier = Modifier
@@ -287,6 +288,17 @@ fun Overlay(
                         rpm = rpm,
                         pauseChart = slideY != 0,
                         currentGraph = currentGraph,
+                        rideChartSamples = sensorViewModel.rideChartSamples,
+                        visibleChartTraces = visibleChartTraces,
+                        onChartTraceToggled = { metric ->
+                            if (selectedMetric != MetricType.POWER) {
+                                visibleChartTraces = visibleChartTraces + metric
+                                sensorViewModel.onMetricSelected(MetricType.POWER)
+                            } else {
+                                visibleChartTraces = if (metric in visibleChartTraces) visibleChartTraces - metric
+                                else visibleChartTraces + metric
+                            }
+                        },
                         selectedMetric = selectedMetric,
                         resistance = resistance,
                         resistanceTargetLabel = resistanceTargetLabel,
@@ -316,6 +328,7 @@ fun Overlay(
                         maxHeartRate = remember(maxHeartRate) { "%.0f".format(maxHeartRate) },
                         avgHeartRate = remember(avgHeartRate) { "%.0f".format(avgHeartRate) },
                         showHeartRateCard = showHeartRateCard,
+                        allowHeartRateTrace = showHeartRate,
                         incline = incline,
                         showInclineCard = showInclineCard,
                         showPowerCard = showPowerCard,

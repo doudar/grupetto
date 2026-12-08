@@ -1,15 +1,23 @@
 package com.spop.poverlay.overlay.composables
 
-// import androidx.compose.material.Text
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.Text
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.spop.poverlay.R
 import com.spop.poverlay.overlay.MetricType
+import com.spop.poverlay.overlay.RideChartSample
 import com.spop.poverlay.overlay.PowerChartFullWidth
 import com.spop.poverlay.overlay.PowerChartShrunkWidth
 import com.spop.poverlay.overlay.StatCard
@@ -24,6 +32,36 @@ import com.spop.poverlay.ui.theme.MetricResistanceColor
 import com.spop.poverlay.ui.theme.MetricSpeedColor
 import com.spop.poverlay.util.LineChart
 import com.spop.poverlay.util.livechart.ZoneBand
+
+@Composable
+private fun ChartTraceCheckbox(
+    label: String,
+    description: String,
+    color: Color,
+    checked: Boolean,
+    enabled: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .height(30.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (checked) "✓ $label" else label,
+            color = color.copy(alpha = when {
+                !enabled -> .35f
+                checked -> 1f
+                else -> .7f
+            }),
+            fontSize = 13.sp,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
 
 @Composable
 fun OverlayMainContent(
@@ -79,6 +117,10 @@ fun OverlayMainContent(
         resistanceTargetLabel: String? = null,
         showSimSpeed: Boolean = false,
         powerZoneFtpWatts: Int? = null,
+        rideChartSamples: SnapshotStateList<RideChartSample>? = null,
+        visibleChartTraces: Set<MetricType> = setOf(MetricType.POWER),
+        onChartTraceToggled: (MetricType) -> Unit = {},
+        allowHeartRateTrace: Boolean = showHeartRateCard,
 ) {
 
     val chartColor =
@@ -122,35 +164,56 @@ fun OverlayMainContent(
                     8.dp
                 }
 
-        Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier =
-                        Modifier.pointerInput(Unit) {
-                            detectTapGestures(
-                                    onTap = { onChartClicked() },
-                                    onLongPress = { onShrinkChartToggled() }
-                            )
-                        }
-        ) {
-            val zoneBands = when (selectedMetric) {
-                MetricType.POWER -> remember(powerZoneFtpWatts) { powerZoneFtpWatts?.let(::powerZoneChartBands) }
-                MetricType.HEART_RATE -> heartRateZoneBands
-                else -> null
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val combined = !isTread && selectedMetric == MetricType.POWER && rideChartSamples != null
+            val traces = remember(visibleChartTraces, allowHeartRateTrace, showResistanceCard) {
+                visibleChartTraces.filterTo(mutableSetOf()) { metric ->
+                    when (metric) {
+                        MetricType.HEART_RATE -> allowHeartRateTrace
+                        MetricType.RESISTANCE -> showResistanceCard
+                        else -> true
+                    }
+                }
             }
-            LineChart(
+            if (!isTread) {
+                Row(Modifier.width(chartWidth).padding(horizontal = chartPadding)) {
+                    ChartTraceCheckbox("P", "Power trace", MetricPowerColor, combined && MetricType.POWER in traces,
+                        enabled = true, Modifier.weight(1f)) { onChartTraceToggled(MetricType.POWER) }
+                    ChartTraceCheckbox("H", "Heart rate trace", MetricHeartRateColor, combined && MetricType.HEART_RATE in traces,
+                        enabled = allowHeartRateTrace, Modifier.weight(1f)) { onChartTraceToggled(MetricType.HEART_RATE) }
+                    ChartTraceCheckbox("R", "Resistance trace", MetricResistanceColor, combined && MetricType.RESISTANCE in traces,
+                        enabled = showResistanceCard, Modifier.weight(1f)) { onChartTraceToggled(MetricType.RESISTANCE) }
+                }
+            }
+            val chartModifier = Modifier
+                .requiredWidth(chartWidth)
+                .requiredHeight(if (isTread) 90.dp else 60.dp)
+                .padding(horizontal = chartPadding)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { onChartClicked() },
+                        onLongPress = { onShrinkChartToggled() },
+                    )
+                }
+            if (combined) {
+                RideChart(rideChartSamples, traces, chartMaxValue, powerZoneFtpWatts, pauseChart, chartModifier)
+            } else {
+                val zoneBands = when (selectedMetric) {
+                    MetricType.POWER -> remember(powerZoneFtpWatts) { powerZoneFtpWatts?.let(::powerZoneChartBands) }
+                    MetricType.HEART_RATE -> heartRateZoneBands
+                    else -> null
+                }
+                LineChart(
                     data = currentGraph,
                     maxValue = chartMaxValue,
                     pauseChart = pauseChart,
-                    modifier =
-                            Modifier.requiredWidth(chartWidth)
-                                    .requiredHeight(90.dp)
-                                    .padding(horizontal = chartPadding),
+                    modifier = chartModifier,
                     fillColor = if (selectedMetric == MetricType.HEART_RATE || zoneBands != null) Color.Transparent
-                               else chartColor.copy(alpha = 0.6f),
-                    lineColor = if (selectedMetric == MetricType.HEART_RATE) Color.White
-                                else chartColor,
+                                else chartColor.copy(alpha = 0.6f),
+                    lineColor = if (selectedMetric == MetricType.HEART_RATE) Color.White else chartColor,
                     zoneBands = zoneBands,
-            )
+                )
+            }
         }
     }
 

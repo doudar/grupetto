@@ -41,6 +41,8 @@ import kotlin.time.Duration.Companion.minutes
 
 private const val MphToKph = 1.60934
 
+data class RideChartSample(val tick: Long, val power: Float?, val heartRate: Float?, val resistance: Float?)
+
 enum class MetricType {
     POWER, CADENCE, RESISTANCE, SPEED, HEART_RATE, INCLINE
 }
@@ -413,6 +415,7 @@ class OverlaySensorViewModel(
         var hasPendingGraphPoint = false
     }
 
+    val rideChartSamples = mutableStateListOf<RideChartSample>()
     val powerGraph = mutableStateListOf<Float>()
     val cadenceGraph = mutableStateListOf<Float>()
     val resistanceGraph = mutableStateListOf<Float>()
@@ -561,7 +564,25 @@ class OverlaySensorViewModel(
             }
         }
         if (anyGraphPoint) {
+            val rideSample = if (deviceType.value == DeviceType.Bike) {
+                RideChartSample(
+                    tick = SystemClock.elapsedRealtime() / GraphUpdatePeriod.inWholeMilliseconds,
+                    power = powerMetric.smoothed.takeIf { latestPowerDisplay.watts.isFinite() },
+                    heartRate = HeartRateManager.heartRate.value?.takeIf { it > 0 }?.toFloat(),
+                    resistance = resistanceMetric.smoothed.takeIf {
+                        resistanceMetric.hasPendingGraphPoint || resistanceGraph.isNotEmpty()
+                    },
+                )
+            } else null
             withContext(Dispatchers.Main) {
+                if (rideSample != null) {
+                    if (rideChartSamples.lastOrNull()?.tick == rideSample.tick) {
+                        rideChartSamples[rideChartSamples.lastIndex] = rideSample
+                    } else {
+                        rideChartSamples.add(rideSample)
+                        if (rideChartSamples.size > GraphMaxDataPoints) rideChartSamples.removeAt(0)
+                    }
+                }
                 for (metric in graphedMetrics) {
                     if (!metric.hasPendingGraphPoint) continue
                     metric.hasPendingGraphPoint = false
