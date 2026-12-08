@@ -334,7 +334,12 @@ fun Overlay(
                         showPowerCard = showPowerCard,
                         showCadenceCard = showCadenceCard,
                         showResistanceCard = showResistanceCard,
-                        onMetricSelected = { sensorViewModel.onMetricSelected(it) },
+                        onMetricSelected = { metric ->
+                            if (metric == MetricType.POWER) {
+                                visibleChartTraces = visibleChartTraces + MetricType.POWER
+                            }
+                            sensorViewModel.onMetricSelected(metric)
+                        },
                         onSpeedUnitClicked = { sensorViewModel.onClickedSpeedUnit() },
                         onChartClicked = onMinimizeToggle,
                         shrinkChart = shrinkChart,
