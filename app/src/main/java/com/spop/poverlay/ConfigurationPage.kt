@@ -191,7 +191,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             SettingSwitch("Simulation resistance target", enabled, viewModel::setManualSimulationGuidanceEnabled)
                                             Text("Show the resistance to match with your knob when a connected training app sends simulation terrain.",
                                                 fontSize = 13.sp, color = Color(0xFF9EAEC0))
-                                            if (enabled) ManualSimulationBaselineSetting(viewModel)
+                                            val showSpeed by viewModel.manualSimulationShowSpeed.collectAsStateWithLifecycle()
+                                            val offline by viewModel.manualSimulationUseFlatRoad.collectAsStateWithLifecycle()
+                                            if (enabled || (showSpeed && offline)) ManualSimulationBaselineSetting(viewModel)
                                             Divider()
                                             ManualSimulationSpeedSettings(viewModel)
                                         } else {
@@ -542,7 +544,8 @@ private fun ManualSimulationSpeedSettings(viewModel: ConfigurationViewModel) {
         var editingParameters by rememberSaveable { mutableStateOf(false) }
         if (useFlatRoad) {
             Text(
-                "Sim Speed uses these settings when no training app supplies terrain.",
+                "Without app terrain, every 2 resistance points above or below flat-road resistance " +
+                    "adds or subtracts 1% grade. At the baseline, Sim Speed uses your saved grade.",
                 fontSize = 13.sp,
                 color = Color(0xFF9EAEC0),
             )
@@ -607,7 +610,7 @@ private fun OfflineSimulationParametersDialog(viewModel: ConfigurationViewModel,
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Use a negative grade for downhill and a negative wind speed for a tailwind.")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OfflineSpeedField("Grade (%)", grade, { grade = it }, defaults.grade, Modifier.weight(1f), signed = true)
+                OfflineSpeedField("Base grade (%)", grade, { grade = it }, defaults.grade, Modifier.weight(1f), signed = true)
                 OfflineSpeedField("Wind speed (m/s)", wind, { wind = it }, defaults.windMps, Modifier.weight(1f), signed = true)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

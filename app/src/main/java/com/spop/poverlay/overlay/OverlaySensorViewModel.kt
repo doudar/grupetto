@@ -434,12 +434,14 @@ class OverlaySensorViewModel(
     )
 
     private var lastSimulationCadenceAtMs: Long? = null
+    private var lastSimulationResistanceAtMs: Long? = null
 
     private val mutableRpmValue = MutableStateFlow(SensorValuePlaceholderText)
     val rpmValue = mutableRpmValue.asStateFlow()
 
     private val mutableResistanceValue = MutableStateFlow(SensorValuePlaceholderText)
     val resistanceValue = mutableResistanceValue.asStateFlow()
+    val offlineGrade = manualSimulationGuidance?.offlineGrade
 
     private val mutableSpeedValue = MutableStateFlow(SensorValuePlaceholderText)
     val speedValue = mutableSpeedValue.asStateFlow()
@@ -537,7 +539,8 @@ class OverlaySensorViewModel(
         mutablePowerDisplay.value = latestPowerDisplay
         val cadence = cadenceMetric.takeMean()
         cadence?.let { mutableRpmValue.value = "%.0f".format(it) }
-        resistanceMetric.takeMean()?.let { mutableResistanceValue.value = "%.0f".format(it) }
+        val resistance = resistanceMetric.takeMean()
+        resistance?.let { mutableResistanceValue.value = "%.0f".format(it) }
         speedMetric.takeMean()?.let { mutableSpeedValue.value = formatSpeed(it) }
         inclineMetric.takeMean()?.let { mutableInclineValue.value = "%.1f".format(it) }
         // The heart rate readout comes from HeartRateManager; drain this chart-only accumulator.
@@ -547,11 +550,15 @@ class OverlaySensorViewModel(
         manualSimulationGuidance?.let { guidance ->
             val nowMs = SystemClock.elapsedRealtime()
             if (cadence != null) lastSimulationCadenceAtMs = nowMs
+            if (resistance != null) lastSimulationResistanceAtMs = nowMs
             if (publishGraphs) {
                 val freshCadence = lastSimulationCadenceAtMs
                     ?.takeIf { nowMs - it <= 2_000L }
                     ?.let { cadenceMetric.displayed }
-                guidance.updateSpeed(freshCadence, speedMetric.displayed, latestPowerDisplay.watts, nowMs)
+                val freshResistance = lastSimulationResistanceAtMs
+                    ?.takeIf { nowMs - it <= 2_000L }
+                    ?.let { resistanceMetric.displayed }
+                guidance.updateSpeed(freshCadence, speedMetric.displayed, latestPowerDisplay.watts, nowMs, freshResistance)
             }
         }
         if (!publishGraphs) return

@@ -42,6 +42,36 @@ class ManualSimulationGuidanceTest {
     }
 
     @Test
+    fun offlineKnobAdjustsSavedGradeAroundTheConfiguredBaseline() {
+        val offline = ManualSimulationGuidance(
+            initiallyUseFlatRoad = true,
+            initialBaseline = 45,
+            initialOfflineParameters = OfflineSimulationParameters(grade = 1f),
+        )
+        offline.updateSpeed(80f, 15f, 150f, 0L)
+        var speed = 15f * .44704f
+        var time = 0L
+        fun checkGrade(resistance: Float?, expectedGrade: Float) {
+            time += 500L
+            offline.updateSpeed(80f, 15f, 150f, time, resistance)
+            assertEquals(expectedGrade, checkNotNull(offline.offlineGrade.value), .001f)
+            speed = OfflineSimulationParameters(grade = expectedGrade).terrain()
+                .virtualSpeed(speed, 150f, 85f, .5f)
+            assertEquals(speed / .44704f, checkNotNull(offline.virtualSpeedMph.value), .001f)
+        }
+        checkGrade(45f, 1f)
+        checkGrade(51f, 4f)
+        checkGrade(39f, -2f)
+        offline.setBaseline(39)
+        checkGrade(39f, 1f)
+        checkGrade(null, 1f)
+        checkGrade(Float.NaN, 1f)
+        offline.setShowSpeed(false)
+        assertNull(offline.offlineGrade.value)
+        assertNull(offline.target.value)
+    }
+
+    @Test
     fun liveTerrainOverridesOfflineParametersAndDisconnectKeepsMomentum() {
         val offline = OfflineSimulationParameters(
             grade = 8f, windMps = 2f, rollingResistance = .006f, dragArea = .5f,
@@ -53,7 +83,8 @@ class ManualSimulationGuidanceTest {
         guidance.updateResistance(40f)
         guidance.procedure(client, byteArrayOf(0))
         guidance.procedure(client, descent)
-        guidance.updateSpeed(cadence = 0f, speedMph = 0f, watts = 0f, nowMs = 2000)
+        guidance.updateSpeed(cadence = 0f, speedMph = 0f, watts = 0f, nowMs = 2000, resistance = 60f)
+        assertNull(guidance.offlineGrade.value)
         val downhill = checkNotNull(guidance.virtualSpeedMph.value)
         assertTrue(downhill > 15f)
         val liveExpected = Simulation.fromFtms(descent).virtualSpeed(15f * .44704f, 0f, 85f, 1f) / .44704f

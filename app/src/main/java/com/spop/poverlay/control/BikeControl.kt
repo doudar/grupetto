@@ -44,6 +44,7 @@ data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val
         private const val REFERENCE_MASS_KG = 85f
         internal const val DEFAULT_GRAVITY = 9.80665f
         internal const val DEFAULT_EFFICIENCY = .97f
+        internal const val RESISTANCE_POINTS_PER_GRADE_PERCENT = 2f
         private const val REFERENCE_SPEED_MPS = 30f / 3.6f
         internal val FlatRoad = Simulation(wind = 0f, grade = 0f, rolling = .004f, drag = .51f)
 
@@ -62,7 +63,7 @@ data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val
     // A repeatable resistance model: 2 Peloton points per percent grade, with wind and
     // rolling resistance expressed as equivalent grade at 30 km/h and 85 kg total mass.
     // This is a trainer feel model, not a claim of calibrated road power or rider mass.
-    fun resistanceOffset(sensitivity: Float = 2f): Float {
+    fun resistanceOffset(sensitivity: Float = RESISTANCE_POINTS_PER_GRADE_PERCENT): Float {
         val extraForce = dragForce(REFERENCE_SPEED_MPS) - FlatRoad.dragForce(REFERENCE_SPEED_MPS)
         val terrain = (grade + (rolling - FlatRoad.rolling) * 100f) * (massKg / REFERENCE_MASS_KG)
         return sensitivity * (terrain + extraForce / (REFERENCE_MASS_KG * DEFAULT_GRAVITY) * 100f)
@@ -75,8 +76,9 @@ data class Simulation(val wind: Float, val grade: Float, val rolling: Float, val
         seconds: Float,
         drivetrainEfficiency: Float = DEFAULT_EFFICIENCY,
         gravity: Float = DEFAULT_GRAVITY,
+        gradeOffset: Float = 0f,
     ): Float {
-        val slope = grade / 100f
+        val slope = (grade + gradeOffset) / 100f
         val roadForce = massKg * gravity * (slope + rolling) / kotlin.math.sqrt(1f + slope * slope)
         val wheelWatts = watts * drivetrainEfficiency
         val halfMass = massKg * .5f

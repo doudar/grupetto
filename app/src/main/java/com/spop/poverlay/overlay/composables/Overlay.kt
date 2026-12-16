@@ -118,7 +118,15 @@ fun Overlay(
     val rampLabel by sensorViewModel.rampRateLabel.collectAsState(initial = null)
     val rpm by sensorViewModel.rpmValue.collectAsState(initial = SensorValuePlaceholderText)
     val resistance by sensorViewModel.resistanceValue.collectAsState(initial = SensorValuePlaceholderText)
-    val resistanceTargetLabel = simulationResistanceTarget?.collectAsState()?.value?.let { "Sim Target $it" }
+    val resistanceTargetLabel = if (showResistanceCard) {
+        simulationResistanceTarget?.collectAsState()?.value?.let { "Sim Target $it" }
+            ?: sensorViewModel.offlineGrade?.collectAsState()?.value?.let { grade ->
+                remember(grade) {
+                    val sign = if (grade > 0f) "+" else ""
+                    "Grade $sign%.1f%%".format(grade)
+                }
+            }
+    } else null
     val measuredSpeed by sensorViewModel.speedValue.collectAsState(initial = SensorValuePlaceholderText)
     val speedLabel by sensorViewModel.speedLabel.collectAsState(initial = "")
     val virtualSpeedMph = if (showSpeed) simulationVirtualSpeedMph?.collectAsState()?.value else null

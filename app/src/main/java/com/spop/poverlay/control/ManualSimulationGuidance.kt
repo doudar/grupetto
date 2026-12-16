@@ -24,6 +24,8 @@ class ManualSimulationGuidance(
     val target = mutableTarget.asStateFlow()
     private val mutableVirtualSpeedMph = MutableStateFlow<Float?>(null)
     val virtualSpeedMph = mutableVirtualSpeedMph.asStateFlow()
+    private val mutableOfflineGrade = MutableStateFlow<Float?>(null)
+    val offlineGrade = mutableOfflineGrade.asStateFlow()
 
     @Volatile
     var enabled = initiallyEnabled
@@ -69,7 +71,13 @@ class ManualSimulationGuidance(
     }
 
     @Synchronized
-    fun updateSpeed(cadence: Float?, speedMph: Float?, watts: Float?, nowMs: Long) {
+    fun updateSpeed(
+        cadence: Float?,
+        speedMph: Float?,
+        watts: Float?,
+        nowMs: Long,
+        resistance: Float? = null,
+    ) {
         if (!showSpeed || paused) return
         val liveTerrain = terrain
         val simulation = liveTerrain ?: offlineTerrain.takeIf { useFlatRoad } ?: return
@@ -78,6 +86,10 @@ class ManualSimulationGuidance(
             return
         }
 
+        // Invert the manual target mapping only when the app supplies no terrain.
+        val gradeOffset = if (liveTerrain == null && resistance != null && resistance in 0f..100f) {
+            (resistance - baseline) / Simulation.RESISTANCE_POINTS_PER_GRADE_PERCENT
+        } else 0f
         val previousSpeed = speedMps
         val elapsedSeconds = ((nowMs - (lastSpeedSampleMs ?: nowMs)).coerceIn(0L, 2_000L)) / 1_000f
         val nextSpeed = if (previousSpeed == null) {
@@ -91,12 +103,14 @@ class ManualSimulationGuidance(
                 seconds = elapsedSeconds,
                 drivetrainEfficiency = if (liveTerrain == null) offlineParameters.drivetrainEfficiency else Simulation.DEFAULT_EFFICIENCY,
                 gravity = if (liveTerrain == null) offlineParameters.gravity else Simulation.DEFAULT_GRAVITY,
+                gradeOffset = gradeOffset,
             )
         }
         if (!nextSpeed.isFinite()) {
             clearSpeed()
             return
         }
+        mutableOfflineGrade.value = if (liveTerrain == null) simulation.grade + gradeOffset else null
         speedMps = nextSpeed
         lastSpeedSampleMs = nowMs
         mutableVirtualSpeedMph.value = nextSpeed / MPH_TO_MPS
@@ -104,6 +118,7 @@ class ManualSimulationGuidance(
 
     @Synchronized
     internal fun clearSpeed() {
+        mutableOfflineGrade.value = null
         speedMps = null
         lastSpeedSampleMs = null
         mutableVirtualSpeedMph.value = null
@@ -177,6 +192,7 @@ class ManualSimulationGuidance(
                 if (action !in 1..2) return BikeControl.Reply(3)
                 if (action == 2) {
                     paused = true
+                    mutableOfflineGrade.value = null
                     mutableTarget.value = null
                     mutableVirtualSpeedMph.value = null
                     lastSpeedSampleMs = null
@@ -186,6 +202,7 @@ class ManualSimulationGuidance(
             else -> {
                 if (!hasResistanceReading) return BikeControl.Reply(4)
                 val simulation = Simulation.fromFtms(bytes)
+                mutableOfflineGrade.value = null
                 terrain = simulation
                 terrainOffset = simulation.resistanceOffset()
                 publishTarget()
