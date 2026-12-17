@@ -43,6 +43,7 @@ object HeartRateManager {
     private const val ReconnectDelayMs = 3_000L
     private const val AutoReconnectScanMs = 10_000L
     private const val StaleHeartRateTimeoutMs = 12_000L
+    private const val ExternalHeartRateTimeoutMs = 20_000L
     // Android abandons a direct connectGatt after about 30 s; do not restart a
     // pending attempt to the same strap sooner. Straps already serving other
     // receivers can take several seconds to accept, and every restart cancels
@@ -102,6 +103,8 @@ object HeartRateManager {
 
     @Volatile
     private var bluetoothGatt: BluetoothGatt? = null
+    private var externalSourceAddress: String? = null
+    private var externalLastHeartRateAtMs = 0L
     private var pendingAddress: String? = null
     private var pendingSinceMs = 0L
 
@@ -172,6 +175,8 @@ object HeartRateManager {
     private fun clearConnectionState() {
         _heartRate.value = null
         _connectedDevice.value = null
+        externalSourceAddress = null
+        externalLastHeartRateAtMs = 0L
         loadHeartRateZones()
         lastHeartRateAtMs = 0L
         lastConnectedAtMs = 0L
@@ -341,8 +346,37 @@ object HeartRateManager {
     private fun shouldScan() = shouldDiscoverSensor(
         running = !stopped.get(), pickerOpen = isManaging,
         hasSavedTarget = _savedDevices.value.isNotEmpty(),
-        manuallyDisconnected = manualDisconnectRequested, hasGatt = bluetoothGatt != null
+        manuallyDisconnected = manualDisconnectRequested,
+        hasGatt = bluetoothGatt != null || externalSourceAddress != null
     )
+
+    /**
+     * Accepts live heart rate pushed over BLE GATT write (e.g., from a standalone Apple Watch
+     * connecting to Grupetto's BLE server). A directly paired GATT chest strap keeps priority.
+     */
+    @Synchronized
+    fun onExternalHeartRate(address: String, name: String?, bpm: Int) {
+        if (stopped.get() || bluetoothGatt != null) return
+        if (bpm <= 0) return
+        val wasDifferentSource = externalSourceAddress != address || _connectedDevice.value?.address != address
+        externalSourceAddress = address
+        externalLastHeartRateAtMs = monotonicTimeMs()
+        _heartRate.value = bpm
+        if (wasDifferentSource) {
+            val label = name?.takeIf { it.isNotBlank() } ?: "BLE Heart Rate"
+            _connectedDevice.value = HeartRateDevice(address, label)
+            loadHeartRateZones()
+        }
+        _status.value = "Heart rate active"
+        if (_isScanning.value && !isManaging) stopDiscovery()
+    }
+
+    @Synchronized
+    fun onExternalHeartRateDisconnected(address: String) {
+        if (externalSourceAddress != address) return
+        clearConnectionState()
+        updateIdleStatus()
+    }
 
     @Synchronized
     fun connectTo(device: HeartRateDevice) {
@@ -641,6 +675,10 @@ object HeartRateManager {
                 nextScanAtMs = now + ReconnectDelayMs
                 _status.value = "Heart-rate data lost · reconnecting"
             }
+        } else if (externalSourceAddress != null && now - externalLastHeartRateAtMs > ExternalHeartRateTimeoutMs) {
+            clearConnectionState()
+            nextScanAtMs = now + ReconnectDelayMs
+            _status.value = "Heart-rate data lost"
         }
         if (!shouldScan()) { stopDiscovery(); updateIdleStatus(); return }
         if (_isScanning.value && now - scanStartedAtMs >= AutoReconnectScanMs) {
