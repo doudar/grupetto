@@ -113,6 +113,8 @@ class ConfigurationViewModel(
 
     val showTimerWhenMinimized
         get() = configurationRepository.showTimerWhenMinimized
+    val autoPauseTimer
+        get() = configurationRepository.autoPauseTimer
     val overlayItems get() = configurationRepository.overlayItems
     fun setOverlayItem(item: OverlayItem, shown: Boolean) = configurationRepository.setOverlayItem(item, shown)
 
@@ -362,6 +364,10 @@ class ConfigurationViewModel(
 
     fun onShowTimerWhenMinimizedClicked(isChecked: Boolean) {
         configurationRepository.setShowTimerWhenMinimized(isChecked)
+    }
+
+    fun onAutoPauseTimerClicked(isChecked: Boolean) {
+        configurationRepository.setAutoPauseTimer(isChecked)
     }
 
     fun onBleTxEnabledClicked(isChecked: Boolean) {
