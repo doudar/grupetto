@@ -271,6 +271,49 @@ class BleServerTest {
     }
 
     @Test
+    fun `service added after client connects receives onConnected`() {
+        val device = mockk<android.bluetooth.BluetoothDevice>(relaxed = true)
+        every { device.address } returns "AA:BB:CC:DD:EE:FF"
+        val gattService = mockk<android.bluetooth.BluetoothGattService>()
+        val service = mockk<BaseBleService>(relaxed = true)
+        val uuid = java.util.UUID.fromString("00001826-0000-1000-8000-00805f9b34fb")
+        every { gattService.uuid } returns uuid
+        every { service.service } returns gattService
+
+        val nextService = mockk<BaseBleService>(relaxed = true)
+        val gattServer = mockk<BluetoothGattServer>(relaxed = true)
+        every { gattServer.addService(any()) } returns true
+        BleServer::class.java.getDeclaredField("gattServer").apply {
+            isAccessible = true
+            set(bleServer, gattServer)
+        }
+        BleServer::class.java.getDeclaredField("currentlyRegisteringService").apply {
+            isAccessible = true
+            set(bleServer, service)
+        }
+        BleServer::class.java.getDeclaredField("servicesToRegister").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as java.util.LinkedList<BaseBleService>).add(nextService)
+        }
+
+        try {
+            bleServer.onConnectionStateChange(
+                device,
+                android.bluetooth.BluetoothGatt.GATT_SUCCESS,
+                android.bluetooth.BluetoothProfile.STATE_CONNECTED
+            )
+            verify(exactly = 0) { service.onConnected(device) }
+
+            bleServer.onServiceAdded(android.bluetooth.BluetoothGatt.GATT_SUCCESS, gattService)
+
+            verify(exactly = 1) { service.onConnected(device) }
+        } finally {
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
     fun `stop closes GATT server without clearing services first`() {
         val gattServer = mockk<BluetoothGattServer>(relaxed = true)
         BleServer::class.java.getDeclaredField("gattServer").apply {
