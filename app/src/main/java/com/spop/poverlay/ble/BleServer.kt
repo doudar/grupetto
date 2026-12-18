@@ -1161,7 +1161,9 @@ class BleServer(
 
         if (status == BluetoothGatt.GATT_SUCCESS) {
             Timber.d("Service added ${service.uuid}")
-            registeredServices.add(currentlyRegisteringService!!)
+            val addedService = currentlyRegisteringService!!
+            registeredServices.add(addedService)
+            connectedDevices.forEach { addedService.onConnected(it) }
         } else {
             Timber.e("Failed to add service ${service.uuid}, status: $status")
         }
