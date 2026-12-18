@@ -16,6 +16,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
 
     enum class Preferences(val key: String) {
         ShowTimerWhenMinimized("showTimerWhenMinimized"),
+        AutoPauseTimer("autoPauseTimer"),
         ShowShifters("showShifters"),
         ShifterInset("shifterInset"),
         FtpWatts("ftpWatts"),
@@ -41,6 +42,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     }
 
     private val mutableShowTimerWhenMinimized = MutableStateFlow(true)
+    private val mutableAutoPauseTimer = MutableStateFlow(true)
     private val mutableOverlayMinimized = MutableStateFlow(false)
     val overlayMinimized = mutableOverlayMinimized.asStateFlow()
     /** What the overlay shows; see [OverlayItem]. */
@@ -59,6 +61,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private val mutableSerialNumber = MutableStateFlow("")
 
     val showTimerWhenMinimized = mutableShowTimerWhenMinimized
+    val autoPauseTimer = mutableAutoPauseTimer
     val bleTxEnabled = mutableBleTxEnabled
     val dirConEnabled = mutableDirConEnabled
     val bleFtmsDeviceName = mutableBleFtmsDeviceName
@@ -99,6 +102,13 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         mutableShowTimerWhenMinimized.value = isShown
         sharedPreferences.edit {
             putBoolean(Preferences.ShowTimerWhenMinimized.key, isShown)
+        }
+    }
+
+    fun setAutoPauseTimer(enabled: Boolean) {
+        mutableAutoPauseTimer.value = enabled
+        sharedPreferences.edit {
+            putBoolean(Preferences.AutoPauseTimer.key, enabled)
         }
     }
 
@@ -213,6 +223,9 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         mutableShowTimerWhenMinimized.value =
             sharedPreferences
                 .getBoolean(Preferences.ShowTimerWhenMinimized.key, true)
+        mutableAutoPauseTimer.value =
+            sharedPreferences
+                .getBoolean(Preferences.AutoPauseTimer.key, true)
         overlayItems.value = OverlayItem.values()
             .filter { sharedPreferences.getBoolean(it.key, it.shownByDefault) }.toSet()
 
