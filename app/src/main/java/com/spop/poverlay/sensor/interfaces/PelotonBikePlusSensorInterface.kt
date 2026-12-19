@@ -1,6 +1,10 @@
 package com.spop.poverlay.sensor.interfaces
 
 import android.content.Context
+import android.os.SystemClock
+import com.spop.poverlay.BuildConfig
+import com.spop.poverlay.ConfigurationRepository
+import com.spop.poverlay.control.BikeControl
 import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
 import com.spop.poverlay.sensor.v2.getV2Binder
 import com.spop.poverlay.util.windowed
@@ -12,6 +16,25 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.shareIn
 import kotlin.coroutines.CoroutineContext
 import timber.log.Timber
+
+/** Both Bike+ transports drive the same trainer with the rider's saved tuning. */
+internal fun configuredBikeControl(context: Context, supported: Boolean, write: (Int) -> Boolean) =
+    BikeControl(supported, SystemClock::elapsedRealtime, write).apply {
+        if (BuildConfig.DEBUG) trace = { Timber.tag("ErgTrace").d(it) }
+        if (supported) {
+            val preferences = context.getSharedPreferences(ConfigurationRepository.SharedPrefsName, Context.MODE_PRIVATE)
+            tune(preferences.getInt("bikeShiftSize", 2), preferences.getFloat("bikeProportionalGain", .007f),
+                preferences.getInt("bikeWattsPerShift", 10), preferences.getFloat("bikeInclineSensitivity", 2f),
+                preferences.getInt("bikeRampRate", BikeControl.RAMP_RATE_DEFAULT))
+        }
+    }
+
+internal suspend fun BikeControl.runTicks() {
+    while (currentCoroutineContext().isActive) {
+        tick()
+        delay(100)
+    }
+}
 
 class PelotonBikePlusSensorInterface(val context: Context, controlSupported: Boolean = false) : SensorInterface, CoroutineScope {
     companion object{
@@ -27,21 +50,12 @@ class PelotonBikePlusSensorInterface(val context: Context, controlSupported: Boo
     private val job = SupervisorJob()
     override val coroutineContext: CoroutineContext = job + Dispatchers.IO
     @Volatile private var activeSensor: BikePlusCombinedSensor? = null
-    override val bikeControl = com.spop.poverlay.control.BikeControl(
-        controlSupported, android.os.SystemClock::elapsedRealtime
-    ) { activeSensor?.setResistance(it) == true }.apply {
-        // Debug builds log every ERG input and decision under the "ErgTrace" logcat tag.
-        if (com.spop.poverlay.BuildConfig.DEBUG) trace = { timber.log.Timber.tag("ErgTrace").d(it) }
+    override val bikeControl = configuredBikeControl(context, controlSupported) {
+        activeSensor?.setResistance(it) == true
     }
 
     init {
-        if (controlSupported) {
-            val preferences = context.getSharedPreferences(com.spop.poverlay.ConfigurationRepository.SharedPrefsName, Context.MODE_PRIVATE)
-            bikeControl.tune(preferences.getInt("bikeShiftSize", 2), preferences.getFloat("bikeProportionalGain", .007f),
-                preferences.getInt("bikeWattsPerShift", 10), preferences.getFloat("bikeInclineSensitivity", 2f),
-                preferences.getInt("bikeRampRate", com.spop.poverlay.control.BikeControl.RAMP_RATE_DEFAULT))
-            launch { while (isActive) { bikeControl.tick(); delay(100) } }
-        }
+        if (controlSupported) launch { bikeControl.runTicks() }
     }
 
     fun stop() {

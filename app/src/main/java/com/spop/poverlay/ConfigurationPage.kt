@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import android.os.Build
 import com.spop.poverlay.releases.AboutUpdates
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
+import com.spop.poverlay.sensor.interfaces.AfferFreeStatus
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import kotlin.math.max
@@ -44,6 +47,30 @@ private data class UiScale(
 ) {
         fun sp(base: Float) = max(base * value, 16f).sp
         fun dp(base: Float) = (base * value).dp
+}
+
+@Composable
+internal fun AfferFreeSetting(checked: Boolean, enabled: Boolean, status: AfferFreeStatus?,
+    onChange: (Boolean) -> Unit, onRequestAccess: () -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Checkbox, onChange),
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(12.dp))
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text("Use built-in AfferFree", fontWeight = FontWeight.SemiBold)
+            Text("Off uses Affernet or your saved service. Changing this setting stops the overlay and restarts Grupetto.",
+                fontSize = 13.sp, color = Color(0xFF9EAEC0))
+        }
+    }
+    if (checked && status != null) {
+        Text(status.message, fontSize = 15.sp)
+        if (status.needsPermission) {
+            Text("Grant access only to your equipment or its dedicated Bike adapter.", fontSize = 13.sp)
+            OutlinedButton(onRequestAccess, enabled = enabled) { Text("Request USB access") }
+        }
+        Text("Direct USB only. Service discovery and built-in power calibration are off.",
+            fontSize = 13.sp, color = Color(0xFF9EAEC0))
+    }
+    Divider()
 }
 
 @Composable
@@ -78,6 +105,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val bpm by HeartRateManager.heartRate.collectAsStateWithLifecycle()
     val heartStatus by HeartRateManager.status.collectAsStateWithLifecycle()
     val powerStatus by viewModel.powerMeterStatus.collectAsStateWithLifecycle()
+    val direct = viewModel.afferFreeStatus?.collectAsStateWithLifecycle()?.value
     val meter by viewModel.powerMeterDevice.collectAsStateWithLifecycle()
     val externalWatts by viewModel.powerMeterReading.collectAsStateWithLifecycle()
     val grupettoTable by viewModel.grupettoCalibrationState.collectAsStateWithLifecycle()
@@ -117,6 +145,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             }
                         }
                         Text(viewModel.emulatedModel?.let { "${it.label} emulation · Simulated data · Radios off" }
+                            ?: direct?.let {
+                                "AfferFree · " + if (it.needsPermission) "Grant USB access in Diagnostics" else it.message
+                            }
                             ?: "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp)
                     }
                     // Start the overlay and stay here (more settings to change); Ride hides this screen.
@@ -189,7 +220,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                     }
                                     "power" -> {
                                         CalibrationSensorSummary(
-                                            grupettoTable.active, grupettoTable.recording, meter?.let { it.name ?: it.address },
+                                            grupettoTable.active && viewModel.calibrationSupported, grupettoTable.recording, meter?.let { it.name ?: it.address },
                                             externalWatts?.let { "${it.watts.coerceAtLeast(0)} W" } ?: "—", powerStatus)
                                         Text(when (displayedPower.source) {
                                             DisplayPowerSource.Corrected -> "Displayed power: Grupetto calibration"
@@ -239,10 +270,16 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                         Text((if (viewModel.isTread) "Tread" else "Bike") + "   ·   Model ${Build.MODEL}   ·   Android ${Build.VERSION.RELEASE}",
                                             fontSize = 13.sp, color = Color(0xFF9EAEC0))
                                         val discovery by viewModel.discoveryState.collectAsStateWithLifecycle()
-                                        val connection by viewModel.discoveryConnection.collectAsStateWithLifecycle()
-                                        com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel(discovery, connection, viewModel.isPreview,
-                                            viewModel::discoverBikeServices, viewModel::cancelBikeDiscovery, viewModel::useDiscoveredBikeService,
-                                            viewModel::restoreAutomaticBikeService, viewModel::requestBikeDiscoveryReport)
+                                        AfferFreeSetting(viewModel.useAfferFree,
+                                            !viewModel.isPreview && !discovery.scanning && !viewModel.changingService.value,
+                                            direct,
+                                            viewModel::setAfferFree, viewModel::requestUsbAccess)
+                                        if (!viewModel.useAfferFree) {
+                                            val connection by viewModel.discoveryConnection.collectAsStateWithLifecycle()
+                                            com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel(discovery, connection, viewModel.isPreview,
+                                                viewModel::discoverBikeServices, viewModel::cancelBikeDiscovery, viewModel::useDiscoveredBikeService,
+                                                viewModel::restoreAutomaticBikeService, viewModel::requestBikeDiscoveryReport)
+                                        }
                                     }
                                     else -> AboutUpdates(viewModel)
                                 }
@@ -255,7 +292,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
-                        watts.isFinite() || cadence.isFinite(),
+                        direct?.connected ?: (watts.isFinite() || cadence.isFinite()),
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
                         onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,

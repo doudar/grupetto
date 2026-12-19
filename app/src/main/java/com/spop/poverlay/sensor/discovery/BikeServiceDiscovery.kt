@@ -23,22 +23,25 @@ class BikeServiceDiscovery internal constructor(
     private val probe: suspend (BikeServiceEndpoint) -> BikeProbeResult = { probeBikeEndpoint(context, it) },
 ) {
     private val store = BikeDiscoveryStore(context)
+    // One source per process. The settings screen restarts Grupetto after a successful commit.
+    val useAfferFree = store.useAfferFree
+    fun setAfferFree(enabled: Boolean) = !state.value.scanning && store.setAfferFree(enabled)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var scanJob: Job? = null
     private val mutableState = MutableStateFlow(BikeDiscoveryState(
-        reportAvailable = store.reportFile.isFile, selected = store.selected()))
+        reportAvailable = store.reportFile.isFile, selected = if (useAfferFree) null else store.selected()))
     val state = mutableState.asStateFlow()
     private val mutableConnection = MutableStateFlow("Using automatic device selection")
     val connection = mutableConnection.asStateFlow()
     fun connectionStatus(message: String) { mutableConnection.value = message }
 
-    fun selectedProfile() = store.selected().takeUnless {
+    fun selectedProfile() = state.value.selected?.takeUnless {
         knownNonBikePlatform(com.spop.poverlay.util.readPelotonPlatform(context))
     }
 
     // Called from the UI thread; the flag is set before launching so repeated taps cannot overlap.
     fun scan() {
-        if (mutableState.value.scanning) return
+        if (useAfferFree || mutableState.value.scanning) return
         mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…", results = emptyList(), notes = emptyList())
         scanJob = scope.launch(start = CoroutineStart.ATOMIC) { runScan() }
     }
@@ -93,7 +96,7 @@ class BikeServiceDiscovery internal constructor(
 
     /** Only a successfully read endpoint from this scan can replace automatic selection. */
     fun select(result: BikeProbeResult): Boolean {
-        if (state.value.scanning || result !in state.value.results) return false
+        if (useAfferFree || state.value.scanning || result !in state.value.results) return false
         if (knownNonBikePlatform(com.spop.poverlay.util.readPelotonPlatform(context))) return false
         val profile = result.profile ?: return false
         if (!store.select(profile)) return false
@@ -101,7 +104,7 @@ class BikeServiceDiscovery internal constructor(
         return true
     }
     fun clearSelection(): Boolean {
-        if (state.value.scanning || !store.select(null)) return false
+        if (useAfferFree || state.value.scanning || !store.select(null)) return false
         mutableState.value = state.value.copy(selected = null)
         return true
     }

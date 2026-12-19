@@ -15,6 +15,12 @@ internal class BikeDiscoveryStore(private val context: Context) {
     private val preferences = context.getSharedPreferences("bike-service-discovery", Context.MODE_PRIVATE)
     val reportFile get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "service-discovery/latest.json")
 
+    val useAfferFree get() = preferences.getBoolean("useAfferFree", false)
+
+    // Keep the rider's verified provider for the return trip to the normal service path.
+    @android.annotation.SuppressLint("UseKtx")
+    fun setAfferFree(enabled: Boolean) = preferences.edit().putBoolean("useAfferFree", enabled).commit()
+
     fun selected(): BikeServiceProfile? = try {
         preferences.getString("selected", null)?.let { encoded ->
             val json = JSONObject(encoded)

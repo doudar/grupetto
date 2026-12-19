@@ -7,6 +7,8 @@ import android.os.Build
 import com.spop.poverlay.antplus.AntPlusServer
 import com.spop.poverlay.ble.BleServer
 import com.spop.poverlay.sensor.SensorSelection
+import com.spop.poverlay.sensor.interfaces.AfferFreeSensorInterface
+import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.interfaces.DummySensorInterface
 import com.spop.poverlay.sensor.interfaces.PelotonBikePlusSensorInterface
 import com.spop.poverlay.sensor.interfaces.PelotonBikeSensorInterfaceV1New
@@ -37,6 +39,13 @@ class GrupettoApplication : Application() {
     // Use one detection result for both Bluetooth and every overlay instance.
     val sensorSelection by lazy { selectSensorForCurrentDevice(this) }
     val bikeServiceDiscovery by lazy { com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this) }
+    internal val afferFree by lazy {
+        if (emulatedModel != null || !bikeServiceDiscovery.useAfferFree) return@lazy null
+        val platform = readPelotonPlatform(this)
+        AfferFreeSensorInterface(this, sensorScope,
+            directMachine(platform) { org.afferfree.attachedMachine(this) },
+            com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL))
+    }
     lateinit var sensorInterface: SensorInterface
         private set
 
@@ -72,7 +81,7 @@ class GrupettoApplication : Application() {
         val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         powerMeterManager = com.spop.poverlay.sensor.power.PowerMeterManager(this)
         bikeCalibration = com.spop.poverlay.calibration.BikeCalibrationManager(this, powerMeterManager.reading,
-            emulatedModel == null && bikeServiceDiscovery.selectedProfile() == null &&
+            emulatedModel == null && !bikeServiceDiscovery.useAfferFree && bikeServiceDiscovery.selectedProfile() == null &&
                 sensorSelection == SensorSelection.BikeV1 && readPelotonPlatform(this) == "v1", grupettoCalibration)
         val bike = createSensorInterface()
         sensorInterface = if (emulatedModel == null) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
@@ -81,13 +90,15 @@ class GrupettoApplication : Application() {
         bleServer = BleServer(this, bluetoothManager, sensorInterface)
         // The native control interface supports both Titan and G700. Only Bike+ advertises FE-C.
         val trainer = bike.bikeControl.takeIf {
-            bike is PelotonBikePlusSensorInterface && !com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)
+            (bike is PelotonBikePlusSensorInterface || bike is AfferFreeSensorInterface) &&
+                !com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)
         }
         antPlusServer = AntPlusServer(this, sensorInterface, fitnessControl = trainer)
     }
 
     private fun createSensorInterface(): SensorInterface {
         emulatedModel?.let { return com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface(it) }
+        afferFree?.let { return it }
         bikeServiceDiscovery.selectedProfile()?.let { profile ->
             return com.spop.poverlay.sensor.discovery.DiscoveredBikeSensorInterface(this, profile,
                 bikeServiceDiscovery::connectionStatus)

@@ -22,6 +22,13 @@ internal fun mphFromRaw(raw: Int): Float = raw / 10f
  */
 internal fun inclinePercentFromRaw(raw: Int): Float = raw / 10f
 
+/** Peloton's grade-based power model. Both sensor transports report speed in mph. */
+internal fun treadPower(mph: Float, gradePercent: Float): Float {
+    if (mph <= 0f) return 0f
+    val factor = if (gradePercent < 10f) gradePercent * 0.05f + 0.95f else gradePercent * 0.07f + 0.75f
+    return (factor * mph * 43.2521f).coerceAtLeast(0f)
+}
+
 /**
  * Registers an `ITreadCallback` with the Peloton affernet tread interface and emits
  * scaled sensor flows from the ~20 Hz `onSensorDataChange` stream.
@@ -104,9 +111,6 @@ class TreadCombinedSensor(
         private const val CALLBACK_SENSOR_ERROR = 2
         private const val CALLBACK_TREAD_LOCKED = 8
         private const val CALLBACK_CONTROL_EVENT = 9
-
-        // Power model (research doc section 6): confirmed from Peloton client source.
-        private const val POWER_CONSTANT = 43.2521f
     }
 
     /**
@@ -234,18 +238,6 @@ class TreadCombinedSensor(
         }
     }
 
-    /**
-     * Peloton grade-based power model (research doc section 6):
-     * ((grade% * k1) + k2) * mph * 43.2521, with (k1, k2) = (0.05, 0.95) below
-     * 10% grade, else (0.07, 0.75).
-     */
-    private fun derivePower(mph: Float, gradePercent: Float): Float {
-        if (mph <= 0f) return 0f
-        val (k1, k2) = if (gradePercent < 10f) 0.05f to 0.95f else 0.07f to 0.75f
-        val power = ((gradePercent * k1) + k2) * mph * POWER_CONSTANT
-        return if (power < 0f) 0f else power
-    }
-
     private fun createCallback() = object : android.os.Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             return when (code) {
@@ -265,7 +257,7 @@ class TreadCombinedSensor(
                             mutableIncline.tryEmit(gradePercent)
                             mutableCadence.tryEmit(0f)
                             mutableResistance.tryEmit(0f)
-                            mutablePower.tryEmit(derivePower(mph, gradePercent))
+                            mutablePower.tryEmit(treadPower(mph, gradePercent))
                         }
                         true
                     } catch (e: Exception) {
