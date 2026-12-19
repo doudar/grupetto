@@ -29,7 +29,8 @@ class BikeServiceDiscovery internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var scanJob: Job? = null
     private val mutableState = MutableStateFlow(BikeDiscoveryState(
-        reportAvailable = store.reportFile.isFile, selected = if (useAfferFree) null else store.selected()))
+        reportAvailable = store.reportFile.isFile,
+        selected = if (useAfferFree) null else store.selected()?.takeUnless { it.endpoint.packageName == "org.afferfree" }))
     val state = mutableState.asStateFlow()
     private val mutableConnection = MutableStateFlow("Using automatic device selection")
     val connection = mutableConnection.asStateFlow()
@@ -39,9 +40,17 @@ class BikeServiceDiscovery internal constructor(
         knownNonBikePlatform(com.spop.poverlay.util.readPelotonPlatform(context))
     }
 
+    // A probe can start the service that just released the serial port. Finish unbinding
+    // before either AfferFree reader takes over, even in automatic mode.
+    private var afferFreeActive = false
+    internal suspend fun setAfferFreeActive(active: Boolean) = withContext(Dispatchers.Main.immediate) {
+        afferFreeActive = active
+        if (active) scanJob?.cancelAndJoin()
+    }
+
     // Called from the UI thread; the flag is set before launching so repeated taps cannot overlap.
     fun scan() {
-        if (useAfferFree || mutableState.value.scanning) return
+        if (useAfferFree || afferFreeActive || mutableState.value.scanning) return
         mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…", results = emptyList(), notes = emptyList())
         scanJob = scope.launch(start = CoroutineStart.ATOMIC) { runScan() }
     }

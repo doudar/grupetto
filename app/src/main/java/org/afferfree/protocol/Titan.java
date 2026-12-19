@@ -8,6 +8,8 @@ import java.util.Arrays;
 public final class Titan {
     public static final int VENDOR = 0x317e, PRODUCT = 0xa005, BAUD = 115200;
     public static final int SIZE = 256, INTERVAL_MS = 33, TIMEOUT_MS = 100;
+    // Give a newly opened controller extra time to answer the first request only.
+    public static final int IDENTIFY_TIMEOUT_MS = 500;
     public static final int LOGS = 0, POWER_FOLLOW = 1, CRASH_LOG = 2, IMMERSIVE = 3,
             FORMAT_V2 = 4, HOMING_V2 = 5, INPUT_64 = 7;
 
@@ -15,12 +17,22 @@ public final class Titan {
     public final String serial;
     public final int major, minor, bootMajor, bootMinor;
 
+    /** Identifies a rejected marker without exposing any of the controller's bytes. */
+    public static final class InvalidReply extends IllegalArgumentException {
+        public final String field;
+
+        InvalidReply(String field) {
+            super("Invalid Titan " + field);
+            this.field = field;
+        }
+    }
+
     public Titan(byte[] response) {
         ByteBuffer b = ByteBuffer.wrap(response);
-        if (response.length != SIZE || b.getInt(0) != 0xdeadfeed
-                || b.getInt(4) != 0xdeadbeef || b.getInt(50) == 0xf1fff0f3) {
-            throw new IllegalArgumentException("Expected a Titan platform reply");
-        }
+        if (response.length != SIZE) throw new InvalidReply("platform-length");
+        if (b.getInt(0) != 0xdeadfeed) throw new InvalidReply("platform-header");
+        if (b.getInt(4) != 0xdeadbeef) throw new InvalidReply("platform-family");
+        if (b.getInt(50) == 0xf1fff0f3) throw new InvalidReply("alternate-platform");
         serial = new String(response, 8, 16, StandardCharsets.ISO_8859_1).trim();
         major = b.getShort(24);
         minor = b.getShort(26);

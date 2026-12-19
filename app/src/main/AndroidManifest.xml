@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="onepeloton.permission.ACCESS_SENSOR_SERVICE" />
+    <uses-permission android:name="org.afferfree.permission.BIKE" />
+    <!-- Android 14 restricts this API to the caller's own package. -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" android:maxSdkVersion="33" />
     <!-- Optional developer grants from OpenPelo/ADB; normal telemetry works without them. -->
     <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.READ_LOGS" tools:ignore="ProtectedPermissions" />
@@ -56,6 +59,7 @@
     <queries>
         <package android:name="com.onepeloton.affernetservice" />
         <package android:name="com.peloton.service.SensorData" />
+        <package android:name="org.afferfree" />
         <intent>
             <action android:name="com.onepeloton.affernetservice.IV1Interface" />
         </intent>

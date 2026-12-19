@@ -69,6 +69,7 @@ android {
         freeCompilerArgs += "-opt-in=kotlin.ExperimentalUnsignedTypes"
     }
     buildFeatures {
+        aidl true
         compose true
         buildConfig true
     }

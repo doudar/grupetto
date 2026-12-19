@@ -59,7 +59,7 @@ class ConfigurationViewModel(
     val discoveryState = serviceDiscovery.state
     val discoveryConnection = serviceDiscovery.connection
     val useAfferFree = serviceDiscovery.useAfferFree
-    internal val afferFreeStatus = (application as GrupettoApplication).afferFree?.status
+    internal val equipmentStatus = (application as GrupettoApplication).equipment?.status
     val changingService = mutableStateOf(false)
 
     fun setAfferFree(enabled: Boolean) {
@@ -79,7 +79,7 @@ class ConfigurationViewModel(
     }
 
     fun requestUsbAccess() {
-        val sensor = getApplication<GrupettoApplication>().afferFree ?: return
+        val sensor = getApplication<GrupettoApplication>().equipment ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try { sensor.requestUsbAccess() }
             catch (e: Exception) { infoPopup.postValue("Could not request USB access. ${e.message}") }

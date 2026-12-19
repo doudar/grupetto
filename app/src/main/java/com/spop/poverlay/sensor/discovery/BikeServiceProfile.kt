@@ -83,13 +83,13 @@ data class BikeProbeResult(
 /** A Messenger descriptor alone says nothing about the message schema or the attached machine. */
 internal fun shouldSkipSensorData(endpoint: BikeServiceEndpoint, services: List<InstalledBikeService>) =
     endpoint.action == BikeProtocol.SensorData.action && services.any { service ->
-        service.enabled && service.actions.any { action ->
+        service.enabled && service.packageName != "org.afferfree" && service.actions.any { action ->
             action.name == BikeProtocol.AffernetV1.action || action.name == BikeProtocol.AffernetBikePlus.action
         }
     }
 
 internal fun probeEndpoints(services: List<InstalledBikeService>): List<BikeServiceEndpoint> = services
-    .filter { (it.relevant || it.running) && it.accessible }
+    .filter { it.packageName != "org.afferfree" && (it.relevant || it.running) && it.accessible }
     .sortedWith(compareByDescending<InstalledBikeService> { service ->
         service.actions.any { action -> BikeProtocol.entries.any { it.action == action.name } }
     }.thenByDescending { it.relevant }.thenByDescending { it.running }.thenByDescending { it.system }.thenBy { it.component })

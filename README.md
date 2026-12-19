@@ -23,13 +23,16 @@ the existing bike behavior. Tread+ is not included in this support.
 
 The Tread connection reads telemetry only; it does not control belt speed or incline.
 
-**Testing a direct USB connection**
+**Automatic sensor connections**
 
-Open **Advanced settings → Diagnostics → Use built-in AfferFree**. This restarts
-Grupetto with its own USB reader. No separate AfferFree installation is needed.
-Return to Diagnostics to grant USB access if requested. The original Bike needs
-a dedicated FTDI adapter. Uncheck the box to restore Affernet or your previously
-selected provider. See [supported controllers and troubleshooting](docs/bike-service-discovery.md#built-in-afferfree).
+On an original Bike, Grupetto tries Affernet → SensorData → installed AfferFree
+→ built-in AfferFree. Each step must supply live readings. Both AfferFree
+options can use the original Bike’s SensorData service without an FTDI adapter.
+
+Check **Advanced settings → Diagnostics → Use AfferFree** to skip the first
+two steps. Grupetto stops Affernet before trying either AfferFree reader.
+The settings header shows the active source. See
+[connection details and troubleshooting](docs/bike-service-discovery.md#built-in-afferfree).
 
 ***Note: This project is wholly unaffiliated with Peloton. Please do not approach them for support
 with this app. It relies on undocumented interfaces that are subject to change with any update.***

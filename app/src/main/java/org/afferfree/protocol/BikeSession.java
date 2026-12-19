@@ -24,7 +24,7 @@ public final class BikeSession implements AutoCloseable {
         platform = null;
         current = null;
         try {
-            platform = new Titan(exchange(Titan.identify(), Titan.SIZE, Titan.TIMEOUT_MS));
+            platform = new Titan(exchange(Titan.identify(), Titan.SIZE, Titan.IDENTIFY_TIMEOUT_MS));
             return platform;
         } catch (IllegalArgumentException e) {
             throw new IOException(e.getMessage(), e);

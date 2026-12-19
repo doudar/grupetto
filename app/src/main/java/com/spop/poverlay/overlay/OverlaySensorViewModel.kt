@@ -200,9 +200,9 @@ class OverlaySensorViewModel(
     }
 
     private fun onDeadSensor() {
-        val direct = (application as? com.spop.poverlay.GrupettoApplication)?.afferFree
-        if (direct != null) {
-            mutableErrorMessage.tryEmit("AfferFree · ${direct.status.value.message} Check USB access in Diagnostics.")
+        val status = (application as? com.spop.poverlay.GrupettoApplication)?.equipment?.status?.value
+        if (status != null && !status.connected) {
+            mutableErrorMessage.tryEmit(status.message + if (status.needsPermission) " Check USB access in Diagnostics." else "")
             return
         }
         mutableErrorMessage

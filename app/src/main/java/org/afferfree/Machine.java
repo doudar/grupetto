@@ -3,7 +3,7 @@ package org.afferfree;
 import org.afferfree.protocol.Prism;
 import org.afferfree.protocol.Titan;
 
-/** Only a supported physical USB device can select a machine. */
+/** Original Bike tablets also support the built-in SensorData reader. */
 public enum Machine {
     NONE("equipment"), BIKE("Bike"), PLUS("Bike+"), TREAD("Tread");
 

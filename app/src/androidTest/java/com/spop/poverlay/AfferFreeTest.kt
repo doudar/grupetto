@@ -9,8 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
-import com.spop.poverlay.sensor.interfaces.AfferFreeSensorInterface
-import com.spop.poverlay.sensor.interfaces.AfferFreeStatus
+import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -29,7 +29,7 @@ class AfferFreeTest {
         var requests = 0
         compose.setContent {
             androidx.compose.foundation.layout.Column {
-                AfferFreeSetting(selected.value, enabled.value, AfferFreeStatus("USB access required", true),
+                AfferFreeSetting(selected.value, enabled.value, EquipmentStatus("USB access required", true),
                     { selected.value = it }, { requests++ })
             }
         }
@@ -39,7 +39,8 @@ class AfferFreeTest {
         compose.onNodeWithText("Request USB access").performClick()
         assertEquals(1, requests)
         checkbox.performClick().assertIsOff()
-        compose.onNodeWithText("Request USB access").assertDoesNotExist()
+        // Automatic fallback can also need a USB grant.
+        compose.onNodeWithText("Request USB access").assertExists()
         compose.runOnIdle { enabled.value = false }
         checkbox.assertIsNotEnabled()
     }
@@ -66,7 +67,7 @@ class AfferFreeTest {
         val owner = SupervisorJob()
         try {
             // NONE deliberately cannot open hardware, even when this test runs on a real tablet.
-            val sensor = AfferFreeSensorInterface(context, CoroutineScope(owner), Machine.NONE, true)
+            val sensor = EquipmentSensorInterface(context, CoroutineScope(owner), Machine.NONE, true)
             assertNull(sensor.bikeControl)
             repeat(2) { index ->
                 val first = launch { sensor.power.collect { fail("Unexpected offline power") } }

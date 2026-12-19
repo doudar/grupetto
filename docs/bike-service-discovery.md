@@ -1,49 +1,75 @@
 # Permanent bike service discovery
 
-Open **Advanced settings → Diagnostics**. Leave **Use built-in AfferFree**
-unchecked to use the normal Affernet connection or a saved provider. Exit model
-emulation before changing the sensor source.
+Open **Advanced settings → Diagnostics**. With **Use AfferFree** unchecked
+and no saved provider, the original Bike tries these sources in order.
+
+1. **Affernet** uses the Bike callback interface.
+2. **SensorData** requests cadence, power and resistance from the Bike’s Android sensor service.
+3. **Installed AfferFree** subscribes to the standalone app’s equipment API.
+4. **Built-in AfferFree** runs inside Grupetto and needs no additional APK.
+
+Bike+ and Tread skip the original Bike’s SensorData step. Each reader must
+deliver live telemetry. A missing provider, denied bind, incompatible Binder,
+startup timeout or stalled stream advances to the next reader. Zero watts and
+zero cadence are valid. The last reader retries with a delay of up to eight
+seconds. A new session starts at the top of the selected list.
+
+Check **Use AfferFree** to start with installed AfferFree and fall back to
+the built-in reader. Changing the checkbox saves the choice, stops the overlay
+and trainer control, and restarts Grupetto. Start the overlay again when ready.
+Uncheck it to restore automatic selection or your previous manually selected
+provider. Exit model emulation before changing the sensor source.
 
 ## Built-in AfferFree
 
-Check **Use built-in AfferFree** to test direct USB. Changing the checkbox stops
-the overlay and trainer control, saves the choice and restarts Grupetto. Start the
-overlay again when ready. The settings header shows the connection status.
-If Android needs a USB grant, return to Diagnostics and tap **Request USB access**.
-Only grant access to the controller or its dedicated adapter.
+The settings header shows the selected reader and connection status. Both
+AfferFree readers can use the original Bike’s internal sensor service.
+Grupetto needs no ADB serial permission for this path.
 
-| Equipment | USB vendor and product | What to verify |
+| Equipment | Connection | Readings |
 | --- | --- | --- |
-| Original Bike | Dedicated FTDI `0403:6001` or `0403:6015` at 19,200 baud | Cadence, power and manual resistance |
-| Bike+ | Titan `317e:a005` | Cadence, power and target resistance. Trainer control requires the existing Bike+ eligibility checks and fresh USB telemetry. |
-| Tread | Prism `317e:a004` | Current speed and incline. No belt or incline commands are included. |
+| Original Bike (RB1VO or RB1VQ) | Built-in Android SensorData on supported, unlocked tablets, or a dedicated FTDI adapter (`0403:6001` or `0403:6015`, 19,200 baud) | Cadence, power and manual resistance |
+| Bike+ | Titan USB `317e:a005` | Cadence, power and target resistance. Trainer control requires a verified Bike+ and fresh readings. |
+| Tread | Prism USB `317e:a004` | Current speed and incline, read-only |
 
-Connect one supported controller. On tablets without a platform setting, connect
-it **before** switching so Grupetto can select the correct Bluetooth profile at
-startup. Tread+ and Row are unsupported. The original Bike's system-owned serial
-port alone cannot supply USB readings. If the port is busy, Grupetto leaves its
-owner in place. A missing, busy or denied controller never triggers service
-discovery or a fallback to Affernet. Unplugging a connected controller disarms
-trainer control. Reconnecting does not replay a target.
+For USB, connect one controller. On tablets without a platform setting, connect
+it **before** switching so Grupetto can select the correct Bluetooth profile.
+Use **Request USB access** in Diagnostics if prompted for the built-in reader.
+Grant access only to your equipment or its dedicated adapter. A permitted
+adapter takes priority when the reader opens. Tread+ and Row are unsupported.
+Disconnecting disarms trainer control. Reconnecting never replays a target.
 
-Service discovery, calibration capture and board setup stay off in direct mode.
-Uncheck the box to restore the previous service selection. A saved provider
-remains saved throughout the test.
+### Releasing Affernet
+
+Before either AfferFree reader connects, Grupetto releases its previous
+binding and requests that Android stop the stock Affernet service. On Android
+13 and earlier it also requests cleanup of that package’s background process.
+A protected system process can remain cached after the service has stopped.
+Other apps bound to Affernet can keep the service running. If readings time
+out, close other apps using the Bike and retry. An administrator can also use
+`adb shell am force-stop com.onepeloton.affernetservice` while the Bike is idle.
+
+Automatic selection leaves a working Affernet or SensorData connection alone.
+Grupetto suspends discovery during AfferFree use. Original Bike calibration
+and board setup require the verified native Affernet connection.
 
 ### Source and scope
 
-Grupetto embeds the USB transport and protocol sessions adapted from
-[AfferFree 0.2.1](https://github.com/doudar/AfferFree/tree/8b24c5c935b1352d062248f0044457518c37586d)
+Grupetto adapts the reader, protocol sessions and client API from
+[AfferFree 0.3.0](https://github.com/doudar/AfferFree/tree/8f4f61ef6d3467b2c06d8e4e4f74f9370e5c4f40)
 under [the MIT license](../app/src/main/assets/licenses/AfferFree.txt).
 The private [bound service](../app/src/main/java/org/afferfree/AfferFreeService.kt)
-shares one reader across Grupetto consumers. It has no external Binder API,
-boot receiver or standalone app dependency. The protocol subset omits
-maintenance, clock writes, calibration writes and Tread control. Physical
-USB operation and Bike+ motor response still need hardware testing.
+shares one session across all consumers. The embedded reader has no Affernet
+bindings, compatibility interfaces, boot receiver, calibration writes or Tread
+controls. Grupetto manages provider selection and Affernet shutdown separately.
+
+The installed client uses `org.afferfree.client.EQUIPMENT` (0.3.0) or the
+earlier `org.afferfree.client.USB` action (0.2.1). Grupetto ignores AfferFree’s
+compatibility actions during Affernet selection and manual probes.
 
 ## Discover an installed service
 
-With AfferFree off, choose **Discover bike services**. Discovery is available
+With a native reader or a manually selected service, choose **Discover bike services**. Discovery is available
 on unrecognized tablets too.
 
 The scanner inventories installed Android services and their manifest actions,
@@ -95,7 +121,7 @@ platforms cannot be reclassified as bikes just because Affernet exposes a bike b
 
 Discovered connections provide telemetry only. They do not enable motor control,
 tablet calibration overrides, sensor-board writes or pedal calibration collection.
-Automatic device selection retains the existing control/calibration behavior.
+Automatic selection exposes native calibration only while using the verified original Bike service.
 
 ## Diagnostic reports
 
@@ -145,10 +171,12 @@ to provision them. No OpenPelo source changes are included here.
 ## Validation
 
 JVM tests cover protocol recognition, generic Messenger rejection, unknown active
-services, candidate ordering, inaccessible Affernet priority, sample validation,
+services, candidate ordering, inaccessible Affernet fallback, sample validation,
 non-bike platform exclusion and filtered connection metadata.
 
 Android tests use a separate fixture APK with unfamiliar service/action names. They
 exercise real manifest discovery, Affernet V1/Bike+ Binder reads, unknown-interface
 handling without telemetry calls, saved selection/restoration, changed-descriptor
-rejection, report export and cancellation. Fixtures do not access bike hardware.
+rejection, report export and cancellation. Additional tests exercise service
+handoff order, interrupted streams, cancellation, stale callbacks and combined
+or reordered SensorData replies. Fixtures do not access bike hardware.

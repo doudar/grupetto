@@ -7,11 +7,10 @@ public final class BikeStatus {
     public final int rpm, powerRaw, resistance, target;
 
     BikeStatus(byte[] frame) {
-        if (frame.length != Titan.SIZE) throw new IllegalArgumentException("Expected 256 bytes");
+        if (frame.length != Titan.SIZE) throw new Titan.InvalidReply("status-length");
         ByteBuffer data = ByteBuffer.wrap(frame);
-        if (data.getInt(0) != 0xdeadbeef || data.getInt(252) != 0xccddeeff) {
-            throw new IllegalArgumentException("Bad status markers");
-        }
+        if (data.getInt(0) != 0xdeadbeef) throw new Titan.InvalidReply("status-header");
+        if (data.getInt(252) != 0xccddeeff) throw new Titan.InvalidReply("status-trailer");
         rpm = data.getInt(32);
         resistance = data.getInt(36);
         target = data.getInt(40);

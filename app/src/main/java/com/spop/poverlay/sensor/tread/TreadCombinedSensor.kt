@@ -5,6 +5,8 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.Parcel
 import com.spop.poverlay.sensor.TreadData
+import com.spop.poverlay.sensor.interfaces.DeviceType
+import com.spop.poverlay.sensor.interfaces.SensorInterface
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -45,41 +47,42 @@ class TreadCombinedSensor(
     // Retained so [stop] can unbind it and prevent ServiceConnectionLeaked. May be
     // null in tests that drive the binder directly without a real bind.
     private val connection: ServiceConnection? = null
-) {
+) : SensorInterface {
+    override val deviceType = DeviceType.Tread
     private val mutablePower = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val power = mutablePower.asSharedFlow()
+    override val power = mutablePower.asSharedFlow()
 
     private val mutableCadence = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val cadence = mutableCadence.asSharedFlow()
+    override val cadence = mutableCadence.asSharedFlow()
 
     private val mutableResistance = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val resistance = mutableResistance.asSharedFlow()
+    override val resistance = mutableResistance.asSharedFlow()
 
     private val mutableSpeed = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val speed = mutableSpeed.asSharedFlow()
+    override val speed = mutableSpeed.asSharedFlow()
 
     private val mutableIncline = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val incline = mutableIncline.asSharedFlow()
+    override val incline = mutableIncline.asSharedFlow()
 
     private var callbackRegistered = false
     private var unbound = false

@@ -2,30 +2,28 @@ package com.spop.poverlay.sensor.interfaces
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.os.IBinder
 import android.os.SystemClock
-import com.spop.poverlay.control.BikeSample
-import com.spop.poverlay.sensor.bindBikeService
+import com.spop.poverlay.sensor.discovery.readBikeDescriptor
 import com.spop.poverlay.sensor.tread.inclinePercentFromRaw
 import com.spop.poverlay.sensor.tread.mphFromRaw
 import com.spop.poverlay.sensor.tread.treadPower
 import com.spop.poverlay.util.isTreadPlatform
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
+import java.io.IOException
+import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.shareIn
-import kotlinx.coroutines.launch
-import org.afferfree.AfferFreeService
+import kotlinx.coroutines.flow.mapNotNull
 import org.afferfree.Machine
 import org.afferfree.Reading
-import org.afferfree.Waiting
+import org.afferfree.client.AfferFree
+import org.afferfree.client.IAfferFree
+import org.afferfree.client.IMetricsListener
 
 /** A shared tablet model alone cannot distinguish a Bike+ from a Tread or Row. */
 internal fun directMachine(platform: String?, attached: () -> Machine): Machine {
@@ -39,72 +37,82 @@ internal fun directMachine(platform: String?, attached: () -> Machine): Machine 
     }
 }
 
-internal data class AfferFreeStatus(val message: String, val needsPermission: Boolean = false,
-    val connected: Boolean = false)
+/** Only the equipment API and the earlier USB-only API have the direct-reader contract. */
+internal fun installedAfferFree(context: Context): Intent? =
+    listOf(AfferFree.intent(), AfferFree.usbIntent()).firstOrNull {
+        context.packageManager.resolveService(it, 0)?.serviceInfo?.exported == true
+    }
 
-internal class AfferFreeSensorInterface(
-    context: Context,
-    scope: CoroutineScope,
-    machine: Machine,
-    controlSupported: Boolean,
-) : SensorInterface {
-    override val deviceType = if (machine == Machine.TREAD) DeviceType.Tread else DeviceType.Bike
-    private val searching = AfferFreeStatus("Looking for ${machine.label} via USB…")
-    private val mutableStatus = MutableStateFlow(searching)
-    val status = mutableStatus.asStateFlow()
-    @Volatile private var connection: AfferFreeService.LocalBinder? = null
-    override val bikeControl = if (machine == Machine.PLUS && controlSupported) {
-        configuredBikeControl(context, true) { connection?.setResistance(it) == true }
-    } else null
+internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
+    if (!AfferFree.isFresh(sample)) return null
+    val source = sample.getString(AfferFree.SOURCE)
+    val sensorData = source == AfferFree.SENSOR_DATA
+    if (source != AfferFree.USB && !(sensorData && machine == Machine.BIKE)) return null
+    val reported = sample.getString(AfferFree.MACHINE)
+    if (machine == Machine.TREAD && reported == AfferFree.TREAD) {
+        val mph = sample.getDouble(AfferFree.SPEED_MPH, Double.NaN)
+        val grade = sample.getDouble(AfferFree.GRADE_PERCENT, Double.NaN)
+        if (mph !in 0.0..25.5 || grade !in 0.0..25.5) return null
+        return Reading(speedTenths = (mph * 10).roundToInt(), inclineTenths = (grade * 10).roundToInt())
+    }
+    val plus = machine == Machine.PLUS && reported == AfferFree.BIKE_PLUS
+    if (!plus && !(machine == Machine.BIKE && reported == AfferFree.BIKE)) return null
+    val watts = sample.getDouble(AfferFree.WATTS, Double.NaN)
+    val rpm = sample.getInt(AfferFree.RPM, -1)
+    val actual = sample.getInt(AfferFree.RESISTANCE, -1)
+    val level = if (plus) sample.getInt(AfferFree.TARGET_RESISTANCE, -1) else actual
+    if (actual !in 0..100 || level !in 0..100 || watts !in 0.0..2500.0 || rpm !in 0..250) return null
+    if (!plus && (watts > 2000.0 || rpm > 199)) return null
+    return Reading(watts.toFloat(), rpm.toFloat(), level, sensorData = sensorData)
+}
 
-    fun requestUsbAccess() = checkNotNull(connection) { "USB service disconnected" }.requestAccess()
+/** One subscription. Drop stale, repeated or mismatched callbacks before they can keep a ride alive. */
+internal class InstalledAfferFree(private val machine: Machine, private val binder: IBinder) {
+    private val service = IAfferFree.Stub.asInterface(binder)
+    @Volatile private var received = -1L
 
-    // A single binding feeds settings, the overlay and all transmitters. Dropping the last
-    // subscriber releases USB and invalidates the replay before the next ride.
-    private val readings = flow {
-        val binding = bindBikeService(context) {
-            Intent(context, AfferFreeService::class.java).putExtra("machine", machine.name)
+    private val packets = callbackFlow<Bundle> {
+        check(readBikeDescriptor(binder) == IAfferFree.DESCRIPTOR) { "Unexpected AfferFree interface" }
+        val listener = object : IMetricsListener.Stub() {
+            override fun onMetrics(sample: Bundle?) { if (sample != null) trySend(sample) }
+            override fun onDisconnected() { close(IOException("AfferFree disconnected")) }
         }
+        val death = IBinder.DeathRecipient { close(IOException("AfferFree stopped")) }
+        binder.linkToDeath(death, 0)
         try {
-            val local = binding.binder as AfferFreeService.LocalBinder
-            connection = local
-            coroutineScope {
-                var ticks: Job? = null
-                var connected = false
-                local.events.collect { event ->
-                    when (event) {
-                        is Waiting -> {
-                            mutableStatus.value = AfferFreeStatus(event.reason, event.needsPermission)
-                            if (connected) {
-                                connected = false
-                                ticks?.cancel()
-                                bikeControl?.acceptSample(null)
-                                // Clear the last broadcast values once, without a fake idle heartbeat.
-                                emit(Reading())
-                            }
-                        }
-                        is Reading -> {
-                            bikeControl?.acceptSample(BikeSample(event.watts, event.rpm,
-                                event.resistance, SystemClock.elapsedRealtime()))
-                            if (!connected) {
-                                connected = true
-                                mutableStatus.value = AfferFreeStatus("${machine.label} connected via USB", connected = true)
-                                if (bikeControl != null) ticks = launch { bikeControl.runTicks() }
-                            }
-                            emit(event)
-                        }
-                    }
-                }
-            }
+            service.subscribe(listener)
+            awaitClose()
         } finally {
-            mutableStatus.value = searching
-            connection = null
-            bikeControl?.acceptSample(null)
-            binding.close()
+            received = -1L
+            runCatching { service.unsubscribe(listener) }
+            runCatching { binder.unlinkToDeath(death, 0) }
         }
-    }.catch { mutableStatus.value = AfferFreeStatus(it.message ?: "USB service unavailable") }
-        .flowOn(Dispatchers.IO)
-        .shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 1_000, replayExpirationMillis = 0), replay = 1)
+    }.buffer(32, BufferOverflow.DROP_OLDEST)
+
+    private var lastSequence = -1L
+    val readings = packets.mapNotNull { sample ->
+        val sequence = sample.getLong(AfferFree.SEQUENCE, -1)
+        if (sequence <= lastSequence) return@mapNotNull null
+        equipmentReading(machine, sample)?.also {
+            lastSequence = sequence
+            received = sample.getLong(AfferFree.RECEIVED_MS)
+        }
+    }
+
+    fun setResistance(level: Int): Boolean {
+        val latest = received
+        if (machine != Machine.PLUS || level !in 0..100 || latest < 0 ||
+            SystemClock.elapsedRealtime() - latest !in 0..AfferFree.MAX_AGE_MS) return false
+        return runCatching { service.setResistance(level) }.isSuccess
+    }
+}
+
+/** Both AfferFree implementations already supply complete, coherent measurements. */
+internal class AfferFreeSensorInterface(machine: Machine) : SensorInterface {
+    override val deviceType = if (machine == Machine.TREAD) DeviceType.Tread else DeviceType.Bike
+    private val readings = MutableSharedFlow<Reading>(replay = 1, extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    fun publish(sample: Reading) { readings.tryEmit(sample) }
 
     override val power = if (deviceType == DeviceType.Tread) readings.map {
         treadPower(mphFromRaw(it.speedTenths), inclinePercentFromRaw(it.inclineTenths))

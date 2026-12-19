@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
-import com.spop.poverlay.sensor.interfaces.AfferFreeStatus
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import kotlin.math.max
@@ -50,24 +50,25 @@ private data class UiScale(
 }
 
 @Composable
-internal fun AfferFreeSetting(checked: Boolean, enabled: Boolean, status: AfferFreeStatus?,
+internal fun AfferFreeSetting(checked: Boolean, enabled: Boolean, status: EquipmentStatus?,
     onChange: (Boolean) -> Unit, onRequestAccess: () -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Checkbox, onChange),
         verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(12.dp))
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text("Use built-in AfferFree", fontWeight = FontWeight.SemiBold)
-            Text("Off uses Affernet or your saved service. Changing this setting stops the overlay and restarts Grupetto.",
+            Text("Use AfferFree", fontWeight = FontWeight.SemiBold)
+            Text("Check to try installed AfferFree, then built-in AfferFree. Automatic selection tries Affernet and SensorData first. " +
+                "Both AfferFree options stop Affernet. Changing this setting restarts Grupetto.",
                 fontSize = 13.sp, color = Color(0xFF9EAEC0))
         }
     }
-    if (checked && status != null) {
+    if (status != null) {
         Text(status.message, fontSize = 15.sp)
         if (status.needsPermission) {
             Text("Grant access only to your equipment or its dedicated Bike adapter.", fontSize = 13.sp)
             OutlinedButton(onRequestAccess, enabled = enabled) { Text("Request USB access") }
         }
-        Text("Direct USB only. Service discovery and built-in power calibration are off.",
+        if (status.provider?.afferFree == true) Text("Service discovery and Bike calibration are paused while AfferFree is in use.",
             fontSize = 13.sp, color = Color(0xFF9EAEC0))
     }
     Divider()
@@ -105,7 +106,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val bpm by HeartRateManager.heartRate.collectAsStateWithLifecycle()
     val heartStatus by HeartRateManager.status.collectAsStateWithLifecycle()
     val powerStatus by viewModel.powerMeterStatus.collectAsStateWithLifecycle()
-    val direct = viewModel.afferFreeStatus?.collectAsStateWithLifecycle()?.value
+    val equipment = viewModel.equipmentStatus?.collectAsStateWithLifecycle()?.value
     val meter by viewModel.powerMeterDevice.collectAsStateWithLifecycle()
     val externalWatts by viewModel.powerMeterReading.collectAsStateWithLifecycle()
     val grupettoTable by viewModel.grupettoCalibrationState.collectAsStateWithLifecycle()
@@ -145,8 +146,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             }
                         }
                         Text(viewModel.emulatedModel?.let { "${it.label} emulation · Simulated data · Radios off" }
-                            ?: direct?.let {
-                                "AfferFree · " + if (it.needsPermission) "Grant USB access in Diagnostics" else it.message
+                            ?: equipment?.let {
+                                if (it.needsPermission) "Grant USB access in Diagnostics" else it.message
                             }
                             ?: "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp)
                     }
@@ -272,9 +273,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                         val discovery by viewModel.discoveryState.collectAsStateWithLifecycle()
                                         AfferFreeSetting(viewModel.useAfferFree,
                                             !viewModel.isPreview && !discovery.scanning && !viewModel.changingService.value,
-                                            direct,
+                                            equipment,
                                             viewModel::setAfferFree, viewModel::requestUsbAccess)
-                                        if (!viewModel.useAfferFree) {
+                                        if (!viewModel.useAfferFree && equipment?.provider?.afferFree != true) {
                                             val connection by viewModel.discoveryConnection.collectAsStateWithLifecycle()
                                             com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel(discovery, connection, viewModel.isPreview,
                                                 viewModel::discoverBikeServices, viewModel::cancelBikeDiscovery, viewModel::useDiscoveredBikeService,
@@ -292,7 +293,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
-                        direct?.connected ?: (watts.isFinite() || cadence.isFinite()),
+                        equipment?.connected ?: (watts.isFinite() || cadence.isFinite()),
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
                         onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,

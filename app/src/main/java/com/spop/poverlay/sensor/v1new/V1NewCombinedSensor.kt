@@ -59,13 +59,10 @@ class V1NewCombinedSensor(
             Timber.w("V1NewCombinedSensor already started")
             return
         }
-        try {
-            registerCallback()
-            isRegistered = true
-            Timber.d("V1NewCombinedSensor started successfully")
-        } catch (e: Exception) {
-            Timber.e(e, "Failed to start V1NewCombinedSensor")
-        }
+        // A rejected registration is terminal for this binding. The owner can try the next one now.
+        registerCallback()
+        isRegistered = true
+        Timber.d("V1NewCombinedSensor started successfully")
     }
 
     fun stop() {

@@ -12,18 +12,34 @@ public final class V1Session implements AutoCloseable {
 
     public V1Session(Transport port) { this.port = port; }
 
+    /** Read a complete frame for a fixed sensor query, over serial or Android SensorData. */
+    @FunctionalInterface
+    public interface Reader {
+        byte[] query(V1.Query query) throws IOException;
+    }
+
+    public static V1Status readRound(Reader reader) throws IOException {
+        try {
+            byte[] rpm = reader.query(V1.Query.RPM);
+            if (rpm.length > 0 && (rpm[0] & 255) == 0xe1) return V1.combined(rpm);
+            V1.Query.RPM.decode(rpm);
+            byte[] power = reader.query(V1.Query.POWER);
+            V1.Query.POWER.decode(power);
+            byte[] adc = reader.query(V1.Query.ADC);
+            V1.Query.ADC.decode(adc);
+            return V1.sample(rpm, power, adc, reader.query(V1.Query.RESISTANCE));
+        } catch (IllegalArgumentException e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
     public synchronized V1Status poll() throws IOException {
         if (closed) throw new IOException("Bike port closed");
         try {
-            byte[] rpm = query(V1.Query.RPM);
-            if ((rpm[0] & 255) == 0xe1) return V1.combined(rpm);
-            byte[] power = query(V1.Query.POWER);
-            byte[] adc = query(V1.Query.ADC);
-            byte[] resistance = query(V1.Query.RESISTANCE);
-            return V1.sample(rpm, power, adc, resistance);
-        } catch (IOException | IllegalArgumentException e) {
+            return readRound(this::query);
+        } catch (IOException e) {
             try { close(); } catch (IOException suppressed) { e.addSuppressed(suppressed); }
-            throw new IOException(e.getMessage(), e);
+            throw e;
         }
     }
 
@@ -43,9 +59,7 @@ public final class V1Session implements AutoCloseable {
             int expected = (frame[2] & 255) + 5;
             if (expected > frame.length || used > expected) throw new IOException("Invalid Bike reply size");
             if (used < expected) continue;
-            byte[] result = Arrays.copyOf(frame, used);
-            if (query != V1.Query.RPM || (result[0] & 255) != 0xe1) query.decode(result);
-            return result;
+            return Arrays.copyOf(frame, used);
         }
     }
 
