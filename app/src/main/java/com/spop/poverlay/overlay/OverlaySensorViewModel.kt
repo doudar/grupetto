@@ -200,6 +200,11 @@ class OverlaySensorViewModel(
     }
 
     private fun onDeadSensor() {
+        val direct = (application as? com.spop.poverlay.GrupettoApplication)?.afferFree
+        if (direct != null) {
+            mutableErrorMessage.tryEmit("AfferFree · ${direct.status.value.message} Check USB access in Diagnostics.")
+            return
+        }
         mutableErrorMessage
             .tryEmit(
                 "The sensors seem to have fallen asleep." +

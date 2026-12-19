@@ -1,8 +1,50 @@
 # Permanent bike service discovery
 
-Open **Bike service discovery** in the configuration screen's footer, then choose
-**Discover bike services**. Discovery is available on unrecognized tablets too;
-model emulation must be turned off to scan real services.
+Open **Advanced settings → Diagnostics**. Leave **Use built-in AfferFree**
+unchecked to use the normal Affernet connection or a saved provider. Exit model
+emulation before changing the sensor source.
+
+## Built-in AfferFree
+
+Check **Use built-in AfferFree** to test direct USB. Changing the checkbox stops
+the overlay and trainer control, saves the choice and restarts Grupetto. Start the
+overlay again when ready. The settings header shows the connection status.
+If Android needs a USB grant, return to Diagnostics and tap **Request USB access**.
+Only grant access to the controller or its dedicated adapter.
+
+| Equipment | USB vendor and product | What to verify |
+| --- | --- | --- |
+| Original Bike | Dedicated FTDI `0403:6001` or `0403:6015` at 19,200 baud | Cadence, power and manual resistance |
+| Bike+ | Titan `317e:a005` | Cadence, power and target resistance. Trainer control requires the existing Bike+ eligibility checks and fresh USB telemetry. |
+| Tread | Prism `317e:a004` | Current speed and incline. No belt or incline commands are included. |
+
+Connect one supported controller. On tablets without a platform setting, connect
+it **before** switching so Grupetto can select the correct Bluetooth profile at
+startup. Tread+ and Row are unsupported. The original Bike's system-owned serial
+port alone cannot supply USB readings. If the port is busy, Grupetto leaves its
+owner in place. A missing, busy or denied controller never triggers service
+discovery or a fallback to Affernet. Unplugging a connected controller disarms
+trainer control. Reconnecting does not replay a target.
+
+Service discovery, calibration capture and board setup stay off in direct mode.
+Uncheck the box to restore the previous service selection. A saved provider
+remains saved throughout the test.
+
+### Source and scope
+
+Grupetto embeds the USB transport and protocol sessions adapted from
+[AfferFree 0.2.1](https://github.com/doudar/AfferFree/tree/8b24c5c935b1352d062248f0044457518c37586d)
+under [the MIT license](../app/src/main/assets/licenses/AfferFree.txt).
+The private [bound service](../app/src/main/java/org/afferfree/AfferFreeService.kt)
+shares one reader across Grupetto consumers. It has no external Binder API,
+boot receiver or standalone app dependency. The protocol subset omits
+maintenance, clock writes, calibration writes and Tread control. Physical
+USB operation and Bike+ motor response still need hardware testing.
+
+## Discover an installed service
+
+With AfferFree off, choose **Discover bike services**. Discovery is available
+on unrecognized tablets too.
 
 The scanner inventories installed Android services and their manifest actions,
 permissions, enabled/exported state, process, package version and system-app status.

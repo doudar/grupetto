@@ -76,6 +76,7 @@
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
 
 
@@ -119,6 +120,8 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Displays live workout statistics overlay" />
         </service>
+
+        <service android:name="org.afferfree.AfferFreeService" android:exported="false" />
 
         <service android:name=".calibration.CalibrationCaptureService" android:exported="false"
             android:foregroundServiceType="connectedDevice" />
