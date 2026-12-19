@@ -10,7 +10,7 @@ class V1BikeServiceTest {
     @Test fun `Affernet protocol wins even under an unfamiliar package name`() {
         val affernet = candidate(V1BikeService.Affernet, "vendor.nextgeneration")
         val legacy = candidate(V1BikeService.SensorData, "com.peloton.service.SensorData")
-        assertEquals(listOf(affernet), selectV1BikeServices(listOf(legacy, affernet)))
+        assertEquals(listOf(affernet, legacy), selectV1BikeServices(listOf(legacy, affernet)))
     }
 
     @Test fun `SensorData implementations do not require a known package name`() {
@@ -18,10 +18,10 @@ class V1BikeServiceTest {
         assertEquals(listOf(legacy), selectV1BikeServices(listOf(legacy)))
     }
 
-    @Test fun `permission denied Affernet does not authorize serial takeover`() {
+    @Test fun `permission denied Affernet falls back to accessible SensorData`() {
         val blocked = candidate(V1BikeService.Affernet, "vendor.sensor", accessible = false)
         val legacy = candidate(V1BikeService.SensorData, "vendor.legacy")
-        assertTrue(selectV1BikeServices(listOf(blocked, legacy)).isEmpty())
+        assertEquals(listOf(legacy), selectV1BikeServices(listOf(blocked, legacy)))
     }
 
     @Test fun `system implementations are attempted before sideloaded compatible services`() {

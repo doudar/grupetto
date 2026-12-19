@@ -46,12 +46,12 @@ internal fun discoverV1BikeServices(context: Context): List<V1ServiceCandidate> 
     }.distinctBy { it.protocol to it.component }
 }
 
-/** Keep Affernet priority even if its permission is denied: it may still own the UART. */
+/** Try Affernet services first, falling back to accessible SensorData services if Affernet fails. */
 internal fun selectV1BikeServices(candidates: List<V1ServiceCandidate>): List<V1ServiceCandidate> {
-    val protocol = if (candidates.any { it.protocol == V1BikeService.Affernet })
-        V1BikeService.Affernet else V1BikeService.SensorData
-    return candidates.filter { it.protocol == protocol && it.accessible }
-        .sortedWith(compareByDescending<V1ServiceCandidate> { it.systemApp }.thenBy { it.component })
+    val accessible = candidates.filter { it.accessible }
+    val (affernet, sensorData) = accessible.partition { it.protocol == V1BikeService.Affernet }
+    val comparator = compareByDescending<V1ServiceCandidate> { it.systemApp }.thenBy { it.component }
+    return affernet.sortedWith(comparator) + sensorData.sortedWith(comparator)
 }
 
 internal fun validateV1ServiceDescriptor(protocol: V1BikeService, descriptor: String?) {
