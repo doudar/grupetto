@@ -200,6 +200,11 @@ class OverlaySensorViewModel(
     }
 
     private fun onDeadSensor() {
+        val status = (application as? com.spop.poverlay.GrupettoApplication)?.equipment?.status?.value
+        if (status != null && !status.connected) {
+            mutableErrorMessage.tryEmit(status.message + if (status.needsPermission) " Check USB access in Diagnostics." else "")
+            return
+        }
         mutableErrorMessage
             .tryEmit(
                 "The sensors seem to have fallen asleep." +

@@ -22,6 +22,25 @@ class PermanentDiscoveryTest {
         override fun getExternalFilesDir(type: String?) = File(cacheDir, id).apply { mkdirs() }
     }
 
+    @Test fun directUsbSuspendsDiscoveryAndPreservesTheSavedProviderAcrossRestarts() {
+        val isolated = isolatedContext()
+        val original = BikeServiceProfile(endpoint("vendor.cycle.V1"), BikeProtocol.AffernetV1)
+        val store = BikeDiscoveryStore(isolated)
+        assertFalse(store.useAfferFree)
+        assertTrue(store.select(original))
+        assertTrue(BikeServiceDiscovery(isolated).setAfferFree(true))
+        val direct = BikeServiceDiscovery(isolated, inventoryProvider = { error("Unexpected scan") })
+        assertTrue(direct.useAfferFree)
+        assertNull(direct.selectedProfile())
+        direct.scan()
+        assertFalse(direct.state.value.scanning)
+        assertFalse(direct.clearSelection())
+        assertTrue(direct.setAfferFree(false))
+        val restored = BikeServiceDiscovery(isolated)
+        assertFalse(restored.useAfferFree)
+        assertEquals(original, restored.state.value.selected)
+    }
+
     @Test fun manifestInventoryFindsUnknownActionsWithoutAQueryAllowlist() = runBlocking {
         val inventory = collectBikeServiceInventory(context)
         val service = inventory.services.single { it.className == endpoint("").className }

@@ -58,7 +58,34 @@ class ConfigurationViewModel(
     private val serviceDiscovery = (application as GrupettoApplication).bikeServiceDiscovery
     val discoveryState = serviceDiscovery.state
     val discoveryConnection = serviceDiscovery.connection
-    fun discoverBikeServices() { if (!isPreview) serviceDiscovery.scan() }
+    val useAfferFree = serviceDiscovery.useAfferFree
+    internal val equipmentStatus = (application as GrupettoApplication).equipment?.status
+    val changingService = mutableStateOf(false)
+
+    fun setAfferFree(enabled: Boolean) {
+        if (isPreview || changingService.value || enabled == useAfferFree || discoveryState.value.scanning) return
+        if (boardSetupRunning()) {
+            infoPopup.value = "Finish board setup before changing sensor services."
+            return
+        }
+        changingService.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            if (serviceDiscovery.setAfferFree(enabled)) restartForBikeService()
+            else {
+                changingService.value = false
+                infoPopup.postValue("Could not save the sensor service.")
+            }
+        }
+    }
+
+    fun requestUsbAccess() {
+        val sensor = getApplication<GrupettoApplication>().equipment ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try { sensor.requestUsbAccess() }
+            catch (e: Exception) { infoPopup.postValue("Could not request USB access. ${e.message}") }
+        }
+    }
+    fun discoverBikeServices() { if (!isPreview && !changingService.value) serviceDiscovery.scan() }
     fun cancelBikeDiscovery() = serviceDiscovery.cancel()
     fun requestBikeDiscoveryReport() { requestDiscoveryReportExport.value = Unit }
     fun exportBikeDiscoveryReport(uri: android.net.Uri) {
@@ -71,14 +98,14 @@ class ConfigurationViewModel(
         }
     }
     fun useDiscoveredBikeService(result: com.spop.poverlay.sensor.discovery.BikeProbeResult) {
-        if (isPreview) return
+        if (isPreview || changingService.value) return
         viewModelScope.launch(Dispatchers.IO) {
             if (serviceDiscovery.select(result)) restartForBikeService()
             else infoPopup.postValue("Could not save this service. Run discovery again.")
         }
     }
     fun restoreAutomaticBikeService() {
-        if (isPreview) return
+        if (isPreview || changingService.value) return
         viewModelScope.launch(Dispatchers.IO) {
             if (serviceDiscovery.clearSelection()) restartForBikeService()
             else infoPopup.postValue("Could not restore automatic selection.")

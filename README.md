@@ -14,7 +14,7 @@ You can use it to watch media from sources like Netflix and Youtube while viewin
 
 **Supported hardware:** Peloton Bike (Gen 1), Bike+ (Gen 2), G700 CrossTrainer, and Peloton Tread (broadcasts FTMS Treadmill Data `0x2ACD` &mdash; speed and incline)
 
-Tread mode is enabled only when Peloton's `peloton_platform` setting identifies a
+In the default connection mode, Peloton's `peloton_platform` setting identifies a
 Tread (`prism` or a `prism-` variant). The tablet model alone is not sufficient.
 On a detected Tread, both overlay sizes show speed and incline, with speed selected
 for the graph by default. Bike power, cadence, resistance, and cycling calorie
@@ -22,6 +22,17 @@ estimates remain on the bike display. Missing or unknown platform values retain
 the existing bike behavior. Tread+ is not included in this support.
 
 The Tread connection reads telemetry only; it does not control belt speed or incline.
+
+**Automatic sensor connections**
+
+On an original Bike, Grupetto tries Affernet → SensorData → installed AfferFree
+→ built-in AfferFree. Each step must supply live readings. Both AfferFree
+options can use the original Bike’s SensorData service without an FTDI adapter.
+
+Check **Advanced settings → Diagnostics → Use AfferFree** to skip the first
+two steps. Grupetto stops Affernet before trying either AfferFree reader.
+The settings header shows the active source. See
+[connection details and troubleshooting](docs/bike-service-discovery.md#built-in-afferfree).
 
 ***Note: This project is wholly unaffiliated with Peloton. Please do not approach them for support
 with this app. It relies on undocumented interfaces that are subject to change with any update.***

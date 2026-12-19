@@ -2,8 +2,7 @@ package com.spop.poverlay.sensor.discovery
 
 import android.content.Context
 import android.os.IBinder
-import com.spop.poverlay.sensor.BoundBikeService
-import com.spop.poverlay.sensor.bindBikeService
+import com.spop.poverlay.sensor.withBikeService
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import com.spop.poverlay.sensor.v1legacy.SensorDataSensor
 import com.spop.poverlay.sensor.v1new.V1NewCombinedSensor
@@ -39,13 +38,7 @@ internal suspend fun readBikeDescriptor(binder: IBinder): String? = withTimeout(
 }
 
 internal suspend fun <T> withBikeBinding(context: Context, endpoint: BikeServiceEndpoint,
-    block: suspend (IBinder) -> T): T {
-    var binding: BoundBikeService? = null
-    try {
-        withTimeout(4_000) { bindBikeService(context, endpoint::intent).also { binding = it } }
-        return block(checkNotNull(binding).binder)
-    } finally { binding?.close() }
-}
+    block: suspend (IBinder) -> T): T = withBikeService(context, endpoint::intent, block)
 
 /** Only telemetry adapters are available here. Discovered services never enable motor/calibration writes. */
 internal suspend fun <T> withKnownBikeTelemetry(binder: IBinder, protocol: BikeProtocol,

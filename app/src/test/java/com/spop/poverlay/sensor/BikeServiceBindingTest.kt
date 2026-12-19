@@ -86,4 +86,11 @@ class BikeServiceBindingTest(private val version: String) {
         assertTrue(runCatching { bind() }.isFailure)
         verify(exactly = 1) { context.unbindService(connection.captured) }
     }
+
+    @Test fun `denied bind does not leave a dispatcher behind during fallback`() = runBlocking {
+        setup()
+        every { context.bindService(any(), capture(connection), any<Int>()) } throws SecurityException("denied")
+        assertTrue(runCatching { bind() }.exceptionOrNull() is SecurityException)
+        verify(exactly = 1) { context.unbindService(connection.captured) }
+    }
 }
