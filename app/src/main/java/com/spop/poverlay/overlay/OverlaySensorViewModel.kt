@@ -498,15 +498,18 @@ class OverlaySensorViewModel(
     private fun setupSensorCollection() {
         // Power already carries matching 900 ms bike buckets and source labels. Do not
         // average it again on UI ticks, which could mix corrected and pedal values.
-        collectInto(displayWatts, powerMetric, averageReadout = false)
-        collectInto(sensorInterface.cadence, cadenceMetric)
-        collectInto(sensorInterface.resistance, resistanceMetric)
-        collectInto(sensorInterface.speed, speedMetric)
-        collectInto(sensorInterface.incline, inclineMetric)
-        collectInto(HeartRateManager.heartRate.map { (it ?: 0).toFloat() }, heartRateMetric)
-        launch(Dispatchers.Default) {
-            displayedPower.collect { latestPowerDisplay = it }
+        if (sensorInterface.deviceType == DeviceType.Tread) {
+            collectInto(sensorInterface.incline, inclineMetric)
+        } else {
+            collectInto(displayWatts, powerMetric, averageReadout = false)
+            collectInto(sensorInterface.cadence, cadenceMetric)
+            collectInto(sensorInterface.resistance, resistanceMetric)
+            launch(Dispatchers.Default) {
+                displayedPower.collect { latestPowerDisplay = it }
+            }
         }
+        collectInto(sensorInterface.speed, speedMetric)
+        collectInto(HeartRateManager.heartRate.map { (it ?: 0).toFloat() }, heartRateMetric)
     }
 
     /**

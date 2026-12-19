@@ -8,6 +8,7 @@ import com.spop.poverlay.antplus.AntPlusServer
 import com.spop.poverlay.ble.BleServer
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.interfaces.DummySensorInterface
+import com.spop.poverlay.sensor.interfaces.DeviceType
 import com.spop.poverlay.sensor.interfaces.PelotonBikePlusSensorInterface
 import com.spop.poverlay.sensor.interfaces.PelotonBikeSensorInterfaceV1New
 import com.spop.poverlay.sensor.interfaces.PelotonTreadSensorInterface
@@ -75,9 +76,11 @@ class GrupettoApplication : Application() {
             emulatedModel == null && bikeServiceDiscovery.selectedProfile() == null &&
                 sensorSelection == SensorSelection.BikeV1 && readPelotonPlatform(this) == "v1", grupettoCalibration)
         val bike = createSensorInterface()
-        sensorInterface = if (emulatedModel == null) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
-            bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
-        ) else bike
+        sensorInterface = if (emulatedModel == null && bike.deviceType == DeviceType.Bike) {
+            com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
+                bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
+            )
+        } else bike
         bleServer = BleServer(this, bluetoothManager, sensorInterface)
         // The native control interface supports both Titan and G700. Only Bike+ advertises FE-C.
         val trainer = bike.bikeControl.takeIf {
@@ -88,9 +91,11 @@ class GrupettoApplication : Application() {
 
     private fun createSensorInterface(): SensorInterface {
         emulatedModel?.let { return com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface(it) }
-        bikeServiceDiscovery.selectedProfile()?.let { profile ->
-            return com.spop.poverlay.sensor.discovery.DiscoveredBikeSensorInterface(this, profile,
-                bikeServiceDiscovery::connectionStatus)
+        if (sensorSelection != SensorSelection.Tread) {
+            bikeServiceDiscovery.selectedProfile()?.let { profile ->
+                return com.spop.poverlay.sensor.discovery.DiscoveredBikeSensorInterface(this, profile,
+                    bikeServiceDiscovery::connectionStatus)
+            }
         }
         // Detection is synchronous and reads Settings.Global["peloton_platform"], the
         // value affernetservice writes from the mainboard USB VID/PID ("prism" = Tread,

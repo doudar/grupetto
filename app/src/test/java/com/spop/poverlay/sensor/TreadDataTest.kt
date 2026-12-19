@@ -130,5 +130,9 @@ class TreadDataTest {
         assertEquals(0, data.mcbState)
         assertEquals(2, data.scSystemState)
         assertEquals(true, data.isTreadLocked)
+        assertEquals(1, data.scEmergencyKeyState)
+        val gate = com.spop.poverlay.control.TreadGradeInterlock { 100L }
+        gate.sample(data.packetTime, data.treadLocked, data.scEmergencyKeyState)
+        assertEquals(false, gate.submit { error("Locked Tread reached the grade writer") })
     }
 }

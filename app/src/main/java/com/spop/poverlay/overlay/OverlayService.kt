@@ -114,10 +114,19 @@ class OverlayService : LifecycleEnabledService() {
             startForeground(OverlayServiceId, notification)
         }
         if ((application as GrupettoApplication).emulatedModel == null) HeartRateManager.start(this)
-        if ((application as GrupettoApplication).emulatedModel == null)
-            (application as GrupettoApplication).powerMeterManager.start()
+        val app = application as GrupettoApplication
+        if (app.emulatedModel == null && app.sensorInterface.deviceType == com.spop.poverlay.sensor.interfaces.DeviceType.Bike)
+            app.powerMeterManager.start()
         syncBackgroundExecutionGuards()
         buildDialog()
+        app.sensorInterface.treadGradeControl?.let { control ->
+            lifecycleScope.launch {
+                val requests = combine(control.request, configurationVisible) { request, visible ->
+                    request.takeUnless { visible }
+                }
+                showTreadApprovalRequests(this@OverlayService, control, requests, overlay = true)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -132,6 +141,7 @@ class OverlayService : LifecycleEnabledService() {
     }
 
     override fun onDestroy() {
+        (application as GrupettoApplication).sensorInterface.treadGradeControl?.endWorkout()
         mutableIsRunning.value = false
         removeOverlayViews()
         releaseWakeLock()

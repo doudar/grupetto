@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.map
 enum class DeviceType { Bike, Tread }
 
 interface SensorInterface {
+    val treadInterlockStatus: Flow<com.spop.poverlay.control.TreadInterlockStatus>
+        get() = flowOf(com.spop.poverlay.control.TreadInterlockStatus.Unknown)
+    val treadGradeControl: com.spop.poverlay.control.TreadGradeControl? get() = null
     val bikeControl: com.spop.poverlay.control.BikeControl? get() = null
     val power: Flow<Float>
     /** Display and broadcasts share selected watts; ERG has separate pedal feedback. */

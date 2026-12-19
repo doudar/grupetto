@@ -1,6 +1,8 @@
 package com.spop.poverlay.sensor.interfaces
 
 import android.content.Context
+import com.spop.poverlay.control.TreadGradeControl
+import com.spop.poverlay.control.TreadGradeInterlock
 import com.spop.poverlay.sensor.tread.TreadCombinedSensor
 import com.spop.poverlay.sensor.tread.getTreadBinder
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,7 @@ import timber.log.Timber
 class PelotonTreadSensorInterface(val context: Context) : SensorInterface, CoroutineScope {
 
     private val job = SupervisorJob()
+    override val treadGradeControl = TreadGradeControl(maxTenths = 125, stepTenths = 5)
 
     override val coroutineContext: CoroutineContext
         get() = job + Dispatchers.IO
@@ -34,6 +37,7 @@ class PelotonTreadSensorInterface(val context: Context) : SensorInterface, Corou
         get() = DeviceType.Tread
 
     fun stop() {
+        treadGradeControl.endWorkout()
         job.cancel()
     }
 
@@ -41,8 +45,12 @@ class PelotonTreadSensorInterface(val context: Context) : SensorInterface, Corou
         // Acquire the binding only when collected, and retain ownership through cleanup.
         // There must be no suspension between a successful bind and entering try/finally.
         try {
-            val binding = getTreadBinder(context)
-            val sensor = TreadCombinedSensor(binding.binder, context, binding.connection)
+            val interlock = TreadGradeInterlock(android.os.SystemClock::elapsedRealtime)
+            val binding = getTreadBinder(context, onConnectionLost = {
+                interlock.close()
+                treadGradeControl.endWorkout()
+            })
+            val sensor = TreadCombinedSensor(binding.binder, context, binding.connection, interlock, treadGradeControl)
             try {
                 sensor.start()
                 emit(sensor)
@@ -71,4 +79,6 @@ class PelotonTreadSensorInterface(val context: Context) : SensorInterface, Corou
 
     override val incline: Flow<Float>
         get() = combinedSensorState.flatMapLatest { it.incline }
+
+    override val treadInterlockStatus = combinedSensorState.flatMapLatest { it.gradeInterlock.status }
 }
