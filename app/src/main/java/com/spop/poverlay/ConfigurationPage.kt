@@ -61,6 +61,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val release by viewModel.latestRelease
     val boot by viewModel.autoStartOnBoot.collectAsStateWithLifecycle()
     val timer by viewModel.showTimerWhenMinimized.collectAsStateWithLifecycle()
+    val autoPauseTimer by viewModel.autoPauseTimer.collectAsStateWithLifecycle()
     val overlayItems by viewModel.overlayItems.collectAsStateWithLifecycle()
     val ble by viewModel.bleTxEnabled.collectAsStateWithLifecycle()
     val dircon by viewModel.dirConEnabled.collectAsStateWithLifecycle()
@@ -267,12 +268,13 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     }
                 } else {
                     BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, ant,
-                        viewModel.antPlusSupported, antLabel, timer, boot, showShifters,
+                        viewModel.antPlusSupported, antLabel, timer, autoPauseTimer, boot, showShifters,
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
                         equipment, watts.isFinite() || cadence.isFinite(), onRequestUsb = viewModel::requestUsbAccess,
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
+                        onAutoPauseTimer = viewModel::onAutoPauseTimerClicked,
                         onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,
                         onDirCon = viewModel::onDirConEnabledClicked, onAnt = viewModel::onAntPlusTxEnabledClicked,
@@ -741,12 +743,12 @@ internal fun BikePlusUsbPrompt(status: EquipmentStatus?, onRequest: () -> Unit) 
 @Composable
 private fun BasicSettings(
     modifier: Modifier, isTread: Boolean, bike: com.spop.poverlay.control.ControlState, appConnected: Boolean, overlayRunning: Boolean,
-    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, boot: Boolean, shifters: Boolean,
+    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, autoPauseTimer: Boolean, boot: Boolean, shifters: Boolean,
     backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?,
     equipment: EquipmentStatus?, hasReadings: Boolean, onRequestUsb: () -> Unit,
-    onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
+    onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onAutoPauseTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
     onBackgroundLocation: () -> Unit,
     onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
     onDialog: (String) -> Unit, onAdvanced: () -> Unit, onStartOverlay: () -> Unit,
@@ -783,6 +785,7 @@ private fun BasicSettings(
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
+                    SettingSwitch("Auto-pause timer", autoPauseTimer, onAutoPauseTimer)
                     SettingSwitch("Start with the tablet", boot, onBoot)
                 }
             }

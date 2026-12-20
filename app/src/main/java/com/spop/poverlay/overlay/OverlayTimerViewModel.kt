@@ -74,8 +74,17 @@ open class OverlayTimerViewModel(
                     // Start/resume timer when movement starts
                     mutableTimerStarted.value = true
                     mutableTimerRunning.value = true
-                } else {
+                } else if (configurationRepository.autoPauseTimer.value) {
                     // Pause timer when movement stops
+                    mutableTimerRunning.value = false
+                }
+            }
+        }
+
+        launch {
+            configurationRepository.autoPauseTimer.drop(1).collect { autoPause ->
+                if (autoPause && !isMoving.value) {
+                    // Apply auto-pause immediately if re-enabled while stationary
                     mutableTimerRunning.value = false
                 }
             }
