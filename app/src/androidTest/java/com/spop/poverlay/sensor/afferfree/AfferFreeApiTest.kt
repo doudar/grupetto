@@ -109,6 +109,38 @@ class AfferFreeApiTest {
         assertEquals(2, listener.packets.size)
     }
 
+    @Test fun disablingBeforeTheFirstReadingNotifiesOnlyCurrentSubscribersOnce() {
+        val api = api()
+        val waiting = Listener()
+        val removed = Listener()
+        api.subscribe(waiting)
+        api.subscribe(removed)
+        api.unsubscribe(removed)
+
+        api.disable()
+        api.disable()
+
+        assertEquals(1, waiting.losses)
+        assertEquals(0, removed.losses)
+        assertTrue(waiting.packets.isEmpty())
+    }
+
+    @Test fun disablingAfterSensorLossNotifiesBothExistingAndNewSubscribers() {
+        val api = api()
+        val riding = Listener()
+        api.subscribe(riding)
+        api.publish(bikeFrame(USB, 175f, 70, 31))
+        api.publish(null)
+        assertEquals(1, riding.losses)
+        val waiting = Listener()
+        api.subscribe(waiting)
+
+        api.disable()
+
+        assertEquals(2, riding.losses)
+        assertEquals(1, waiting.losses)
+    }
+
     @Test fun usbContractNeverRelaysSensorDataOrNativeReadings() {
         val api = api(usb = true)
         val listener = Listener()

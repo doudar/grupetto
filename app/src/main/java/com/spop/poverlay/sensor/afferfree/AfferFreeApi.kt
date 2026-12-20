@@ -124,7 +124,8 @@ internal class AfferFreeApi(
     @Synchronized fun disable() {
         val old = subscribers ?: return
         subscribers = null
-        val notify = last != null
+        // Revocation ends every subscription, including clients still waiting for a reading.
+        val notify = old.registeredCallbackCount > 0
         last = null
         old.disarm()
         old.clients.clear()

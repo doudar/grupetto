@@ -59,7 +59,11 @@ Each update represents one complete reading. Bike metrics include watts, cadence
 
 Use `subscribe` for new readings and `getLatest()` for a snapshot. Check `AfferFree.isFresh` at the point of use. A null snapshot means the reading has expired or the reader is offline. Check `getConnectionError()` for status. Clear local values on `onDisconnected()` and always unsubscribe and unbind when finished.
 
-Android can still list the Grupetto component when standalone is installed. Grupetto checks at bind time and monitors package changes while bound. It declines new connections and clears existing readings, subscriptions and resistance requests when standalone appears. After a package change, null binding or binding death, unbind and repeat discovery. Handle `SecurityException` if access changes between discovery and binding. A sensor disconnect alone can resolve on the same subscription.
+Android can still list the Grupetto component when standalone is installed. Grupetto checks at bind time and monitors package changes while bound. It declines new connections and clears existing readings, subscriptions and resistance requests when standalone appears.
+
+When standalone takes over, every subscribed listener receives `onDisconnected()`, even before the first reading or after an earlier sensor disconnect. Check for standalone on that callback. If it now resolves, unbind and repeat discovery. A sensor disconnect alone can resolve on the same subscription.
+
+Also unbind and repeat discovery after an AfferFree package change, null binding or binding death. Handle `SecurityException` if access changes between discovery and binding.
 
 ## Bike+ resistance
 
