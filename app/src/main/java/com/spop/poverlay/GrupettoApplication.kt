@@ -139,7 +139,8 @@ class GrupettoApplication : Application() {
             if (org.afferfree.isOriginalBike(Build.MODEL)) Machine.BIKE else org.afferfree.attachedMachine(this)
         }
         return EquipmentSensorInterface(this, sensorScope, machine,
-            com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL),
+            com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL,
+                titanAttached = machine == Machine.PLUS),
             native = selection.takeUnless { forced },
             onAfferFree = bikeServiceDiscovery::setAfferFreeActive,
             onCalibrationLost = {
