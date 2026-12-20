@@ -31,10 +31,16 @@ class GrupettoCalibrationManager(private val context: Context) {
     val state = mutableState.asStateFlow()
     private val mutablePosition = MutableStateFlow<CalibrationTablePosition?>(null)
     val livePosition = mutablePosition.asStateFlow()
-    private var draft: GrupettoCalibrationProfile? = null
-    private var savedProfile: GrupettoCalibrationProfile? = null
+    @Volatile private var draft: GrupettoCalibrationProfile? = null
+    @Volatile private var savedProfile: GrupettoCalibrationProfile? = null
     @Volatile private var activeProfile: GrupettoCalibrationProfile? = null
     @Volatile private var verifiedBaseline: Pair<List<Int>, Long>? = null
+    // The equipment API carries raw AD but no frame serial or Lxx table. Keep the last
+    // native pair for this tablet, including riders who switch before their first capture.
+    @Volatile private var lastBike: CalibrationBike? = null
+    @Volatile private var capturedBike: CalibrationBike? = null
+    @Volatile internal var afferFreePosition: CalibrationTablePosition? = null
+        private set
     private var recordingSince = Long.MAX_VALUE
     private val activationLock = Any()
     private var recordingRequested = false
@@ -54,6 +60,11 @@ class GrupettoCalibrationManager(private val context: Context) {
 
     private val initialized = scope.async {
         try {
+            val serial = preferences.getString("bikeSerial", null)
+            val points = preferences.getString("bikeBaseline", null)?.split(',')?.map { it.toIntOrNull() ?: 0 }
+            if (!serial.isNullOrBlank() && points != null && validCalibrationTable(points)) {
+                lastBike = CalibrationBike(serial, points, VerifiedV1Version)
+            }
             val loaded = withContext(Dispatchers.IO) { store.load() }
             if (store.resetOnLoad) withContext(Dispatchers.IO) {
                 // Only correction state is reset. The tombstone and cutoff prevent old capture
@@ -101,8 +112,7 @@ class GrupettoCalibrationManager(private val context: Context) {
             val fresh = withContext(Dispatchers.Default) { capture.samples.filter { it.capturedAt >= recordingSince } }
             if (fresh.isEmpty()) return
             val previous = draft?.capture
-            if (previous != null && (previous.frameSerial != capture.frameSerial ||
-                previous.baseline != capture.baseline || previous.serviceVersion != capture.serviceVersion)) {
+            if (previous != null && previous.bike != capture.bike) {
                 val message = "Bike or board baseline changed. Saved efforts kept; restore the original setup or clear the Grupetto draft."
                 mutableState.update { it.copy(recording = false, message = message) }
                 error(message)
@@ -156,7 +166,7 @@ class GrupettoCalibrationManager(private val context: Context) {
                     mutableState.update { it.copy(message = "Record at least one valid effort to activate") }
                     return@withLock
                 }
-                if (verifiedBaseline?.first?.let { it != profile.capture.baseline } == true) {
+                if (!matchesConnectedBike(profile.capture)) {
                     mutableState.update { it.copy(message = "Bike table changed · saved correction cannot be used") }
                     return@withLock
                 }
@@ -281,8 +291,7 @@ class GrupettoCalibrationManager(private val context: Context) {
         return mutex.withLock {
             check(!recordingRequested && !mutableState.value.recording) { "Pause recording before loading a table." }
             val capture = (backup.draft ?: backup.saved)!!.capture
-            val actual = verifiedBaseline?.first
-            if (actual != null && actual != capture.baseline) throw CalibrationBaselineMismatch()
+            if (!matchesConnectedBike(capture)) throw CalibrationBaselineMismatch()
             // Finish disk and memory publication together, even if the file dialog is dismissed.
             withContext(NonCancellable) {
                 deactivate("Loading calibration table")
@@ -424,14 +433,69 @@ class GrupettoCalibrationManager(private val context: Context) {
             if (profile.capture.baseline != baseline) deactivate("Board table changed · Grupetto correction disabled")
         }
     }
-    fun clearVerification() { refitRevision.incrementAndGet(); verifiedBaseline = null; mutablePosition.value = null; mutableState.update { it.copy(verified = false) } }
+    // A loaded backup alone cannot establish which bike is connected.
+    private fun matchesConnectedBike(capture: CalibrationCapture): Boolean {
+        verifiedBaseline?.let { return it.first == capture.baseline }
+        return afferFreePosition == null || lastBike?.let { it == capture.bike } != false
+    }
+
+    internal fun restoreCaptureBike(capture: CalibrationCapture?) {
+        capturedBike = capture?.bike?.takeIf { it.serviceVersion == VerifiedV1Version }
+    }
+
+    internal val afferFreeBike: CalibrationBike?
+        get() = lastBike ?: (activeProfile ?: draft ?: savedProfile)?.capture?.bike ?: capturedBike
+
+    fun clearVerification() {
+        refitRevision.incrementAndGet()
+        verifiedBaseline = null
+        afferFreePosition = null
+        mutablePosition.value = null
+        mutableState.update { it.copy(verified = false) }
+    }
+
+    private fun rememberBike(frame: CalibrationFrame, baseline: List<Int>) {
+        val previous = lastBike
+        if (frame.powerSource != 1 || previous?.serial == frame.frameSerial && previous.baseline == baseline) return
+        val bike = CalibrationBike(frame.frameSerial, baseline, VerifiedV1Version)
+        lastBike = bike
+        scope.launch(Dispatchers.IO) {
+            if (lastBike === bike) preferences.edit().putString("bikeSerial", bike.serial)
+                .putString("bikeBaseline", bike.baseline.joinToString(",")).apply()
+        }
+    }
+
+    /** One call per original Bike packet. Never turn displayed resistance into a raw AD
+     * measurement, or treat a saved table as a fresh Affernet verification. */
+    internal fun afferFreePower(timestamp: Long, nativeWatts: Double, rpm: Double, resistance: Int, adc: Int?): Float? {
+        flywheelTemperature.observe(timestamp, nativeWatts)
+        val bike = afferFreeBike
+        if (adc == null || adc !in 1..9999 || bike == null) {
+            if (afferFreePosition != null) clearVerification()
+            return null
+        }
+        val frame = CalibrationFrame(timestamp, adc, rpm, nativeWatts, bike.serial, 1, resistance)
+        val position = CalibrationTablePosition(frame, bike.baseline)
+        afferFreePosition = position
+        if (shouldUpdatePosition(timestamp)) mutablePosition.value = position
+        val active = activeProfile ?: return null
+        if (active.capture.bike != bike || adc !in bike.baseline.first()..bike.baseline.last()) {
+            mutableState.update { if (it.verified) it.copy(verified = false) else it }
+            return null
+        }
+        return applyCorrection(active, frame)
+    }
+
+    private fun shouldUpdatePosition(timestamp: Long) =
+        mutablePosition.value?.frame?.timestamp?.let { timestamp - it >= 250 } != false
+
     /** Null means this frame was not calibrated; never label a fallback as corrected power. */
     fun correctedPower(frame: CalibrationFrame): Float? {
         flywheelTemperature.observe(frame)
         val baseline = verifiedBaseline
-        if (baseline != null && SystemClock.elapsedRealtime() - baseline.second in 0..6500 &&
-            (mutablePosition.value?.frame?.timestamp?.let { frame.timestamp - it >= 250 } != false)) {
-            mutablePosition.value = CalibrationTablePosition(frame, baseline.first)
+        if (baseline != null && SystemClock.elapsedRealtime() - baseline.second in 0..6500) {
+            rememberBike(frame, baseline.first)
+            if (shouldUpdatePosition(frame.timestamp)) mutablePosition.value = CalibrationTablePosition(frame, baseline.first)
         }
         val profile = activeProfile ?: return null
         val verified = verifiedBaseline ?: return null
@@ -441,6 +505,10 @@ class GrupettoCalibrationManager(private val context: Context) {
         if (verified.first != profile.capture.baseline || SystemClock.elapsedRealtime() - verified.second !in 0..6500) {
             clearVerification(); return null
         }
+        return applyCorrection(profile, frame)
+    }
+
+    private fun applyCorrection(profile: GrupettoCalibrationProfile, frame: CalibrationFrame): Float {
         mutableState.update { if (it.verified) it else it.copy(verified = true) }
         return profile.table!!.corrected(frame.nativeWatts, frame.ad.toDouble(), frame.rpm,
             flywheelTemperature.outputTemperatureAt(frame.timestamp)).toFloat()

@@ -103,9 +103,10 @@ class ConfigurationViewModel(
             }
         }
     }
-    private fun restartForBikeService() {
+    private suspend fun restartForBikeService() {
         val app = getApplication<Application>() as GrupettoApplication
-        app.bikeCalibration.setEnabled(false)
+        kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { app.bikeCalibration.stopIfCollecting() }
+        app.grupettoCalibration.flywheelTemperature.saveBeforeRestart()
         app.sensorInterface.bikeControl?.stop()
         app.stopService(Intent(app, OverlayService::class.java))
         app.bleServer.stop()
@@ -204,19 +205,13 @@ class ConfigurationViewModel(
     private fun requireCalibrationMeter() = com.spop.poverlay.calibration.requireCalibrationMeter(
         hasCalibrationMeter(), { infoPopup.value = it })
     fun recordGrupettoCalibration(enabled: Boolean) {
-        if (!calibration.supported || boardSetupRunning()) return
-        if (enabled && !requireCalibrationMeter()) return
-        calibration.setMode(com.spop.poverlay.calibration.CalibrationMode.FreeRide)
-        if (enabled && !hasBluetoothPermissions()) { requestBluetoothPermissions.value = getRequiredBluetoothPermissions(); return }
-        viewModelScope.launch {
-            val saved = calibration.savedCapture()
-            if (boardSetupRunning() || enabled && !requireCalibrationMeter()) return@launch
-            // Flush the last stream batch before disabling its table consumer.
-            if (!enabled) { calibration.stop(); return@launch }
-            grupettoCalibration.record(enabled, saved)
-            if (enabled && grupettoCalibration.state.value.recording && !calibration.state.value.enabled) setCalibrationEnabled(true)
-            else if (!enabled) setCalibrationEnabled(false)
+        if (!enabled) {
+            viewModelScope.launch { calibration.stop() }
+            return
         }
+        if (!calibration.supported || boardSetupRunning() || !requireCalibrationMeter()) return
+        calibration.setMode(com.spop.poverlay.calibration.CalibrationMode.FreeRide)
+        startCalibrationCapture()
     }
     fun activateGrupettoCalibration(enabled: Boolean) { if (!enabled || !boardSetupRunning()) grupettoCalibration.activate(enabled) }
     fun clearGrupettoCalibration() { if (!boardSetupRunning()) grupettoCalibration.clear() }
@@ -245,17 +240,35 @@ class ConfigurationViewModel(
         if (!calibration.supported || boardSetupRunning()) return
         calibration.setMode(com.spop.poverlay.calibration.CalibrationMode.Guided)
         showGuidedCalibration.value = true
+        startCalibrationCapture()
+    }
+    private fun startCalibrationCapture() {
         if (!hasBluetoothPermissions()) { requestBluetoothPermissions.value = getRequiredBluetoothPermissions(); return }
-        if (!requireCalibrationMeter()) return
         viewModelScope.launch {
             val saved = calibration.savedCapture()
-            if (boardSetupRunning() || !requireCalibrationMeter()) return@launch
+            if (!calibration.supported || boardSetupRunning() || !requireCalibrationMeter()) return@launch
             grupettoCalibration.record(true, saved)
-            if (grupettoCalibration.state.value.recording && !calibration.state.value.enabled) setCalibrationEnabled(true)
+            if (!grupettoCalibration.state.value.recording || calibration.state.value.enabled) return@launch
+            // Loading a large saved fit can outlast a provider handoff.
+            if (!calibration.supported || boardSetupRunning() || !requireCalibrationMeter()) {
+                grupettoCalibration.record(false, null)
+                return@launch
+            }
+            powerMeters.start()
+            ContextCompat.startForegroundService(getApplication(), Intent(getApplication(),
+                com.spop.poverlay.calibration.CalibrationCaptureService::class.java))
         }
     }
-    fun prepareBoardCalibration() { grupettoCalibration.deactivate("Board setup · Grupetto correction off"); boardCalibration.begin() }
-    fun restoreBoardCalibration() { grupettoCalibration.deactivate("Board restore · Grupetto correction off"); boardCalibration.begin(restore = true) }
+    fun prepareBoardCalibration() {
+        if (!calibration.boardSetupSupported) return
+        grupettoCalibration.deactivate("Board setup · Grupetto correction off")
+        boardCalibration.begin()
+    }
+    fun restoreBoardCalibration() {
+        if (!calibration.boardSetupSupported) return
+        grupettoCalibration.deactivate("Board restore · Grupetto correction off")
+        boardCalibration.begin(restore = true)
+    }
     fun writeBoardCalibrationPoint() = boardCalibration.writePoint()
     fun closeBoardCalibration() = boardCalibration.close()
     val showCalibration = mutableStateOf(false)
@@ -267,22 +280,6 @@ class ConfigurationViewModel(
     fun harderCalibration() = calibration.harder()
     fun skipCalibrationTarget() = calibration.skip()
     fun selectCalibrationTarget(target: com.spop.poverlay.calibration.CalibrationTarget) = calibration.selectTarget(target)
-    fun setCalibrationEnabled(enabled: Boolean) {
-        if (!calibration.supported) return
-        if (enabled && boardSetupRunning()) return
-        if (enabled) {
-            if (!requireCalibrationMeter()) return
-            if (!hasBluetoothPermissions()) {
-                requestBluetoothPermissions.value = getRequiredBluetoothPermissions()
-                return
-            }
-            powerMeters.start()
-            ContextCompat.startForegroundService(getApplication(), Intent(getApplication(),
-                com.spop.poverlay.calibration.CalibrationCaptureService::class.java))
-        } else {
-            calibration.setEnabled(false)
-        }
-    }
     fun clearCalibrationCapture() = calibration.clear()
     val powerMeterConnecting = powerMeters.connectingDevice
     val powerMeterDevice = powerMeters.connectedDevice

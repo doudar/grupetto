@@ -1,5 +1,10 @@
 package com.spop.poverlay.calibration
 
+// The version belongs to the source of the serial and Lxx table, even if another
+// reader supplies subsequent raw board readings.
+internal const val VerifiedV1Version = 2040490L
+internal data class CalibrationBike(val serial: String, val baseline: List<Int>, val serviceVersion: Long)
+
 /** Empty capture files contain identity metadata, but no observations to invalidate. */
 internal fun calibrationCaptureMismatches(saved: CalibrationCapture, current: CalibrationCapture): List<String> = buildList {
     if (saved.frameSerial != current.frameSerial) add("bike identity")

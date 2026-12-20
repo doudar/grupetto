@@ -9,16 +9,22 @@ import android.os.Bundle
 import android.os.Parcel
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
+import com.spop.poverlay.calibration.*
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.discovery.BikeProtocol
+import com.spop.poverlay.sensor.power.DisplayPowerSource
+import com.spop.poverlay.sensor.power.ExternalPowerReading
+import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.v1new.V1BikeService
 import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
 import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -165,6 +171,7 @@ class EquipmentFallbackTest {
             assertEquals(70f, sensor.cadence.first())
             assertEquals(41f, sensor.resistance.first())
             assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertTrue(sensor.status.value.calibrationAvailable)
             checkNotNull(fixture.listener).onDisconnected()
             while ("release built-in" !in fixture.calls) delay(10)
         }
@@ -228,7 +235,10 @@ class EquipmentFallbackTest {
 
     @Test fun preferringAfferFreeBypassesNativeAndDeniedStopDoesNotPreventReading() = runBlocking {
         val fixture = Fixture().apply { stopDenied = true }
-        testSession(fixture, forced = true) { assertEquals(197.5f, it.power.first()) }
+        testSession(fixture, forced = true) {
+            assertEquals(197.5f, it.power.first())
+            assertTrue(it.status.value.calibrationAvailable)
+        }
         assertEquals(listOf("stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed"),
             fixture.calls.toList())
     }
@@ -239,6 +249,83 @@ class EquipmentFallbackTest {
             while ("release built-in" !in fixture.calls) delay(10)
         }
         assertEquals(listOf("stop Affernet", "bind built-in", "release built-in"), fixture.calls.toList())
+    }
+
+    @Test fun captureRetainsOneAfferFreeReaderAndPairsRawWattsUntilDisconnect() = runBlocking {
+        val fixture = Fixture()
+        val id = "afferfree-calibration-${System.nanoTime()}"
+        val directory = File(fixture.cacheDir, id).apply { mkdirs() }
+        val context = object : ContextWrapper(fixture) {
+            override fun getFilesDir() = directory
+            override fun getSharedPreferences(name: String, mode: Int) = fixture.getSharedPreferences("$id-$name", mode)
+            override fun stopService(intent: Intent): Boolean {
+                assertEquals(CalibrationCaptureService::class.java.name, intent.component?.className)
+                return true
+            }
+        }
+        val owner = SupervisorJob()
+        val model = GrupettoCalibrationManager(context)
+        val pedals = MutableStateFlow<ExternalPowerReading?>(null)
+        lateinit var capture: BikeCalibrationManager
+        val sensor = EquipmentSensorInterface(fixture, CoroutineScope(owner), Machine.BIKE, false,
+            installed = { AfferFree.intent() }, powerCalibration = model,
+            onCalibrationLost = { withContext(Dispatchers.Main) { capture.stopIfCollecting() } })
+        capture = BikeCalibrationManager(context, pedals, false, model) { sensor }
+        val point = CalibrationSample(675.0, 70.0, 200.0, 220.0, 1)
+        val original = CalibrationCapture("bike", "meter", 2040490, List(31) { 175 + it * 40 }, listOf(point))
+        try {
+            withTimeout(10_000) {
+                withContext(Dispatchers.Main) {
+                    model.importBackup(CalibrationBackup(null, updateUnifiedCalibration(original, null)))
+                    model.activate(true)
+                }
+                model.state.first { it.active }
+                val settings = launch { sensor.power.collect() }
+                sensor.status.first { it.connected }
+                assertTrue(capture.supported)
+                assertFalse(capture.boardSetupSupported)
+                val listener = checkNotNull(fixture.listener)
+                val packets = launch {
+                    var sequence = 1L
+                    while (isActive) {
+                        pedals.value = ExternalPowerReading(217, SystemClock.elapsedRealtime(), "meter")
+                        listener.onMetrics(sample().apply {
+                            putLong(AfferFree.SEQUENCE, ++sequence)
+                            putInt(AfferFree.ADC, 675)
+                        })
+                        delay(100)
+                    }
+                }
+                val display = sensor.displayPower.first { it.source == DisplayPowerSource.Corrected }
+                assertEquals(217.25f, display.watts, .001f)
+                assertEquals(197.5f, display.nativeWatts)
+                withContext(Dispatchers.Main) {
+                    capture.updateStreamSettings(CalibrationStreamSettings(settleSeconds = 0))
+                    model.record(true, null)
+                    capture.setEnabled(true)
+                }
+                capture.state.first { it.frame != null }
+                settings.cancelAndJoin()
+                // The shared reader normally stops one second after the last consumer leaves.
+                capture.state.first { it.sampleCount >= 3 }
+                packets.cancelAndJoin()
+                listener.onDisconnected()
+                model.state.first { !it.recording }
+                assertFalse(capture.supported)
+                assertTrue(model.state.value.active)
+                assertNull(model.afferFreePosition)
+                val recorded = capture.savedCapture()!!
+                assertEquals(original.bike, recorded.bike)
+                assertTrue(recorded.samples.all { it.nativeWatts == 197.5 && it.pedalWatts == 217.0 &&
+                    it.ad == 675.0 && it.temperature != null })
+                assertEquals(1, fixture.calls.count { it == "subscribe" })
+                assertFalse("bind Affernet" in fixture.calls)
+            }
+        } finally {
+            withContext(Dispatchers.Main) { capture.stop() }
+            owner.cancelAndJoin()
+            directory.deleteRecursively()
+        }
     }
 
     @Test fun bikePlusAndTreadSkipTheOriginalBikeReader() = runBlocking {
@@ -353,9 +440,57 @@ class EquipmentFallbackTest {
         assertEquals(listOf("stop", "replacement connected"), updates.toList())
     }
 
+    @Test fun originalBikeDisplaysAndSharesCorrectedWattsWhilePreservingRawPower() = runBlocking {
+        val reading = Reading(197.5f, 70f, 41, sensorData = true, adc = 675)
+        for (share in listOf(false, true)) {
+            val sensor = AfferFreeSensorInterface(Machine.BIKE, share)
+            val outgoing = async(start = CoroutineStart.UNDISPATCHED) { sensor.frames.first() }
+            sensor.publish(reading, corrected = 215f)
+            assertEquals(197.5f, sensor.nativePower.first())
+            assertEquals(215f, sensor.power.first())
+            assertEquals(PowerDisplay(215f, DisplayPowerSource.Corrected, 197.5f), sensor.displayPower.first())
+            if (share) {
+                val packet = withTimeout(1_000) { outgoing.await() }
+                assertEquals(215.0, packet.getDouble(AfferFree.WATTS), 0.0)
+                assertEquals(675, packet.getInt(AfferFree.ADC))
+            } else {
+                yield()
+                assertFalse(outgoing.isCompleted)
+                outgoing.cancelAndJoin()
+            }
+            sensor.publish(reading.copy(adc = null))
+            assertEquals(PowerDisplay(197.5f), sensor.displayPower.first())
+        }
+    }
+
+    @Test fun standaloneOriginalBikeKeepsSensorTimeAndOnlyValidRawResistance() {
+        val packet = sample()
+        val received = SystemClock.elapsedRealtime() - 200
+        packet.putLong(AfferFree.RECEIVED_MS, received)
+        for (source in listOf(AfferFree.SENSOR_DATA, AfferFree.USB)) {
+            packet.putString(AfferFree.SOURCE, source)
+            for ((adc, expected) in listOf(-1 to null, 0 to null, 1 to 1, 675 to 675, 9999 to 9999, 10000 to null)) {
+                packet.putInt(AfferFree.ADC, adc)
+                val reading = checkNotNull(equipmentReading(Machine.BIKE, packet))
+                assertEquals(received, reading.receivedMs)
+                assertEquals(expected, reading.adc)
+            }
+        }
+    }
+
+    @Test fun bikePlusAndTreadIgnoreOriginalBikeCorrection() = runBlocking {
+        val plus = AfferFreeSensorInterface(Machine.PLUS, share = true)
+        plus.publish(Reading(197.5f, 70f, 41), corrected = 215f)
+        assertEquals(PowerDisplay(197.5f), plus.displayPower.first())
+        val tread = AfferFreeSensorInterface(Machine.TREAD, share = false)
+        tread.publish(Reading(speedTenths = 0), corrected = 215f)
+        assertEquals(PowerDisplay(0f), tread.displayPower.first())
+    }
+
     @Test fun standaloneSamplesRequireFreshMatchingCompleteTelemetry() {
         val packet = sample()
-        assertEquals(Reading(197.5f, 70f, 41, sensorData = true), equipmentReading(Machine.BIKE, packet))
+        assertEquals(Reading(197.5f, 70f, 41, sensorData = true, receivedMs = packet.getLong(AfferFree.RECEIVED_MS)),
+            equipmentReading(Machine.BIKE, packet))
         assertNull(equipmentReading(Machine.PLUS, packet))
         assertNull(equipmentReading(Machine.NONE, packet))
         assertNull(equipmentReading(Machine.BIKE, sample().apply { remove(AfferFree.RPM) }))

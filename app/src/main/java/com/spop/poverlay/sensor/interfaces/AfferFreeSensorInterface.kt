@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import com.spop.poverlay.sensor.discovery.readBikeDescriptor
+import com.spop.poverlay.sensor.power.DisplayPowerSource
+import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.tread.inclinePercentFromRaw
 import com.spop.poverlay.sensor.tread.mphFromRaw
 import com.spop.poverlay.sensor.tread.treadPower
@@ -63,7 +65,11 @@ internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
     val level = if (plus) sample.getInt(AfferFree.TARGET_RESISTANCE, -1) else actual
     if (actual !in 0..100 || level !in 0..100 || watts !in 0.0..2500.0 || rpm !in 0..250) return null
     if (!plus && (watts > 2000.0 || rpm > 199)) return null
-    return Reading(watts.toFloat(), rpm.toFloat(), level, sensorData = sensorData)
+    if (plus) return Reading(watts.toFloat(), rpm.toFloat(), level)
+    // Keep the original sample time for pairing with pedals, including time spent in Binder's queue.
+    return Reading(watts.toFloat(), rpm.toFloat(), level, sensorData = sensorData,
+        adc = sample.getInt(AfferFree.ADC, -1).takeIf { it in 1..9999 },
+        receivedMs = sample.getLong(AfferFree.RECEIVED_MS))
 }
 
 /** One subscription. Drop stale, repeated or mismatched callbacks before they can keep a ride alive. */
@@ -112,8 +118,14 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
     override val deviceType = if (machine == Machine.TREAD) DeviceType.Tread else DeviceType.Bike
     private val readings = MutableSharedFlow<Reading>(replay = 1, extraBufferCapacity = 32,
         onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    fun publish(sample: Reading) {
+    private val originalBikePower = if (machine == Machine.BIKE) MutableSharedFlow<PowerDisplay>(
+        replay = 1, extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST) else null
+
+    fun publish(sample: Reading, corrected: Float? = null) {
         readings.tryEmit(sample)
+        val watts = if (machine == Machine.BIKE && corrected != null) corrected else sample.watts
+        originalBikePower?.tryEmit(PowerDisplay(watts,
+            if (corrected != null) DisplayPowerSource.Corrected else DisplayPowerSource.Bike, sample.watts))
         // Never relay a standalone service back out to another client.
         if (!share) return
         publishFrame {
@@ -123,16 +135,18 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
                     tread.maxSpeed, tread.maxIncline, tread.rpm, tread.key, tread.person)
             } else {
                 bikeFrame(if (sample.sensorData) AfferFree.SENSOR_DATA else AfferFree.USB,
-                    sample.watts, sample.rpm.roundToInt(), sample.actualResistance,
+                    watts, sample.rpm.roundToInt(), sample.actualResistance,
                     sample.resistance.takeIf { machine == Machine.PLUS }, sample.motorPosition,
                     sample.targetWatts, sample.adc)
             }
         }
     }
 
-    override val power = if (deviceType == DeviceType.Tread) readings.map {
+    override val nativePower = if (deviceType == DeviceType.Tread) readings.map {
         treadPower(mphFromRaw(it.speedTenths), inclinePercentFromRaw(it.inclineTenths))
     } else readings.map { it.watts }
+    override val power = originalBikePower?.map { it.watts } ?: nativePower
+    override val displayPower = originalBikePower ?: super.displayPower
     override val cadence = readings.map { it.rpm }
     override val resistance = readings.map { it.resistance.toFloat() }
     override val speed = if (deviceType == DeviceType.Tread) readings.map { mphFromRaw(it.speedTenths) }

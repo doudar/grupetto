@@ -28,6 +28,7 @@ internal data class Reading(
     val sensorData: Boolean = false,
     val actualResistance: Int = resistance, val motorPosition: Int? = null,
     val targetWatts: Int? = null, val adc: Int? = null, val tread: TreadStatus? = null,
+    val receivedMs: Long? = null,
 ) : EquipmentEvent
 
 internal class UsbPermissionRequired : IOException("USB access required")

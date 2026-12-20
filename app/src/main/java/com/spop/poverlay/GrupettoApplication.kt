@@ -98,9 +98,9 @@ class GrupettoApplication : Application() {
         val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         powerMeterManager = com.spop.poverlay.sensor.power.PowerMeterManager(this)
         bikeCalibration = com.spop.poverlay.calibration.BikeCalibrationManager(this, powerMeterManager.reading,
-            emulatedModel == null && !bikeServiceDiscovery.useAfferFree && bikeServiceDiscovery.selectedProfile() == null &&
+            emulatedModel == null && bikeServiceDiscovery.selectedProfile() == null &&
                 sensorSelection == SensorSelection.BikeV1 && readPelotonPlatform(this) == "v1", grupettoCalibration) {
-            equipment?.status?.value?.calibrationAvailable == true
+            equipment
         }
         val bike = createSensorInterface()
         liveEquipment = bike as? LiveEquipment
@@ -141,6 +141,7 @@ class GrupettoApplication : Application() {
         return EquipmentSensorInterface(this, sensorScope, machine,
             com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL),
             native = selection.takeUnless { forced },
+            powerCalibration = grupettoCalibration,
             onAfferFree = bikeServiceDiscovery::setAfferFreeActive,
             onCalibrationLost = {
                 // Finish an in-progress board operation before another reader touches SensorData.

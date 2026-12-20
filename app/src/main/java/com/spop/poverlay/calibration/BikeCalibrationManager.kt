@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import com.spop.poverlay.sensor.BoundBikeService
+import com.spop.poverlay.sensor.interfaces.EquipmentProvider
+import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
 import com.spop.poverlay.sensor.power.ExternalPowerReading
 import com.spop.poverlay.sensor.v1new.getV1NewBinder
 import kotlinx.coroutines.*
@@ -27,14 +29,17 @@ internal fun CalibrationUiState.captureFailed(message: String) =
 
 internal fun CalibrationUiState.captureIdentityVerified() = copy(error = null)
 
-class BikeCalibrationManager(
+class BikeCalibrationManager internal constructor(
     private val context: Context,
     private val readings: StateFlow<ExternalPowerReading?>,
-    private val eligible: Boolean,
+    private val nativeEligible: Boolean,
     private val grupettoCalibration: GrupettoCalibrationManager? = null,
-    private val nativeConnected: () -> Boolean = { true },
+    private val equipment: () -> EquipmentSensorInterface?,
 ) {
-    val supported get() = eligible && nativeConnected()
+    private val provider get() = equipment()?.status?.value?.takeIf { it.connected && it.calibrationAvailable }
+        ?.provider?.takeIf { it.afferFree || (nativeEligible && it == EquipmentProvider.Affernet) }
+    val supported get() = provider != null
+    internal val boardSetupSupported get() = provider == EquipmentProvider.Affernet
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = CalibrationStore(context.filesDir)
     private val preferences = context.getSharedPreferences("calibration-capture-settings", Context.MODE_PRIVATE)
@@ -77,6 +82,7 @@ class BikeCalibrationManager(
     private val initialized = scope.async {
             withContext(Dispatchers.IO) { runCatching { store.load() } }.fold(onSuccess = {
                 capture = it
+                grupettoCalibration?.restoreCaptureBike(it)
                 if (it != null) mutableState.value = CalibrationUiState(sampleCount = it.samples.size,
                     fit = withContext(Dispatchers.Default) { CalibrationFitter.fit(it.baseline, it.samples.filter { s -> s.observation == null }) },
                     status = "Capture paused", baseline = it.baseline, recent = it.samples.takeLast(30))
@@ -87,7 +93,7 @@ class BikeCalibrationManager(
     }
 
     fun setEnabled(enabled: Boolean) {
-        if (!eligible || (enabled && !nativeConnected())) return
+        val source = provider
         val previous = collecting
         val token = ++generation
         previous?.cancel()
@@ -109,20 +115,35 @@ class BikeCalibrationManager(
             mutableState.value = mutableState.value.copy(enabled = true, status = "Reading the bike's calibration table…")
             var binding: BoundBikeService? = null
             var service: CalibrationService? = null
+            var sharedReader: Job? = null
             try {
                 Timber.tag("CalibrationCapture").i("Starting capture; savedEfforts=%d", capture?.samples?.size ?: 0)
-                @Suppress("DEPRECATION")
-                val info = context.packageManager.getPackageInfo("com.onepeloton.affernetservice", 0)
-                @Suppress("DEPRECATION")
-                val version = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-                check(version == 2040490L) { "Calibration capture requires the verified Affernet 2.4.490 interface." }
+                check(source != null && source == provider) { "Bike disconnected. Start a new capture." }
                 check(storageHealthy) { "Saved capture is unreadable. Clear it before collecting." }
-                binding = withTimeout(10000) { getV1NewBinder(context) }
-                val connection = CalibrationService(binding.binder)
-                service = connection
-                withContext(Dispatchers.IO) { connection.start() }
-                val baseline = withContext(Dispatchers.IO) { connection.readTable() }
-                Timber.tag("CalibrationCapture").i("Subscribed to bike; read %d baseline points", baseline.size)
+                val version: Long
+                val baseline = if (source.afferFree) {
+                    sharedReader = checkNotNull(equipment()).retainForCapture(this)
+                    val model = checkNotNull(grupettoCalibration)
+                    val bike = checkNotNull(model.afferFreeBike) {
+                        "Load a calibration backup for this bike or connect with Affernet once to read its resistance table."
+                    }
+                    check(model.afferFreePosition != null) {
+                        "AfferFree is not reporting the raw resistance needed for recording."
+                    }
+                    version = bike.serviceVersion
+                    bike.baseline
+                } else {
+                    @Suppress("DEPRECATION")
+                    val info = context.packageManager.getPackageInfo("com.onepeloton.affernetservice", 0)
+                    @Suppress("DEPRECATION")
+                    version = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                    check(version == VerifiedV1Version) { "Calibration capture requires the verified Affernet 2.4.490 interface." }
+                    binding = withTimeout(10000) { getV1NewBinder(context) }
+                    val connection = CalibrationService(binding.binder)
+                    service = connection
+                    withContext(Dispatchers.IO) { connection.start(); connection.readTable() }
+                }
+                Timber.tag("CalibrationCapture").i("Subscribed to %s with %d baseline points", source.label, baseline.size)
                 var window = CalibrationWindow(baseline, mutableSettings.value)
                 val savedSamples = capture?.samples.orEmpty()
                 val stream = grupettoCalibration?.let { withContext(Dispatchers.Default) {
@@ -150,14 +171,20 @@ class BikeCalibrationManager(
                 var nextTableRead = 0L
                 try { while (isActive) {
                     val now = SystemClock.elapsedRealtime()
-                    connection.failure?.let { error(it) }
-                    if (now >= nextTableRead) {
-                        check(withContext(Dispatchers.IO) { connection.readTable() } == baseline) {
+                    service?.failure?.let { error(it) }
+                    if (service != null && now >= nextTableRead) {
+                        check(withContext(Dispatchers.IO) { service.readTable() } == baseline) {
                             "Bike calibration changed. Clear this capture before collecting again."
                         }
                         nextTableRead = now + 30000
                     }
-                    val frame = connection.frame
+                    val frame = if (source.afferFree) {
+                        val position = grupettoCalibration?.afferFreePosition
+                        check(position == null || position.baseline == baseline) {
+                            "Bike calibration changed. Start a new capture."
+                        }
+                        position?.frame
+                    } else service?.frame
                     val pedal = readings.value
                     if (window.settings != mutableSettings.value) window = CalibrationWindow(baseline, mutableSettings.value)
                     stream?.updateSettings(mutableStreamSettings.value)
@@ -258,6 +285,7 @@ class BikeCalibrationManager(
                 if (generation == token) mutableState.value = mutableState.value.captureFailed(
                     e.message ?: "Calibration capture stopped.")
             } finally {
+                sharedReader?.cancel()
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { service?.close() }; binding?.close() }
                 if (generation == token) {
                     mutableState.value = mutableState.value.copy(enabled = false)
@@ -277,6 +305,7 @@ class BikeCalibrationManager(
             try {
                 withContext(Dispatchers.IO) { store.clear() }
                 capture = null
+                grupettoCalibration?.restoreCaptureBike(null)
                 guide = null
                 grupettoCalibration?.record(false, null)
                 storageHealthy = true

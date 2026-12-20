@@ -207,7 +207,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                     }
                                     "power" -> {
                                         CalibrationSensorSummary(
-                                            grupettoTable.active && viewModel.calibrationSupported, grupettoTable.recording, meter?.let { it.name ?: it.address },
+                                            displayedPower.source == DisplayPowerSource.Corrected, grupettoTable.recording, meter?.let { it.name ?: it.address },
                                             externalWatts?.let { "${it.watts.coerceAtLeast(0)} W" } ?: "—", powerStatus)
                                         Text(when (displayedPower.source) {
                                             DisplayPowerSource.Corrected -> "Displayed power: Grupetto calibration"
@@ -354,7 +354,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
             val calibration by viewModel.calibrationState.collectAsStateWithLifecycle()
             val calibrationMeterReady by viewModel.calibrationMeterReady.collectAsStateWithLifecycle(initialValue = false)
             com.spop.poverlay.calibration.CalibrationPanel(calibration,
-                { if (it) viewModel.startGuidedCalibration() else viewModel.setCalibrationEnabled(false) }, viewModel::clearCalibrationCapture,
+                { if (it) viewModel.startGuidedCalibration() else viewModel.recordGrupettoCalibration(false) }, viewModel::clearCalibrationCapture,
                 viewModel::restCalibration, viewModel::easierCalibration,
                 viewModel::skipCalibrationTarget, viewModel::selectCalibrationTarget,
                 viewModel::harderCalibration, { viewModel.showCalibrationTable(); dialog = "grupetto-calibration" },

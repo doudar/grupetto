@@ -23,14 +23,14 @@ class BoardWriteController(private val context: Context, private val capture: Bi
     private var polling: Job? = null
     private var operation: Job? = null
     fun begin(restore: Boolean = false) {
-        if (!capture.supported || mutableState.value.busy || mutableState.value.active) return
+        if (!capture.boardSetupSupported || mutableState.value.busy || mutableState.value.active) return
         mutableState.value = mutableState.value.copy(busy = true, canWrite = false, message = "Reading board · no write yet")
         operation = scope.launch {
             try {
                 capture.stop()
                 val saved = if (restore) {
                     val backup = withContext(Dispatchers.IO) { checkNotNull(store.load()) { "No board backup is available." } }
-                    CalibrationCapture(backup.frameSerial, "restore", 2040490, backup.original, emptyList())
+                    CalibrationCapture(backup.frameSerial, "restore", VerifiedV1Version, backup.original, emptyList())
                 } else checkNotNull(capture.savedCapture()) { "Collect ride data first." }
                 val fit = withContext(Dispatchers.Default) { CalibrationFitter.fit(saved.baseline, saved.samples) }
                 check(restore || fit.ready) { "More ride data needed before writing." }
