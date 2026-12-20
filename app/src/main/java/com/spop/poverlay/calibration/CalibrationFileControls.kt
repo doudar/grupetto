@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.spop.poverlay.ui.theme.greyscale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -102,6 +103,7 @@ internal fun CalibrationFileControls(hasData: Boolean, canLoad: Boolean,
     pending?.let { backup ->
         val capture = (backup.draft ?: backup.saved)!!.capture
         AlertDialog(onDismissRequest = { pending = null }, title = { Text("Load calibration backup?") },
+            modifier = Modifier.greyscale(),
             text = { Text("Bike: ${capture.frameSerial}\nPower meter: ${capture.meterAddress}\n" +
                 "${backup.draft?.capture?.samples?.size ?: 0} draft efforts · ${backup.saved?.capture?.samples?.size ?: 0} saved table efforts\n\n" +
                 "This replaces your current Grupetto tables. Correction will be off until you activate it. The bike's own table is unchanged.") },
@@ -115,6 +117,7 @@ internal fun CalibrationFileControls(hasData: Boolean, canLoad: Boolean,
     }
     loadResult?.let { (title, detail) ->
         AlertDialog(onDismissRequest = { loadResult = null }, title = { Text(title) },
+            modifier = Modifier.greyscale(),
             text = { Text(detail) },
             confirmButton = { TextButton({ loadResult = null }) { Text("OK") } })
     }

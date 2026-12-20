@@ -20,12 +20,46 @@ class OverlayItemsTest {
         every { context.getSharedPreferences(ConfigurationRepository.SharedPrefsName, Context.MODE_PRIVATE) } returns preferences
         every { preferences.getString(any(), any()) } answers { stored[firstArg<String>()] as String? ?: secondArg<String?>() }
         every { preferences.getFloat(any(), any()) } answers { stored[firstArg<String>()] as Float? ?: secondArg<Float>() }
+        every { preferences.getInt(any(), any()) } answers { stored[firstArg<String>()] as Int? ?: secondArg<Int>() }
         every { preferences.getBoolean(any(), any()) } answers { stored[firstArg<String>()] as Boolean? ?: secondArg<Boolean>() }
         every { preferences.edit() } returns editor
         every { editor.putBoolean(any(), any()) } answers { stored[firstArg()] = secondArg<Boolean>(); editor }
+        every { editor.putInt(any(), any()) } answers { stored[firstArg()] = secondArg<Int>(); editor }
     }
 
     private fun repository() = ConfigurationRepository(context, mockk<LifecycleOwner>(relaxed = true))
+
+    @Test
+    fun `appearance preserves the original look until changed and remembers each setting`() {
+        repository().use { config ->
+            val original = config.appearance.value
+            assertFalse(original.greyscale)
+            assertEquals(1f, original.overlayAlpha, 0f)
+            assertEquals(.5f, original.timerAlpha(1f), 0f)
+            config.setGreyscale(true)
+            config.setOverlayTransparency(35)
+        }
+        repository().use { config ->
+            assertEquals(Appearance(true, 35), config.appearance.value)
+            config.setGreyscale(false)
+            val appearance = config.appearance.value
+            assertFalse(appearance.greyscale)
+            assertEquals(.65f, appearance.overlayAlpha, .001f)
+            assertEquals(.4f, appearance.overlayAlpha * appearance.timerAlpha(1f), .001f)
+        }
+    }
+
+    @Test
+    fun `out of range transparency cannot hide the overlay even when minimized`() {
+        stored[ConfigurationRepository.Preferences.OverlayTransparency.key] = 120
+        repository().use { config ->
+            val faintest = config.appearance.value
+            assertEquals(.3f, faintest.overlayAlpha, .001f)
+            assertEquals(.3f, faintest.overlayAlpha * faintest.timerAlpha(1f), .001f)
+            config.setOverlayTransparency(-10)
+            assertEquals(1f, config.appearance.value.overlayAlpha, 0f)
+        }
+    }
 
     @Test
     fun `a new install shows everything but the flywheel temperature`() {

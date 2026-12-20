@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -16,6 +17,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.spop.poverlay.Appearance
+import com.spop.poverlay.ui.theme.overlayAppearance
 import com.spop.poverlay.util.disableAnimations
 import kotlin.math.roundToInt
 
@@ -30,6 +33,7 @@ internal class FixedShifterWindows(
     private val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val windows = mutableListOf<Pair<ComposeView, WindowManager.LayoutParams>>()
     private var watts by mutableStateOf(false)
+    private var appearance by mutableStateOf(Appearance())
     private var inset = 0f
     private val observer = LifecycleEventObserver { _, event ->
         if (event == Lifecycle.Event.ON_PAUSE) hide()
@@ -38,9 +42,10 @@ internal class FixedShifterWindows(
 
     init { owner.lifecycle.addObserver(observer) }
 
-    fun update(shown: Boolean, position: Float, shiftWatts: Boolean) {
+    fun update(shown: Boolean, position: Float, shiftWatts: Boolean, appearance: Appearance) {
         inset = normalizedShifterInset(position)
         watts = shiftWatts
+        this.appearance = appearance
         if (!shown || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
             (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(context))) {
             hide()
@@ -64,7 +69,11 @@ internal class FixedShifterWindows(
                 val view = ComposeView(context).apply {
                     setViewTreeLifecycleOwner(owner)
                     setViewTreeSavedStateRegistryOwner(savedStateOwner)
-                    setContent { FixedShiftButton(up, watts) { onShift(if (up) 1 else -1) } }
+                    setContent {
+                        FixedShiftButton(up, watts, Modifier.overlayAppearance(this@FixedShifterWindows.appearance)) {
+                            onShift(if (up) 1 else -1)
+                        }
+                    }
                 }
                 manager.addView(view, params)
                 windows.add(view to params)

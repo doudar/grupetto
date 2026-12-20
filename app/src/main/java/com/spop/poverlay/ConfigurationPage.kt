@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -41,7 +43,10 @@ import com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
+import com.spop.poverlay.ui.theme.LocalAppearance
+import com.spop.poverlay.ui.theme.greyscale
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 private data class UiScale(
                 val value: Float
@@ -164,13 +169,14 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         "power" to "Power & calibration",
                         "heart" to "Heart rate",
                         "connections" to "Connections",
+                        "appearance" to "Appearance",
                         ("shifters" to "Shift buttons").takeIf { bike.connected },
                         "diagnostics" to "Diagnostics",
                         "about" to "About & updates",
                     )
                     val current = sections.firstOrNull { it.first == section } ?: sections.first()
                     Row(Modifier.weight(2f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.width(220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             // The way back, where the eye goes first: above the sections (the header's small
                             // "Basic settings" was easy to miss, and with the overlay running it could be crowded out).
                             OutlinedButton({ advanced = false }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -245,6 +251,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             }
                                         }
                                     }
+                                    "appearance" -> AppearanceSettings(viewModel::setGreyscale, viewModel::setOverlayTransparency)
                                     "shifters" -> ShifterSettings(showShifters, shifterInset, viewModel::setShowShifters, viewModel::setShifterInset,
                                         onPreview = { previewShifters = it })
                                     "diagnostics" -> {
@@ -372,7 +379,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
             onDismissRequest = { dialog = null },
             // A short question: it stretched across the whole 24" screen. The platform's default dialog width (from the
             // app theme) is the full screen here, so turn it off and cap the width, as SettingsDialog does.
-            modifier = Modifier.widthIn(max = 520.dp),
+            modifier = Modifier.widthIn(max = 520.dp).greyscale(),
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
             title = { Text("Quit Grupetto?") },
             text = {
@@ -423,8 +430,30 @@ private fun TileActionButton(label: String, onClick: () -> Unit, modifier: Modif
 private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), fontSize = 16.sp, color = if (enabled) Color.Unspecified else Color(0xFF6B7A8C))
-        Switch(checked, onChange, enabled = enabled)
+        Switch(checked, onChange, Modifier.semantics { contentDescription = label }, enabled = enabled)
     }
+}
+
+@Composable
+internal fun AppearanceSettings(onGreyscale: (Boolean) -> Unit, onTransparency: (Int) -> Unit) {
+    val appearance = LocalAppearance.current
+    SettingSwitch("Greyscale", appearance.greyscale, onGreyscale)
+    Text("Show settings, ride metrics and shift buttons in shades of grey.",
+        fontSize = 13.sp, color = Color(0xFF9EAEC0))
+    Divider(Modifier.padding(vertical = 8.dp))
+    val percent = appearance.overlayTransparency
+    val step = 5
+    // Feeding rounded values back to Slider mid-drag makes the thumb drift away
+    // from the finger. Track the gesture continuously and only publish whole steps.
+    var dragPosition by remember { mutableStateOf<Float?>(null) }
+    SettingSlider("Overlay transparency", "$percent%", dragPosition ?: percent.toFloat(),
+        0f..MaxOverlayTransparency.toFloat(), steps = MaxOverlayTransparency / step - 1,
+        onFinished = { dragPosition = null }) {
+        dragPosition = it
+        onTransparency((it / step).roundToInt() * step)
+    }
+    Text("Increase transparency to see more of the app behind the overlay. This also affects shift buttons.",
+        fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFF9EAEC0))
 }
 
 /** One line of text that shrinks (down to 10 sp) until it fits the width it is given. */
@@ -577,7 +606,7 @@ private fun PowerMeterDialog(viewModel: ConfigurationViewModel, onDismiss: () ->
 @Composable
 internal fun SettingsDialog(title: String, onDismiss: () -> Unit, compact: Boolean = false, scrollable: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     androidx.compose.ui.window.Dialog(onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = if (compact) 1000.dp else 760.dp).fillMaxWidth(.94f),
+        Surface(Modifier.widthIn(max = if (compact) 1000.dp else 760.dp).fillMaxWidth(.94f).greyscale(),
             shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), color = Color(0xFF1B2430), contentColor = Color(0xFFE8EEF5)) {
             Column(Modifier.padding(if (compact) 16.dp else 24.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

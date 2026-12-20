@@ -29,10 +29,12 @@ import androidx.core.text.HtmlCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spop.poverlay.overlay.OverlayService
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.releases.ReleaseChecker
 import com.spop.poverlay.ui.theme.PTONOverlayTheme
+import com.spop.poverlay.ui.theme.greyscale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -94,7 +96,8 @@ class MainActivity : ComponentActivity() {
         viewModel.showCalibration.value = intent.getBooleanExtra("showCalibration", false)
         val upgradeNotice = (application as GrupettoApplication).serialNameUpgradeNotice
         setContent {
-            PTONOverlayTheme {
+            val appearance by viewModel.appearance.collectAsStateWithLifecycle()
+            PTONOverlayTheme(appearance = appearance) {
                 var showUpgradeNotice by remember { mutableStateOf(upgradeNotice.shouldShow) }
                 if (showUpgradeNotice) {
                     SerialNameUpgradeDialog {
@@ -103,7 +106,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Surface(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().greyscale(),
                     color = MaterialTheme.colors.background,
                 ) {
                     ConfigurationPage(
