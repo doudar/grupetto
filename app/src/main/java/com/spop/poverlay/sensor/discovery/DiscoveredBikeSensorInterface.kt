@@ -3,6 +3,7 @@ package com.spop.poverlay.sensor.discovery
 import android.content.Context
 import android.os.IBinder
 import com.spop.poverlay.sensor.withBikeService
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import com.spop.poverlay.sensor.v1legacy.SensorDataSensor
 import com.spop.poverlay.sensor.v1new.V1NewCombinedSensor
@@ -14,6 +15,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration.Companion.seconds
 
 // A remote descriptor query can hang in native Binder, which coroutine cancellation cannot interrupt.
 // One worker and one queued request bound this failure across repeated scans. The queue also avoids
@@ -63,44 +65,56 @@ internal suspend fun <T> withKnownBikeTelemetry(binder: IBinder, protocol: BikeP
     }
 }
 
-internal suspend fun firstBikeSample(sensor: SensorInterface): BikeTelemetrySample = withTimeout(5_000) {
-    combine(sensor.power, sensor.cadence, sensor.resistance, ::BikeTelemetrySample).first { it.plausible() }
+internal suspend fun firstBikeSample(
+    sensor: SensorInterface, power: Flow<Float> = sensor.power,
+): BikeTelemetrySample = withTimeout(5_000) {
+    combine(power, sensor.cadence, sensor.resistance, ::BikeTelemetrySample).first { it.plausible() }
 }
 
+// Each adapter emits power once per complete frame, including identical idle readings.
+internal suspend fun monitorBikeFrames(sensor: SensorInterface) = sensor.power.timeout(6.seconds).collect()
+
 /** Restores the explicitly selected endpoint on every launch, including on an unrecognized tablet. */
-class DiscoveredBikeSensorInterface(
+class DiscoveredBikeSensorInterface internal constructor(
     private val context: Context,
     private val profile: BikeServiceProfile,
-    private val status: (String) -> Unit,
+    private val status: (EquipmentStatus) -> Unit,
 ) : SensorInterface {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     fun stop() = scope.cancel()
-    private val sensor = flow {
+    private val sensor = flow<SensorInterface?> {
+        var verified = false
         try {
-            status("Connecting to ${profile.endpoint.component}")
+            status(EquipmentStatus("Connecting to ${profile.protocol.label}…"))
             if (profile.protocol == BikeProtocol.SensorData) {
                 check(!shouldSkipSensorData(profile.endpoint, collectBikeServiceInventory(context).services)) {
-                    "An enabled Affernet provider may own the sensor connection; run discovery again."
+                    "Affernet may be using the sensor connection. Reopen Diagnostics to check."
                 }
             }
             withBikeBinding(context, profile.endpoint) { binder ->
                 val descriptor = readBikeDescriptor(binder)
                 check(BikeProtocol.identify(descriptor, profile.endpoint.action) == profile.protocol) {
-                    "Service interface changed; run discovery again. Received $descriptor"
+                    "Service interface changed. Reopen Diagnostics to check. Received $descriptor"
                 }
                 withKnownBikeTelemetry(binder, profile.protocol, "Grupetto") { connected ->
                     firstBikeSample(connected)
-                    status("Connected to ${profile.protocol.label}: ${profile.endpoint.packageName}")
+                    status(EquipmentStatus("${profile.protocol.label} connected", connected = true, profile = profile))
                     emit(connected)
-                    awaitCancellation()
+                    verified = true
+                    monitorBikeFrames(connected)
                 }
             }
         } catch (e: TimeoutCancellationException) {
-            status("Selected service did not provide bike telemetry. Run discovery or restore automatic selection.")
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { status("Selected service unavailable: ${e.message ?: e.javaClass.simpleName}") }
-    }.shareIn(scope, SharingStarted.Lazily, 1)
-    override val power = sensor.flatMapLatest { it.power }
-    override val cadence = sensor.flatMapLatest { it.cadence }
-    override val resistance = sensor.flatMapLatest { it.resistance }
+            status(EquipmentStatus("No bike readings. Choose another service or use automatic selection."))
+        } catch (e: CancellationException) {
+            status(EquipmentStatus("Waiting for bike readings"))
+            throw e
+        } catch (e: Exception) {
+            status(EquipmentStatus("Selected service unavailable: ${e.message ?: e.javaClass.simpleName}"))
+        }
+        if (verified) emit(null)
+    }.shareIn(scope, SharingStarted.WhileSubscribed(1_000, replayExpirationMillis = 0), 1)
+    override val power = sensor.flatMapLatest { it?.power ?: flowOf(0f) }
+    override val cadence = sensor.flatMapLatest { it?.cadence ?: flowOf(0f) }
+    override val resistance = sensor.flatMapLatest { it?.resistance ?: flowOf(0f) }
 }

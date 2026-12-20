@@ -21,13 +21,13 @@ class BoundBikeService(
 
 /** Keep ownership across the timeout boundary. Always release before trying the next provider. */
 internal suspend fun <T> withBikeService(context: Context, intentFactory: () -> Intent,
-    block: suspend (IBinder) -> T): T = withBikeService({ bindBikeService(context, intentFactory) }, block)
+    block: suspend (IBinder) -> T): T = withBikeService({ bindBikeService(context, intentFactory) }) { block(it.binder) }
 
-internal suspend fun <T> withBikeService(bind: suspend () -> BoundBikeService, block: suspend (IBinder) -> T): T {
+internal suspend fun <T> withBikeService(bind: suspend () -> BoundBikeService, block: suspend (BoundBikeService) -> T): T {
     var binding: BoundBikeService? = null
     try {
         withTimeout(4_000) { bind().also { binding = it } }
-        return block(checkNotNull(binding).binder)
+        return block(checkNotNull(binding))
     } finally {
         binding?.close()
     }

@@ -6,6 +6,7 @@ import com.spop.poverlay.BuildConfig
 import com.spop.poverlay.ConfigurationRepository
 import com.spop.poverlay.control.BikeControl
 import com.spop.poverlay.control.BikeSample
+import com.spop.poverlay.sensor.discovery.BikeServiceEndpoint
 import com.spop.poverlay.sensor.discovery.readBikeDescriptor
 import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
 import com.spop.poverlay.sensor.v2.SERVICE_ACTION
@@ -36,13 +37,13 @@ internal suspend fun BikeControl.runTicks() {
 internal suspend fun withBikePlus(
     context: Context,
     onSample: (BikeSample?) -> Unit,
-    consume: suspend (BikePlusCombinedSensor) -> Unit,
-) = withBikeService({ getV2Binder(context) }) { binder ->
-    check(readBikeDescriptor(binder) == SERVICE_ACTION) { "Unexpected Bike+ interface" }
-    val sensor = BikePlusCombinedSensor(binder, onSample)
+    consume: suspend (BikePlusCombinedSensor, BikeServiceEndpoint?) -> Unit,
+) = withBikeService({ getV2Binder(context) }) { binding ->
+    check(readBikeDescriptor(binding.binder) == SERVICE_ACTION) { "Unexpected Bike+ interface" }
+    val sensor = BikePlusCombinedSensor(binding.binder, onSample)
     try {
         sensor.start()
-        consume(sensor)
+        consume(sensor, binding.componentName?.let { BikeServiceEndpoint(it.packageName, it.className, SERVICE_ACTION) })
     } finally {
         sensor.stop()
     }

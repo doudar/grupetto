@@ -6,10 +6,8 @@ import com.spop.poverlay.ui.components.SensorPickerScanEffect
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 
-import android.os.Build
 import com.spop.poverlay.releases.AboutUpdates
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.KeyboardType
@@ -29,7 +27,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -37,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
-import com.spop.poverlay.sensor.interfaces.EquipmentStatus
+import com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import kotlin.math.max
@@ -47,31 +44,6 @@ private data class UiScale(
 ) {
         fun sp(base: Float) = max(base * value, 16f).sp
         fun dp(base: Float) = (base * value).dp
-}
-
-@Composable
-internal fun AfferFreeSetting(checked: Boolean, enabled: Boolean, status: EquipmentStatus?,
-    onChange: (Boolean) -> Unit, onRequestAccess: () -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Checkbox, onChange),
-        verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(12.dp))
-        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text("Use AfferFree", fontWeight = FontWeight.SemiBold)
-            Text("Check to try installed AfferFree, then built-in AfferFree. Automatic selection tries Affernet and SensorData first. " +
-                "Both AfferFree options stop Affernet. Changing this setting restarts Grupetto.",
-                fontSize = 13.sp, color = Color(0xFF9EAEC0))
-        }
-    }
-    if (status != null) {
-        Text(status.message, fontSize = 15.sp)
-        if (status.needsPermission) {
-            Text("Grant access only to your equipment or its dedicated Bike adapter.", fontSize = 13.sp)
-            OutlinedButton(onRequestAccess, enabled = enabled) { Text("Request USB access") }
-        }
-        if (status.provider?.afferFree == true) Text("Service discovery and Bike calibration are paused while AfferFree is in use.",
-            fontSize = 13.sp, color = Color(0xFF9EAEC0))
-    }
-    Divider()
 }
 
 @Composable
@@ -106,7 +78,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val bpm by HeartRateManager.heartRate.collectAsStateWithLifecycle()
     val heartStatus by HeartRateManager.status.collectAsStateWithLifecycle()
     val powerStatus by viewModel.powerMeterStatus.collectAsStateWithLifecycle()
-    val equipment = viewModel.equipmentStatus?.collectAsStateWithLifecycle()?.value
+    val equipmentState = viewModel.equipmentStatus.collectAsStateWithLifecycle()
+    val equipment by equipmentState
     val meter by viewModel.powerMeterDevice.collectAsStateWithLifecycle()
     val externalWatts by viewModel.powerMeterReading.collectAsStateWithLifecycle()
     val grupettoTable by viewModel.grupettoCalibrationState.collectAsStateWithLifecycle()
@@ -149,7 +122,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             ?: equipment?.let {
                                 if (it.needsPermission) "Grant USB access in Diagnostics" else it.message
                             }
-                            ?: "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp)
+                            ?: "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     // Start the overlay and stay here (more settings to change); Ride hides this screen.
                     if (!running) {
@@ -211,7 +185,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             }
                         }
                         SettingsTile(current.second, Modifier.weight(1f).fillMaxHeight(), Color(0xFFFBBF24)) {
-                            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val scroll = key(current.first) { rememberScrollState() }
+                            Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 when (current.first) {
                                     "trainer" -> {
                                         Text("A connected training app sets the mode by itself. Pick one here only to ride without an app; the sliders change how it feels.",
@@ -268,19 +243,10 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                     "shifters" -> ShifterSettings(showShifters, shifterInset, viewModel::setShowShifters, viewModel::setShifterInset,
                                         onPreview = { previewShifters = it })
                                     "diagnostics" -> {
-                                        Text((if (viewModel.isTread) "Tread" else "Bike") + "   ·   Model ${Build.MODEL}   ·   Android ${Build.VERSION.RELEASE}",
-                                            fontSize = 13.sp, color = Color(0xFF9EAEC0))
-                                        val discovery by viewModel.discoveryState.collectAsStateWithLifecycle()
-                                        AfferFreeSetting(viewModel.useAfferFree,
-                                            !viewModel.isPreview && !discovery.scanning && !viewModel.changingService.value,
-                                            equipment,
-                                            viewModel::setAfferFree, viewModel::requestUsbAccess)
-                                        if (!viewModel.useAfferFree && equipment?.provider?.afferFree != true) {
-                                            val connection by viewModel.discoveryConnection.collectAsStateWithLifecycle()
-                                            com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel(discovery, connection, viewModel.isPreview,
-                                                viewModel::discoverBikeServices, viewModel::cancelBikeDiscovery, viewModel::useDiscoveredBikeService,
-                                                viewModel::restoreAutomaticBikeService, viewModel::requestBikeDiscoveryReport)
-                                        }
+                                        val discovery = viewModel.discoveryState.collectAsStateWithLifecycle()
+                                        BikeDiscoveryPanel(discovery, equipmentState, viewModel.isPreview, viewModel.isTread,
+                                            viewModel.changingService.value, viewModel::changeBikeService, viewModel::requestUsbAccess,
+                                            viewModel::discoverBikeServices, viewModel::cancelBikeDiscovery, viewModel::requestBikeDiscoveryReport)
                                     }
                                     else -> AboutUpdates(viewModel)
                                 }
