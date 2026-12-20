@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.IBinder
 import com.spop.poverlay.sensor.withBikeService
 import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.LiveEquipment
+import com.spop.poverlay.sensor.interfaces.equipmentFrames
 import com.spop.poverlay.sensor.v1legacy.SensorDataSensor
 import com.spop.poverlay.sensor.v1new.V1NewCombinedSensor
 import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
@@ -72,7 +74,7 @@ class DiscoveredBikeSensorInterface(
     private val context: Context,
     private val profile: BikeServiceProfile,
     private val status: (String) -> Unit,
-) : SensorInterface {
+) : LiveEquipment {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     fun stop() = scope.cancel()
     private val sensor = flow {
@@ -99,7 +101,8 @@ class DiscoveredBikeSensorInterface(
             status("Selected service did not provide bike telemetry. Run discovery or restore automatic selection.")
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { status("Selected service unavailable: ${e.message ?: e.javaClass.simpleName}") }
-    }.shareIn(scope, SharingStarted.Lazily, 1)
+    }.shareIn(scope, SharingStarted.WhileSubscribed(1_000, replayExpirationMillis = 0), 1)
+    override val frames = sensor.equipmentFrames()
     override val power = sensor.flatMapLatest { it.power }
     override val cadence = sensor.flatMapLatest { it.cadence }
     override val resistance = sensor.flatMapLatest { it.resistance }

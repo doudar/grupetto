@@ -12,5 +12,17 @@ interface IAfferFree {
 
     // Bike+. Values use the controller's native units.
     void setResistance(int percent);
-    // Keep the first four v0.3.0 transaction numbers. Grupetto uses no other controls.
+    void setTargetPower(int watts);
+    void stopTargetPower();
+    void setMotorPosition(int position);
+    void homeMotor();
+    void calibrateBike();
+
+    // Tread. A target is an absolute value, never a delta.
+    void setSpeed(int tenthsMph);
+    void setIncline(int tenthsPercent);
+    void stopBelt();
+
+    /** Null while readings are fresh. Otherwise, a displayable connection status. */
+    @nullable String getConnectionError();
 }

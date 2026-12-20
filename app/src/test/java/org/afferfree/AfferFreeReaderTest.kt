@@ -36,7 +36,7 @@ class AfferFreeReaderTest {
         val port = Port(hex("f14103363830d3f6"), hex("f1440535393132303bf6"),
             hex("f14a043537363011f6"), hex("f14903343430d5f6"))
         val reader = AfferFreeReader(Machine.BIKE) { port }
-        assertEquals(Reading(219.5f, 86f, 44), reader.events.first())
+        assertEquals(Reading(219.5f, 86f, 44, adc = 675), reader.events.first())
         assertEquals(listOf(0x41, 0x44, 0x4a, 0x49), port.writes.map { it[1].toInt() })
         assertFalse(reader.setResistance(20))
         assertEquals(1, port.closes)
@@ -49,12 +49,12 @@ class AfferFreeReaderTest {
     }
 
     @Test fun titanAcceptsResistanceOnlyDuringIdentifiedSessionWithFreshData() = runBlocking {
-        val status = bike()
+        val status = ByteBuffer.wrap(bike()).putInt(48, 2301).put(240, 1).putShort(241, 300).array()
         val port = Port(titan(), status.copyOfRange(0, 100), status.copyOfRange(100, 256))
         val reader = AfferFreeReader(Machine.PLUS) { port }
         assertFalse(reader.setResistance(55))
         val sample = reader.events.onEach {
-            assertEquals(Reading(210.25f, 91f, 35), it)
+            assertEquals(Reading(210.25f, 91f, 35, actualResistance = 33, motorPosition = 2301, targetWatts = 300), it)
             assertTrue(reader.setResistance(55))
         }.first()
         assertTrue(sample is Reading)
@@ -85,13 +85,17 @@ class AfferFreeReaderTest {
         assertEquals(1, fresh.closes)
     }
 
-    @Test fun prismReadsOnlyCurrentSpeedAndInclineAndNeverSendsMotionCommands() = runBlocking {
+    @Test fun prismReadsCurrentAndTargetValuesAndNeverSendsMotionCommands() = runBlocking {
         val identity = ByteBuffer.allocate(256).put(hex("deadfeedc0ffeec0")).put(24, 22).put(26, 2).array()
         val frame = ByteBuffer.allocate(256).put(hex("c0eeffc0")).put(92, 65).put(93, 30)
             .put(94, 80).put(95, 40).array()
         val port = Port(identity, frame)
         val reader = AfferFreeReader(Machine.TREAD) { port }
-        assertEquals(Reading(speedTenths = 65, inclineTenths = 30), reader.events.first())
+        val sample = reader.events.first() as Reading
+        assertEquals(65, sample.speedTenths)
+        assertEquals(30, sample.inclineTenths)
+        assertEquals(80, sample.tread?.targetSpeed)
+        assertEquals(40, sample.tread?.targetIncline)
         assertFalse(reader.setResistance(50))
         assertEquals(2, port.writes.size)
         assertArrayEquals(hex("f50026f6"), port.writes[0])

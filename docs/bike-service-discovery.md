@@ -63,6 +63,10 @@ shares one session across all consumers. The embedded reader has no Affernet
 bindings, compatibility interfaces, boot receiver, calibration writes or Tread
 controls. Grupetto manages provider selection and Affernet shutdown separately.
 
+When standalone AfferFree is absent, a separate [public Binder service](afferfree-provider.md)
+lets other apps share this session, including the active native or SensorData reader.
+The hardware service remains private.
+
 The installed client uses `org.afferfree.client.EQUIPMENT` (0.3.0) or the
 earlier `org.afferfree.client.USB` action (0.2.1). Grupetto ignores AfferFree’s
 compatibility actions during Affernet selection and manual probes.
