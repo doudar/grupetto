@@ -40,12 +40,16 @@ class FlywheelTemperatureTracker(context: Context,
         }
     }
 
-    fun observe(frame: CalibrationFrame) = synchronized(lock) {
-        model.observe(frame.timestamp, if (frame.powerSource == 1) frame.nativeWatts else Double.NaN)
-        if (model.latestObservationAt == frame.timestamp && model.state.receivingPower && frame.powerSource == 1 && frame.nativeWatts.isFinite() &&
-            (recent.lastOrNull()?.let { frame.timestamp - it.estimatedAt >= 250 } != false)) {
+    fun observe(frame: CalibrationFrame) =
+        observe(frame.timestamp, if (frame.powerSource == 1) frame.nativeWatts else Double.NaN)
+
+    // AfferFree can report board power even on controllers without raw resistance.
+    internal fun observe(timestamp: Long, nativeWatts: Double) = synchronized(lock) {
+        model.observe(timestamp, nativeWatts)
+        if (model.latestObservationAt == timestamp && model.state.receivingPower && nativeWatts.isFinite() &&
+            (recent.lastOrNull()?.let { timestamp - it.estimatedAt >= 250 } != false)) {
             recent.addLast(CalibrationTemperature(model.state.celsius, model.state.roomFahrenheit,
-                frame.timestamp))
+                timestamp))
             while (recent.size > 24) recent.removeFirst()
         }
     }
@@ -80,6 +84,15 @@ class FlywheelTemperatureTracker(context: Context,
         mutableState.value = model.state
         // Do not retimestamp a thermal checkpoint or mutate packet history for a display change.
         preferences.edit().putString("display-unit", unit.name).apply()
+    }
+
+    /** A sensor selection restarts the process, possibly just before the periodic checkpoint. */
+    internal suspend fun saveBeforeRestart() = withContext(Dispatchers.IO) {
+        val checkpoint = synchronized(lock) {
+            mutableState.value = model.advance(elapsedMillis())
+            model.checkpoint(wallMillis())
+        }
+        preferences.edit().putString("checkpoint", encodeThermalCheckpoint(checkpoint)).commit()
     }
 
     private fun persist() {

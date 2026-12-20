@@ -64,10 +64,11 @@ not establish that this bike has such a sensor, or supply the constants above.
 
 ## Lifecycle, missing data and storage
 
-The existing V1 native callback supplies observations before calibration correction, even when Record
-and Activate are off. No extra binder client, motor command or resistance operation is added. Other
-sensor paths without these frames show no live heat input. A process-owned one-second ticker updates
-the display; Activity recreation and calibration dialogs do not restart the model.
+On the original Bike, the native V1 callback and both AfferFree readers supply raw board watts
+before calibration correction, even when Record and Activate are off. AfferFree readings without
+raw resistance still supply heat input. Switching services saves a checkpoint before the restart.
+A process-owned one-second ticker updates the display. Activity recreation and calibration
+dialogs do not restart the model.
 
 Monotonic elapsed time drives runtime integration. Duplicate/out-of-order timestamps are ignored.
 Only finite 0–3000 W native-source readings are accepted. Invalid input stops the heat hold. A valid

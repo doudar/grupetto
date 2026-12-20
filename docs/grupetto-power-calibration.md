@@ -249,11 +249,30 @@ saved atomically before publication; Off, Clear, or stopping recording during th
 save cancels publication and restores the previous disk snapshot. A failed save
 keeps the current active table. The controls show the active snapshot's effort count.
 
-Application is limited to the verified Affernet 2.4.490 original-Bike parcel,
-sensor-board power source, matching frame identity and baseline. Baseline checks
-run every five seconds; a missing/stale check bypasses correction. A changed board
-table or source disables it. Calibration capture always uses a separate raw
-subscription, preventing corrected output from feeding its own training data.
+With native Affernet, Grupetto checks the original Bike's 2.4.490 interface,
+sensor-board power source, frame identity and baseline. The baseline check runs
+every five seconds. A missing or stale check bypasses correction. A changed
+board table or source disables it. Capture uses a separate raw subscription.
+
+### Using AfferFree
+
+Installed and built-in AfferFree use the same power table, temperature model
+and pedal recording rules as Affernet. Capture takes raw watts, cadence, raw
+resistance (AD) and sample time from the shared reader before correction.
+Closing settings or the overlay leaves that reader running during capture.
+Switching services restarts Grupetto and pauses recording. The active table
+and flywheel estimate carry over.
+
+AfferFree's equipment API omits the frame serial and the 31 resistance points.
+Grupetto uses the last pair read from native Affernet on this tablet, or the
+saved calibration when no pair is cached. If neither is available, load a
+backup for this bike or connect to Affernet once. After moving the tablet
+to another bike or changing the board table, reconnect to Affernet to refresh
+the baseline. AfferFree cannot independently verify those changes.
+
+Some controllers omit AD. Those readings still update the flywheel estimate.
+Grupetto leaves the table active and resumes correction and capture when raw
+resistance returns. Displayed resistance cannot substitute for AD.
 
 ## Rider guidance and background collection
 

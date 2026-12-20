@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
+import com.spop.poverlay.calibration.GrupettoCalibrationManager
 import com.spop.poverlay.control.BikeSample
 import com.spop.poverlay.sensor.BikeServiceDiagnostics
 import com.spop.poverlay.sensor.SensorSelection
@@ -56,6 +57,7 @@ internal class EquipmentSensorInterface(
         discoverV1BikeServices(context).filterNot { it.packageName == "${context.packageName}.test" }
     },
     private val installed: () -> Intent? = { installedAfferFree(context) },
+    private val powerCalibration: GrupettoCalibrationManager? = null,
     private val onAfferFree: suspend (Boolean) -> Unit = {},
     private val onCalibrationLost: suspend () -> Unit = {},
 ) : LiveEquipment {
@@ -95,6 +97,10 @@ internal class EquipmentSensorInterface(
         }
     }.flowOn(Dispatchers.IO).shareIn(scope,
         SharingStarted.WhileSubscribed(stopTimeoutMillis = 1_000, replayExpirationMillis = 0), replay = 1)
+
+    // Capture can outlive settings and the overlay. Retain the shared reader without
+    // collecting a second copy of its per-packet streams or opening another serial port.
+    internal fun retainForCapture(scope: CoroutineScope) = active.launchIn(scope)
 
     private inner class Session(val output: ProducerScope<SensorInterface?>) {
         var usingAfferFree = false
@@ -216,6 +222,7 @@ internal class EquipmentSensorInterface(
         private suspend fun readDirect(provider: EquipmentProvider, events: Flow<EquipmentEvent>,
             write: (Int) -> Boolean) {
             val sensor = AfferFreeSensorInterface(machine, share = provider == EquipmentProvider.BuiltIn)
+            val originalBike = machine == Machine.BIKE
             events.collect { event ->
                 when (event) {
                     is Waiting -> {
@@ -228,10 +235,13 @@ internal class EquipmentSensorInterface(
                         if (lostConnection) stopAffernet()
                     }
                     is Reading -> {
-                        sensor.publish(event)
+                        val corrected = if (originalBike) powerCalibration?.afferFreePower(
+                            event.receivedMs ?: SystemClock.elapsedRealtime(), event.watts.toDouble(),
+                            event.rpm.toDouble(), event.resistance, event.adc) else null
+                        sensor.publish(event, corrected)
                         if (!mutableStatus.value.connected) {
                             val source = if (event.sensorData) "SensorData" else "USB"
-                            select(provider, sensor, write, " · $source")
+                            select(provider, sensor, write, " · $source", calibration = originalBike)
                         }
                         bikeControl?.acceptSample(BikeSample(event.watts, event.rpm, event.resistance,
                             SystemClock.elapsedRealtime()))
@@ -258,6 +268,9 @@ internal class EquipmentSensorInterface(
             if (previous.connected) {
                 mutableStatus.value = idle
                 output.trySend(null)
+                if (previous.calibrationAvailable && previous.provider?.afferFree == true) {
+                    powerCalibration?.clearVerification()
+                }
                 if (previous.calibrationAvailable && output.isActive) onCalibrationLost()
             }
         }

@@ -7,7 +7,9 @@ import java.io.File
 import java.io.FileNotFoundException
 
 data class CalibrationCapture(val frameSerial: String, val meterAddress: String,
-    val serviceVersion: Long, val baseline: List<Int>, val samples: List<CalibrationSample>)
+    val serviceVersion: Long, val baseline: List<Int>, val samples: List<CalibrationSample>) {
+    internal val bike = CalibrationBike(frameSerial, baseline, serviceVersion)
+}
 
 /** Atomic private storage preserves the baseline and observations across app restarts.
  * Enabling collection is intentionally not persisted: a restart never resumes learning silently.

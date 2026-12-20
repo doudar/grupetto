@@ -64,8 +64,10 @@ out, close other apps using the Bike and retry. An administrator can also use
 `adb shell am force-stop com.onepeloton.affernetservice` while the Bike is idle.
 
 Automatic selection leaves a working Affernet or SensorData connection alone.
-Grupetto suspends discovery during AfferFree use. Original Bike calibration
-and board setup require the verified native Affernet connection.
+Grupetto pauses service scans while using AfferFree. On an original Bike,
+both AfferFree readers keep the flywheel estimate and
+[Grupetto power calibration](grupetto-power-calibration.md#using-afferfree)
+available. Experimental board setup still requires native Affernet.
 
 ### Source and scope
 
@@ -145,7 +147,8 @@ platforms cannot be reclassified as bikes just because Affernet exposes a bike b
 
 Discovered connections provide telemetry only. They do not enable motor control,
 tablet calibration overrides, sensor-board writes or pedal calibration collection.
-Automatic selection exposes native calibration only while using the verified original Bike service.
+These restrictions apply to manually selected discovery results. Choosing
+**Use AfferFree** or reaching AfferFree automatically uses the same Bike calibration.
 
 ## Diagnostic reports
 

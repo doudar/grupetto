@@ -7,12 +7,10 @@ import java.io.File
 import java.io.FileNotFoundException
 
 internal data class GrupettoCalibrationProfile(val capture: CalibrationCapture, val table: GrupettoCalibrationTable?) {
-    fun matches(other: CalibrationCapture) = capture.frameSerial == other.frameSerial &&
-        capture.serviceVersion == other.serviceVersion &&
-        capture.baseline == other.baseline
+    fun matches(other: CalibrationCapture) = capture.bike == other.bike
 
     val canActivate by lazy { table?.hasUsableCells == true && table.baseline == capture.baseline &&
-        capture.frameSerial.isNotBlank() && capture.meterAddress.isNotBlank() && capture.serviceVersion == 2040490L &&
+        capture.frameSerial.isNotBlank() && capture.meterAddress.isNotBlank() && capture.serviceVersion == VerifiedV1Version &&
         capture.samples.any { it.usableForCalibration(capture.baseline) } }
 
     // Upgrade sparse drafts without replaying recordings or changing their saved gains.
@@ -67,7 +65,7 @@ internal class GrupettoCalibrationStore(directory: File, name: String) {
             }
             validateObservationRetention(baseline, samples)
             val capture = CalibrationCapture(json.getString("frameSerial"), json.getString("meterAddress"), json.getLong("serviceVersion"), baseline, samples)
-            check(capture.frameSerial.isNotBlank() && capture.meterAddress.isNotBlank() && capture.serviceVersion == 2040490L)
+            check(capture.frameSerial.isNotBlank() && capture.meterAddress.isNotBlank() && capture.serviceVersion == VerifiedV1Version)
             check(samples.all { calibrationCoordinate(baseline, it.ad) != null && it.rpm in 45.0..120.0 &&
                 it.nativeWatts in CalibrationPowerRange &&
                 if (it.recordedPedalWatts == null) it.pedalWatts in CalibrationPowerRange

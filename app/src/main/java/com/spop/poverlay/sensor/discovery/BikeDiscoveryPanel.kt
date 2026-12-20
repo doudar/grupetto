@@ -82,7 +82,7 @@ internal fun BikeDiscoveryPanel(
 
         val summary = when {
             preview -> "Exit model emulation to change services or scan."
-            afferFree -> "Service scans and Bike calibration are paused while AfferFree is in use."
+            afferFree -> "Service scans are paused while AfferFree is in use."
             else -> state.message.ifBlank { "Checking installed services…" }
         }
         ServiceRow("Bike services", summary) {
