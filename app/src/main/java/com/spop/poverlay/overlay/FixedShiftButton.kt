@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.sp
 
 /** No drag handler: position belongs to the paired WindowManager layouts. */
 @Composable
-internal fun FixedShiftButton(up: Boolean, watts: Boolean, onClick: () -> Unit) {
-    Button(onClick, Modifier.size(ShifterWidthDp.dp, ShifterHeightDp.dp).semantics {
+internal fun FixedShiftButton(up: Boolean, watts: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Button(onClick, modifier.size(ShifterWidthDp.dp, ShifterHeightDp.dp).semantics {
         val target = if (watts) "ERG target watts" else "resistance"
         contentDescription = if (up) "Shift up: increase $target" else "Shift down: decrease $target"
     }, contentPadding = PaddingValues(0.dp), shape = RoundedCornerShape(10.dp),

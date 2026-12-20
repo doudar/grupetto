@@ -98,6 +98,10 @@ After following those steps, the APK for grupetto can be found on the Releases t
 
 # Usage
 
+- Open **Advanced settings → Appearance** to turn on [Greyscale](https://github.com/doudar/grupetto/issues/136)
+  for Grupetto's settings and ride display. **Overlay transparency** fades the floating
+  metrics and shift buttons from 0% to 70% in 5% steps. Both settings take effect
+  immediately and are saved for your next ride.
 - On a connected Bike+ or G700 CrossTrainer, **Modes & tuning** provides ERG
   (25–1000 W), Sim, and Manual with a light selected-mode button. ERG has gain
   and watts-per-shift controls; Sim has incline, incline sensitivity, and

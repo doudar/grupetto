@@ -2,6 +2,7 @@ package com.spop.poverlay.calibration
 
 import androidx.compose.animation.core.*
 import com.spop.poverlay.ui.components.GrupettoTabs
+import com.spop.poverlay.ui.theme.greyscale
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -54,6 +55,7 @@ fun GrupettoCalibrationPanel(state: GrupettoCalibrationUiState, onRecord: (Boole
         onTemperatureUnit = onTemperatureUnit)
     if (confirmClear) {
         AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("Clear Grupetto table?") },
+            modifier = Modifier.greyscale(),
             text = { Text("Delete all saved Grupetto efforts and manual edits, stop recording, and turn correction off? " +
                 "This cannot be undone without loading an exported backup. The bike's own calibration and exported backups are unchanged.") },
             confirmButton = { TextButton({ confirmClear = false; onClear() }) { Text("Clear Grupetto table", color = MaterialTheme.colors.error) } },
@@ -68,6 +70,7 @@ fun GrupettoCalibrationPanel(state: GrupettoCalibrationUiState, onRecord: (Boole
             })
     }
     if (showInformation) AlertDialog(onDismissRequest = { showInformation = false },
+        modifier = Modifier.greyscale(),
         title = { Text("Calibration information") }, text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {

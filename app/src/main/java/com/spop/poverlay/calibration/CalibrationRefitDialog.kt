@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spop.poverlay.ui.theme.greyscale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -34,6 +35,7 @@ internal fun CalibrationRefitDialog(recording: Boolean,
     }
     LaunchedEffect(Unit) { if (!recording) rebuild() }
     AlertDialog(onDismissRequest = { if (!busy) onClose() }, title = { Text("Refit saved data") },
+        modifier = Modifier.greyscale(),
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {

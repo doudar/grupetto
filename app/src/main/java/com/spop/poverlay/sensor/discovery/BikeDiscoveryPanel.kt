@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.components.SensorPickerScanEffect
+import com.spop.poverlay.ui.theme.greyscale
 
 private val secondary = Color(0xFFBAC6D3)
 private val connected = Color(0xFF6EE7B7)
@@ -250,7 +251,7 @@ private fun ConfirmServiceChange(
         else -> null
     }
     AlertDialog(
-        onDismissRequest = onCancel, modifier = Modifier.widthIn(max = 520.dp),
+        onDismissRequest = onCancel, modifier = Modifier.widthIn(max = 520.dp).greyscale(),
         properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { Text(when (choice) {
             BikeServiceChoice.Automatic -> "Use automatic selection?"

@@ -42,7 +42,9 @@ import com.spop.poverlay.ui.theme.HrZone2Color
 import com.spop.poverlay.ui.theme.HrZone3Color
 import com.spop.poverlay.ui.theme.HrZone4Color
 import com.spop.poverlay.ui.theme.HrZone5Color
+import com.spop.poverlay.ui.theme.LocalAppearance
 import com.spop.poverlay.ui.theme.MetricHeartRateColor
+import com.spop.poverlay.ui.theme.overlayAppearance
 import com.spop.poverlay.util.livechart.ZoneBand
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.onEach
@@ -207,7 +209,8 @@ fun Overlay(
         if (minimized) 1f else 0f,
         animationSpec = TweenSpec(VisibilityChangeDurationMs, 0, LinearEasing)
     )
-    val timerAlpha = 1f - .5f * minimizeProgress
+    val appearance = LocalAppearance.current
+    val timerAlpha = appearance.timerAlpha(minimizeProgress)
     val compactBar = minimized && minimizeProgress == 1f
     val slideY = if (compactBar) 0 else when (location) {
         OverlayLocation.Top -> (-mainContentHeight * minimizeProgress).roundToInt()
@@ -363,6 +366,7 @@ fun Overlay(
     Box(
         modifier = Modifier
             .wrapContentSize(unbounded = true)
+            .overlayAppearance(appearance)
             .then(if (errorMessage == null) dragModifier else Modifier)
     ) {
         errorMessage?.let { warning ->

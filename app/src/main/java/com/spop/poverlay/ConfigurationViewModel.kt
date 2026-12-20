@@ -135,6 +135,10 @@ class ConfigurationViewModel(
     val overlayItems get() = configurationRepository.overlayItems
     fun setOverlayItem(item: OverlayItem, shown: Boolean) = configurationRepository.setOverlayItem(item, shown)
 
+    internal val appearance get() = configurationRepository.appearance
+    fun setGreyscale(enabled: Boolean) = configurationRepository.setGreyscale(enabled)
+    fun setOverlayTransparency(percent: Int) = configurationRepository.setOverlayTransparency(percent)
+
     val ftpWatts get() = configurationRepository.ftpWatts
     fun setFtpWatts(watts: Int?) = configurationRepository.setFtpWatts(watts)
     val showPowerZonesWhenExpanded get() = configurationRepository.showPowerZonesWhenExpanded
