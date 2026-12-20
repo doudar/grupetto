@@ -6,7 +6,9 @@ import android.os.IBinder
 import android.os.Parcel
 import com.spop.poverlay.sensor.TreadData
 import com.spop.poverlay.sensor.interfaces.DeviceType
-import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.EquipmentReader
+import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
+import com.spop.poverlay.sensor.interfaces.treadFrame
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -47,7 +49,7 @@ class TreadCombinedSensor(
     // Retained so [stop] can unbind it and prevent ServiceConnectionLeaked. May be
     // null in tests that drive the binder directly without a real bind.
     private val connection: ServiceConnection? = null
-) : SensorInterface {
+) : EquipmentReader() {
     override val deviceType = DeviceType.Tread
     private val mutablePower = MutableSharedFlow<Float>(
         replay = 1,
@@ -261,6 +263,13 @@ class TreadCombinedSensor(
                             mutableCadence.tryEmit(0f)
                             mutableResistance.tryEmit(0f)
                             mutablePower.tryEmit(treadPower(mph, gradePercent))
+                            publishFrame {
+                                with(treadData) {
+                                    treadFrame(NATIVE_SOURCE, mcbCurrentSpeed, mcbCurrentIncline,
+                                        mcbTargetSpeed, mcbTargetIncline, mcbMaxSpeed, mcbMaxIncline,
+                                        mcbRpm, scEmergencyKeyState, mcbPersonPresent, isTreadLocked)
+                                }
+                            }
                         }
                         true
                     } catch (e: Exception) {
