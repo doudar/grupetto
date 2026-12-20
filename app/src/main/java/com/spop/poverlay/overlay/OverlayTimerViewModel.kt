@@ -82,6 +82,15 @@ open class OverlayTimerViewModel(
         }
 
         launch {
+            configurationRepository.autoPauseTimer.drop(1).collect { autoPause ->
+                if (autoPause && !isMoving.value) {
+                    // Apply auto-pause immediately if re-enabled while stationary
+                    mutableTimerRunning.value = false
+                }
+            }
+        }
+
+        launch {
             sessionReset.drop(1).collect {
                 // Reset timer on session reset (5-minute inactivity)
                 resetTimer()

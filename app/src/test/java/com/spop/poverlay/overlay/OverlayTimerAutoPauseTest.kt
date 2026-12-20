@@ -163,4 +163,46 @@ class OverlayTimerAutoPauseTest {
         }
         job.cancel()
     }
+
+    @Test
+    fun `re-enabling auto-pause while stationary pauses the running timer immediately`() {
+        val job = SupervisorJob()
+        repository().use { config ->
+            config.setAutoPauseTimer(false)
+            val timer = OverlayTimerViewModel(config, emptyFlow(), job + Dispatchers.Unconfined)
+            val moving = MutableStateFlow(false)
+            val reset = MutableStateFlow(0L)
+            timer.observeMovement(moving, reset)
+
+            moving.value = true
+            moving.value = false
+            assertFalse(timer.timerPaused.value)
+
+            config.setAutoPauseTimer(true)
+            assertTrue(timer.timerPaused.value)
+        }
+        job.cancel()
+    }
+
+    @Test
+    fun `toggling auto-pause while pedaling does not unpause a manually paused timer`() {
+        val job = SupervisorJob()
+        repository().use { config ->
+            config.setAutoPauseTimer(false)
+            val timer = OverlayTimerViewModel(config, emptyFlow(), job + Dispatchers.Unconfined)
+            val moving = MutableStateFlow(false)
+            val reset = MutableStateFlow(0L)
+            timer.observeMovement(moving, reset)
+
+            moving.value = true
+            assertFalse(timer.timerPaused.value)
+
+            timer.onTimerTap()
+            assertTrue(timer.timerPaused.value)
+
+            config.setAutoPauseTimer(true)
+            assertTrue(timer.timerPaused.value)
+        }
+        job.cancel()
+    }
 }
