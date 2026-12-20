@@ -2,8 +2,11 @@ package com.spop.poverlay.sensor.v2
 
 import android.os.IBinder
 import android.os.Parcel
+import com.spop.poverlay.control.BikeSample
 import com.spop.poverlay.sensor.readBikeCoreData
-import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.EquipmentReader
+import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
+import com.spop.poverlay.sensor.interfaces.bikeFrame
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -36,8 +39,8 @@ class ConsecutiveErrorCounter(private val limit: Int = 5) {
 
 class BikePlusCombinedSensor(
     private val binder: IBinder,
-    private val onSample: (com.spop.poverlay.control.BikeSample?) -> Unit = {}
-) : SensorInterface {
+    private val onSample: (BikeSample?) -> Unit = {}
+) : EquipmentReader() {
 
     /** ITitanInterface transaction from dwj300's PR #50. */
     fun setResistance(resistance: Int): Boolean =
@@ -65,7 +68,7 @@ class BikePlusCombinedSensor(
     override val resistance = mutableResistance.asSharedFlow()
 
     private val errorCounter = ConsecutiveErrorCounter()
-    private var threadRunning = AtomicBoolean(false)
+    private val threadRunning = AtomicBoolean(false)
 
     fun start() {
         if (threadRunning.getAndSet(true)) return
@@ -85,16 +88,10 @@ class BikePlusCombinedSensor(
                         
                         val bikeData = readBikeCoreData(parcel2)
 
-                        // Emit values
-                        // Power is divided by 100 in original BikePlusPowerSensor
-                        // Note: Property access 'rpm' vs 'RPM' depends on interop, sticking to existing convention
-                        mutablePower.tryEmit(bikeData.power.toFloat() / 100f)
-                        mutableCadence.tryEmit(bikeData.rpm.toFloat())
-                        mutableResistance.tryEmit(bikeData.targetResistance.toFloat())
-                        onSample(com.spop.poverlay.control.BikeSample(
+                        publish(BikeSample(
                             bikeData.power.toFloat() / 100f, bikeData.rpm.toFloat(),
                             bikeData.targetResistance, android.os.SystemClock.elapsedRealtime()
-                        ))
+                        ), bikeData.currentResistance, bikeData.motorPosition)
 
                         errorCounter.reset()
                     } catch (e: Exception) {
@@ -114,15 +111,27 @@ class BikePlusCombinedSensor(
             } catch (e: Exception) {
                 Timber.e(e, "BikePlusCombinedSensor thread crashed")
             } finally {
-                threadRunning.set(false)
-                onSample(null)
+                stop()
                 Timber.i("BikePlus polling thread stopped")
             }
         }
     }
 
-    fun stop() {
-        threadRunning.set(false)
-        onSample(null)
+    // An in-flight Binder read may return after the next provider has taken over. Neither
+    // its sample nor the old thread's final disconnect may reach the shared trainer then.
+    @Synchronized private fun publish(sample: BikeSample, actual: Int, position: Long) {
+        if (!threadRunning.get()) return
+        mutablePower.tryEmit(sample.power)
+        mutableCadence.tryEmit(sample.cadence)
+        mutableResistance.tryEmit(sample.resistance.toFloat())
+        onSample(sample)
+        publishFrame {
+            bikeFrame(NATIVE_SOURCE, sample.power, sample.cadence.toInt(), actual,
+                sample.resistance, position.toInt(), received = sample.timestamp)
+        }
+    }
+
+    @Synchronized fun stop() {
+        if (threadRunning.getAndSet(false)) onSample(null)
     }
 }

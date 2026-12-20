@@ -16,6 +16,7 @@ import com.spop.poverlay.overlay.OverlayService
 import com.spop.poverlay.releases.Release
 import com.spop.poverlay.releases.ReleaseChecker
 import com.spop.poverlay.sensor.averageCadenceBuckets
+import com.spop.poverlay.sensor.discovery.BikeServiceChoice
 import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import kotlinx.coroutines.Dispatchers
@@ -57,8 +58,40 @@ class ConfigurationViewModel(
     val requestDiscoveryReportExport = MutableLiveData<Unit>()
     private val serviceDiscovery = (application as GrupettoApplication).bikeServiceDiscovery
     val discoveryState = serviceDiscovery.state
-    val discoveryConnection = serviceDiscovery.connection
-    fun discoverBikeServices() { if (!isPreview) serviceDiscovery.scan() }
+    internal val equipmentStatus = (application as GrupettoApplication).equipment?.status ?: serviceDiscovery.manualStatus
+    val changingService = mutableStateOf(false)
+
+    internal fun changeBikeService(choice: BikeServiceChoice) {
+        if (isPreview || changingService.value || discoveryState.value.scanning) return
+        if (boardSetupRunning()) {
+            infoPopup.value = "Finish board setup before changing sensor services."
+            return
+        }
+        changingService.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = when (choice) {
+                BikeServiceChoice.Automatic -> serviceDiscovery.useAutomatic()
+                BikeServiceChoice.AfferFree -> serviceDiscovery.setAfferFree(true)
+                BikeServiceChoice.RestoreSaved -> serviceDiscovery.setAfferFree(false)
+                is BikeServiceChoice.Verified -> serviceDiscovery.select(choice.result)
+            }
+            if (saved) restartForBikeService()
+            else {
+                changingService.value = false
+                infoPopup.postValue(if (choice is BikeServiceChoice.Verified) "Could not use this service. Reopen Diagnostics to scan again."
+                    else "Could not save the sensor service.")
+            }
+        }
+    }
+
+    fun requestUsbAccess(automatic: Boolean = false) {
+        if (!changingService.value) getApplication<GrupettoApplication>().requestUsbAccess(automatic)
+    }
+    fun discoverBikeServices() {
+        if (!isPreview && !changingService.value) {
+            serviceDiscovery.scan(getApplication<GrupettoApplication>().sensorInterface, equipmentStatus)
+        }
+    }
     fun cancelBikeDiscovery() = serviceDiscovery.cancel()
     fun requestBikeDiscoveryReport() { requestDiscoveryReportExport.value = Unit }
     fun exportBikeDiscoveryReport(uri: android.net.Uri) {
@@ -68,20 +101,6 @@ class ConfigurationViewModel(
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 infoPopup.value = "Could not export report: ${e.message}"
             }
-        }
-    }
-    fun useDiscoveredBikeService(result: com.spop.poverlay.sensor.discovery.BikeProbeResult) {
-        if (isPreview) return
-        viewModelScope.launch(Dispatchers.IO) {
-            if (serviceDiscovery.select(result)) restartForBikeService()
-            else infoPopup.postValue("Could not save this service. Run discovery again.")
-        }
-    }
-    fun restoreAutomaticBikeService() {
-        if (isPreview) return
-        viewModelScope.launch(Dispatchers.IO) {
-            if (serviceDiscovery.clearSelection()) restartForBikeService()
-            else infoPopup.postValue("Could not restore automatic selection.")
         }
     }
     private fun restartForBikeService() {
@@ -117,6 +136,10 @@ class ConfigurationViewModel(
         get() = configurationRepository.autoPauseTimer
     val overlayItems get() = configurationRepository.overlayItems
     fun setOverlayItem(item: OverlayItem, shown: Boolean) = configurationRepository.setOverlayItem(item, shown)
+
+    internal val appearance get() = configurationRepository.appearance
+    fun setGreyscale(enabled: Boolean) = configurationRepository.setGreyscale(enabled)
+    fun setOverlayTransparency(percent: Int) = configurationRepository.setOverlayTransparency(percent)
 
     val ftpWatts get() = configurationRepository.ftpWatts
     fun setFtpWatts(watts: Int?) = configurationRepository.setFtpWatts(watts)

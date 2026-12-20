@@ -15,6 +15,8 @@ fun supportsBikeControl(isPeloton: Boolean, platform: String?, model: String = "
 }
 
 data class BikeSample(val power: Float, val cadence: Float, val resistance: Int, val timestamp: Long)
+/** A new identity for each subscription, even if two endpoints share the same listener. */
+internal class AfferFreeClient(val uid: Int)
 enum class ControlMode { Manual, Erg, Simulation, Resistance }
 data class ControlState(
     val connected: Boolean = false,
@@ -63,6 +65,7 @@ class BikeControl(
     val state = mutableState.asStateFlow()
     private var sample: BikeSample? = null
     private var owner: String? = null
+    private var afferFreeOwner: AfferFreeClient? = null
     private var filteredPower: Float? = null
     private var requestedResistance = 0f
     private var expectedResistance: Int? = null
@@ -221,6 +224,7 @@ class BikeControl(
             trace?.invoke("stop reason=\"$reason\" mode=${state.value.mode} level=${sample?.resistance}")
         val lostPermission = releaseControl && owner != null
         if (releaseControl) owner = null
+        afferFreeOwner = null
         pausedMode = null
         expectedResistance = null
         resetPowerFilter()
@@ -278,7 +282,21 @@ class BikeControl(
                 mutableState.value = state.value.copy(targetIncline = target.grade, externalControl = source)
             }
         }
+        afferFreeOwner = null
         return true
+    }
+
+    // A subscription identifies the requester. A client cannot take an FTMS lease, interrupt a
+    // local workout or replace another client's target. The normal tick and knob guards still apply.
+    @Synchronized internal fun requestAfferFreeResistance(client: AfferFreeClient, level: Int): Boolean {
+        if (owner != null || (state.value.mode != ControlMode.Manual && afferFreeOwner !== client)) return false
+        if (!applyTarget(TrainerTarget.Resistance(level), "AfferFree")) return false
+        afferFreeOwner = client
+        return true
+    }
+
+    @Synchronized internal fun disconnectAfferFree(client: AfferFreeClient) {
+        if (afferFreeOwner === client) stop("AfferFree client disconnected")
     }
 
     // A broadcast ANT channel has no per-head-unit connect/disconnect or Request Control.
@@ -939,6 +957,7 @@ class BikeControl(
         if (op == 0) {
             if (owner != null && owner != client) return Reply(5)
             disconnectFitnessEquipment()
+            if (afferFreeOwner != null) stop("FTMS controller connected")
             owner = client
             return Reply(1)
         }

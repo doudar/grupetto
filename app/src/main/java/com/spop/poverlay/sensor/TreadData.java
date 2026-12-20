@@ -260,6 +260,14 @@ public class TreadData implements Parcelable {
         return mcbRpm;
     }
 
+    public int getMcbPersonPresent() {
+        return mcbPersonPresent;
+    }
+
+    public int getScEmergencyKeyState() {
+        return scEmergencyKeyState;
+    }
+
     public int getWarningCode() {
         return warningCode;
     }

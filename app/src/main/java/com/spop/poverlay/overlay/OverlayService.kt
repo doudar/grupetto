@@ -18,6 +18,7 @@ import android.view.WindowManager.LayoutParams
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
@@ -40,6 +41,7 @@ import com.spop.poverlay.R
 
 import com.spop.poverlay.sensor.CadenceWatchdog
 import com.spop.poverlay.sensor.DeadSensorDetector
+import com.spop.poverlay.ui.theme.LocalAppearance
 import com.spop.poverlay.util.LifecycleEnabledService
 import com.spop.poverlay.util.disableAnimations
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -259,22 +261,24 @@ class OverlayService : LifecycleEnabledService() {
                     .DisposeOnLifecycleDestroyed(this@OverlayService)
             )
             setContent {
-                Overlay(
-                    sensorViewModel,
-                    timerViewModel,
-                    configurationRepository.overlayMinimized,
-                    { configurationRepository.setOverlayMinimized(!configurationRepository.overlayMinimized.value) },
-                    OverlayHeightDp,
-                    dialogViewModel.dialogLocation.collectAsState(),
-                    overlayDragModifier(dialogViewModel, finishDrag),
-                    dialogViewModel::processHideProgress,
-                    dialogViewModel::onOverlayLayout,
-                    dialogViewModel::onTimerOverlayLayout,
-                    ftpWattsFlow = configurationRepository.ftpWatts,
-                    showPowerZonesWhenExpandedFlow = configurationRepository.showPowerZonesWhenExpanded,
-                )
+                val appearance = configurationRepository.appearance.collectAsState()
+                CompositionLocalProvider(LocalAppearance provides appearance.value) {
+                    Overlay(
+                        sensorViewModel,
+                        timerViewModel,
+                        configurationRepository.overlayMinimized,
+                        { configurationRepository.setOverlayMinimized(!configurationRepository.overlayMinimized.value) },
+                        OverlayHeightDp,
+                        dialogViewModel.dialogLocation.collectAsState(),
+                        overlayDragModifier(dialogViewModel, finishDrag),
+                        dialogViewModel::processHideProgress,
+                        dialogViewModel::onOverlayLayout,
+                        dialogViewModel::onTimerOverlayLayout,
+                        ftpWattsFlow = configurationRepository.ftpWatts,
+                        showPowerZonesWhenExpandedFlow = configurationRepository.showPowerZonesWhenExpanded,
+                    )
+                }
             }
-            alpha = 1f
             isFocusable = false
             clipToPadding = false
             clipChildren = false
@@ -291,9 +295,10 @@ class OverlayService : LifecycleEnabledService() {
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     combine(sensorViewModel.bikeControlState, configurationRepository.showShifters,
-                        configurationRepository.shifterInset, configurationVisible) { control, enabled, inset, configuring ->
+                        configurationRepository.shifterInset, configurationVisible, configurationRepository.appearance
+                    ) { control, enabled, inset, configuring, appearance ->
                         shifterWindows?.update(showRideShifters(control.connected, enabled, configuring), inset,
-                            control.mode == com.spop.poverlay.control.ControlMode.Erg)
+                            control.mode == com.spop.poverlay.control.ControlMode.Erg, appearance)
                     }.collect {}
                 }
             }

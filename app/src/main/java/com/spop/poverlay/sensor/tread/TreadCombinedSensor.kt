@@ -5,6 +5,10 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.Parcel
 import com.spop.poverlay.sensor.TreadData
+import com.spop.poverlay.sensor.interfaces.DeviceType
+import com.spop.poverlay.sensor.interfaces.EquipmentReader
+import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
+import com.spop.poverlay.sensor.interfaces.treadFrame
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -22,6 +26,13 @@ internal fun mphFromRaw(raw: Int): Float = raw / 10f
  */
 internal fun inclinePercentFromRaw(raw: Int): Float = raw / 10f
 
+/** Peloton's grade-based power model. Both sensor transports report speed in mph. */
+internal fun treadPower(mph: Float, gradePercent: Float): Float {
+    if (mph <= 0f) return 0f
+    val factor = if (gradePercent < 10f) gradePercent * 0.05f + 0.95f else gradePercent * 0.07f + 0.75f
+    return (factor * mph * 43.2521f).coerceAtLeast(0f)
+}
+
 /**
  * Registers an `ITreadCallback` with the Peloton affernet tread interface and emits
  * scaled sensor flows from the ~20 Hz `onSensorDataChange` stream.
@@ -38,41 +49,42 @@ class TreadCombinedSensor(
     // Retained so [stop] can unbind it and prevent ServiceConnectionLeaked. May be
     // null in tests that drive the binder directly without a real bind.
     private val connection: ServiceConnection? = null
-) {
+) : EquipmentReader() {
+    override val deviceType = DeviceType.Tread
     private val mutablePower = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val power = mutablePower.asSharedFlow()
+    override val power = mutablePower.asSharedFlow()
 
     private val mutableCadence = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val cadence = mutableCadence.asSharedFlow()
+    override val cadence = mutableCadence.asSharedFlow()
 
     private val mutableResistance = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val resistance = mutableResistance.asSharedFlow()
+    override val resistance = mutableResistance.asSharedFlow()
 
     private val mutableSpeed = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val speed = mutableSpeed.asSharedFlow()
+    override val speed = mutableSpeed.asSharedFlow()
 
     private val mutableIncline = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val incline = mutableIncline.asSharedFlow()
+    override val incline = mutableIncline.asSharedFlow()
 
     private var callbackRegistered = false
     private var unbound = false
@@ -104,9 +116,6 @@ class TreadCombinedSensor(
         private const val CALLBACK_SENSOR_ERROR = 2
         private const val CALLBACK_TREAD_LOCKED = 8
         private const val CALLBACK_CONTROL_EVENT = 9
-
-        // Power model (research doc section 6): confirmed from Peloton client source.
-        private const val POWER_CONSTANT = 43.2521f
     }
 
     /**
@@ -234,18 +243,6 @@ class TreadCombinedSensor(
         }
     }
 
-    /**
-     * Peloton grade-based power model (research doc section 6):
-     * ((grade% * k1) + k2) * mph * 43.2521, with (k1, k2) = (0.05, 0.95) below
-     * 10% grade, else (0.07, 0.75).
-     */
-    private fun derivePower(mph: Float, gradePercent: Float): Float {
-        if (mph <= 0f) return 0f
-        val (k1, k2) = if (gradePercent < 10f) 0.05f to 0.95f else 0.07f to 0.75f
-        val power = ((gradePercent * k1) + k2) * mph * POWER_CONSTANT
-        return if (power < 0f) 0f else power
-    }
-
     private fun createCallback() = object : android.os.Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             return when (code) {
@@ -265,7 +262,14 @@ class TreadCombinedSensor(
                             mutableIncline.tryEmit(gradePercent)
                             mutableCadence.tryEmit(0f)
                             mutableResistance.tryEmit(0f)
-                            mutablePower.tryEmit(derivePower(mph, gradePercent))
+                            mutablePower.tryEmit(treadPower(mph, gradePercent))
+                            publishFrame {
+                                with(treadData) {
+                                    treadFrame(NATIVE_SOURCE, mcbCurrentSpeed, mcbCurrentIncline,
+                                        mcbTargetSpeed, mcbTargetIncline, mcbMaxSpeed, mcbMaxIncline,
+                                        mcbRpm, scEmergencyKeyState, mcbPersonPresent, isTreadLocked)
+                                }
+                            }
                         }
                         true
                     } catch (e: Exception) {

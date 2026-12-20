@@ -1,8 +1,100 @@
 # Permanent bike service discovery
 
-Open **Bike service discovery** in the configuration screen's footer, then choose
-**Discover bike services**. Discovery is available on unrecognized tablets too;
-model emulation must be turned off to scan real services.
+Open **Advanced settings → Diagnostics**. **Current service** shows the
+reader, its connection status and how it was selected. With automatic
+selection, the original Bike tries these sources in order.
+
+1. **Affernet** uses the Bike callback interface.
+2. **SensorData** requests cadence, power and resistance from the Bike’s Android sensor service.
+3. **Installed AfferFree** subscribes to the standalone app’s equipment API.
+4. **Built-in AfferFree** runs inside Grupetto and needs no additional APK.
+
+Bike+ and Tread skip the original Bike’s SensorData step. Each reader must
+deliver live telemetry. A missing provider, denied bind, incompatible Binder,
+startup timeout or stalled stream advances to the next reader. Zero watts and
+zero cadence are valid. The last reader retries with a delay of up to eight
+seconds. A new session starts at the top of the selected list.
+
+AfferFree is an open-source alternative to Affernet, Peloton’s service for
+bike data. Choose **Use AfferFree** to start with installed AfferFree and
+fall back to the built-in reader. If automatic selection has already switched
+to AfferFree, **Prefer AfferFree** keeps that preference for future rides and
+**Retry automatic** tries Peloton’s services again.
+
+Confirm with **Switch & restart**. This stops the overlay and trainer control.
+Start the overlay again when ready. If you had a manually selected service,
+**Restore saved service** returns to it. **Use automatic** clears both the
+saved service and the AfferFree preference. Exit model emulation before
+changing services.
+
+## Built-in AfferFree
+
+The settings header shows the selected reader and connection status. Both
+AfferFree readers can use the original Bike’s internal sensor service.
+Grupetto needs no ADB serial permission for this path.
+
+| Equipment | Connection | Readings |
+| --- | --- | --- |
+| Original Bike (RB1VO or RB1VQ) | Built-in Android SensorData on supported, unlocked tablets, or a dedicated FTDI adapter (`0403:6001` or `0403:6015`, 19,200 baud) | Cadence, power and manual resistance |
+| Bike+ | Titan USB `317e:a005` | Cadence, power and target resistance. Trainer control requires a verified Bike+ and fresh readings. |
+| Tread | Prism USB `317e:a004` | Current speed and incline, read-only |
+
+For USB, connect one controller. On tablets without a platform setting, connect
+it **before** switching so Grupetto can select the correct Bluetooth profile.
+On **Bike+**, leave selection on **Automatic**. If the built-in reader needs
+permission, the ride console opens Android’s USB prompt once per app launch.
+Allow Grupetto to access the Bike+ controller. Readings start as soon as
+the reader connects. You can leave the overlay running throughout setup.
+If you dismissed the prompt or started with the overlay alone, tap
+**Request USB access** on the first status card or in the overlay.
+
+For other equipment, use **Request USB access** in Diagnostics when prompted.
+Grant access only to your equipment or its dedicated adapter. A permitted
+adapter takes priority when the reader opens. Tread+ and Row are unsupported.
+Disconnecting disarms trainer control. Reconnecting never replays a target.
+
+### Releasing Affernet
+
+Before either AfferFree reader connects, Grupetto releases its previous
+binding and requests that Android stop the stock Affernet service. On Android
+13 and earlier it also requests cleanup of that package’s background process.
+A protected system process can remain cached after the service has stopped.
+Other apps bound to Affernet can keep the service running. If readings time
+out, close other apps using the Bike and retry. An administrator can also use
+`adb shell am force-stop com.onepeloton.affernetservice` while the Bike is idle.
+
+Automatic selection leaves a working Affernet or SensorData connection alone.
+Grupetto suspends discovery during AfferFree use. Original Bike calibration
+and board setup require the verified native Affernet connection.
+
+### Source and scope
+
+Grupetto adapts the reader, protocol sessions and client API from
+[AfferFree 0.3.0](https://github.com/doudar/AfferFree/tree/8f4f61ef6d3467b2c06d8e4e4f74f9370e5c4f40)
+under [the MIT license](../app/src/main/assets/licenses/AfferFree.txt).
+The private [bound service](../app/src/main/java/org/afferfree/AfferFreeService.kt)
+shares one session across all consumers. The embedded reader has no Affernet
+bindings, compatibility interfaces, boot receiver, calibration writes or Tread
+controls. Grupetto manages provider selection and Affernet shutdown separately.
+
+When standalone AfferFree is absent, a separate [public Binder service](afferfree-provider.md)
+lets other apps share this session, including the active native or SensorData reader.
+The hardware service remains private.
+
+The installed client uses `org.afferfree.client.EQUIPMENT` (0.3.0) or the
+earlier `org.afferfree.client.USB` action (0.2.1). Grupetto ignores AfferFree’s
+compatibility actions during Affernet selection and manual probes.
+
+## Discover an installed service
+
+Diagnostics automatically scans once when you open it with a native reader
+or a manually selected service. Discovery is available on unrecognized tablets
+too. **Cancel scan** or leaving the page stops a scan and saves a partial
+report. Reopen Diagnostics to scan again. Each compatible service
+appears with a sample of power, cadence and resistance. **In use** marks the
+current connection. Its sample comes from the existing reader, so the scan
+doesn’t open a second connection to it. Expand **Scan details** for individual
+results, skipped services and notes.
 
 The scanner inventories installed Android services and their manifest actions,
 permissions, enabled/exported state, process, package version and system-app status.
@@ -43,17 +135,17 @@ advertised, including inaccessible providers; an identified Affernet binder also
 prevents subsequent SensorData probes. The scanner does not stop vendor services
 or claim that Android bindings prove ownership of the UART.
 
-Choose **Use this service & restart** on a verified result to persist its component,
-action, categories and protocol. Grupetto stops its ride/transmitters and restarts;
-subsequent launches use this endpoint for native bike telemetry. The descriptor is
-checked again before reading. An unavailable/changed service produces a connection
-error; **Use automatic selection & restart** restores the prior device routing.
+Choose **Use service** on a verified result, then **Switch & restart** to save its
+component, action, categories and protocol. Grupetto stops its transmitters and
+restarts. Subsequent launches check the service interface again before reading.
+If the service changes or becomes unavailable, choose **Use automatic** to
+restore automatic selection.
 The selection works without a recognized tablet model. Known Tread/Tread+/Row
 platforms cannot be reclassified as bikes just because Affernet exposes a bike binder.
 
 Discovered connections provide telemetry only. They do not enable motor control,
 tablet calibration overrides, sensor-board writes or pedal calibration collection.
-Automatic device selection retains the existing control/calibration behavior.
+Automatic selection exposes native calibration only while using the verified original Bike service.
 
 ## Diagnostic reports
 
@@ -65,8 +157,11 @@ Binder descriptors, verified samples, outcomes and scan limitations. Intent extr
 full system logs, bike serial numbers and unrelated application content are excluded.
 Reports remain on the device; no upload occurs.
 
-**Export report** opens Android's document picker. The automatically saved report is
-also available through ADB on devices that permit access to external app storage:
+Once the scan ends, **Export report** opens Android’s document picker. Choose
+a filename and destination, or cancel to keep the results on screen without
+creating a copy. While scanning is paused for AfferFree or model emulation,
+**Export last report** saves a copy of the previous scan if available. On
+devices that allow access to external app storage, you can also use ADB.
 
 ```powershell
 adb pull /sdcard/Android/data/com.spop.poverlay/files/service-discovery/latest.json
@@ -74,7 +169,7 @@ adb pull /sdcard/Android/data/com.spop.poverlay/files/service-discovery/latest.j
 
 Internal app storage is used if external app storage is unavailable. On a debug build,
 that fallback can be read with `adb exec-out run-as com.spop.poverlay cat files/service-discovery/latest.json`.
-The report remains available after reopening Grupetto. Run discovery again to refresh
+The report remains available after reopening Grupetto. Reopen Diagnostics to refresh
 the interactive results or verify an endpoint before selecting it.
 
 ## OpenPelo / ADB provisioning
@@ -103,10 +198,12 @@ to provision them. No OpenPelo source changes are included here.
 ## Validation
 
 JVM tests cover protocol recognition, generic Messenger rejection, unknown active
-services, candidate ordering, inaccessible Affernet priority, sample validation,
+services, candidate ordering, inaccessible Affernet fallback, sample validation,
 non-bike platform exclusion and filtered connection metadata.
 
 Android tests use a separate fixture APK with unfamiliar service/action names. They
 exercise real manifest discovery, Affernet V1/Bike+ Binder reads, unknown-interface
 handling without telemetry calls, saved selection/restoration, changed-descriptor
-rejection, report export and cancellation. Fixtures do not access bike hardware.
+rejection, report export and cancellation. Additional tests exercise service
+handoff order, interrupted streams, cancellation, stale callbacks and combined
+or reordered SensorData replies. Fixtures do not access bike hardware.

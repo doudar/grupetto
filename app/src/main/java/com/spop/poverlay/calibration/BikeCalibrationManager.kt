@@ -30,9 +30,11 @@ internal fun CalibrationUiState.captureIdentityVerified() = copy(error = null)
 class BikeCalibrationManager(
     private val context: Context,
     private val readings: StateFlow<ExternalPowerReading?>,
-    val supported: Boolean,
+    private val eligible: Boolean,
     private val grupettoCalibration: GrupettoCalibrationManager? = null,
+    private val nativeConnected: () -> Boolean = { true },
 ) {
+    val supported get() = eligible && nativeConnected()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = CalibrationStore(context.filesDir)
     private val preferences = context.getSharedPreferences("calibration-capture-settings", Context.MODE_PRIVATE)
@@ -85,7 +87,7 @@ class BikeCalibrationManager(
     }
 
     fun setEnabled(enabled: Boolean) {
-        if (!supported) return
+        if (!eligible || (enabled && !nativeConnected())) return
         val previous = collecting
         val token = ++generation
         previous?.cancel()
@@ -286,6 +288,10 @@ class BikeCalibrationManager(
             }
         }
     }
+    internal suspend fun stopIfCollecting() {
+        if (collecting?.isActive == true) stop()
+    }
+
     suspend fun stop() {
         ++generation
         collecting?.cancelAndJoin()

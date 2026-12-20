@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.spop.poverlay.ui.theme.greyscale
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -61,7 +62,7 @@ internal fun CalibrationStreamSettingsDialog(settings: CalibrationStreamSettings
     val muted = MaterialTheme.colors.onSurface.copy(alpha = .7f)
     val shape = RoundedCornerShape(18.dp)
     AlertDialog(onDismissRequest = onClose,
-        modifier = Modifier.widthIn(max = 1000.dp).fillMaxWidth(.94f), shape = shape,
+        modifier = Modifier.widthIn(max = 1000.dp).fillMaxWidth(.94f).greyscale(), shape = shape,
         backgroundColor = Color(0xFF101B2B), contentColor = Color(0xFFE7EEF8),
         properties = DialogProperties(usePlatformDefaultWidth = false),
         title = {

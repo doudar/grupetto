@@ -5,8 +5,11 @@ import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Parcel
 import androidx.test.platform.app.InstrumentationRegistry
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
+import com.spop.poverlay.sensor.interfaces.SensorInterface
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -20,6 +23,37 @@ class PermanentDiscoveryTest {
         private val id = "discovery-test-${java.util.UUID.randomUUID()}"
         override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences("$id-$name", mode)
         override fun getExternalFilesDir(type: String?) = File(cacheDir, id).apply { mkdirs() }
+    }
+
+    @Test fun directUsbSuspendsDiscoveryAndPreservesTheSavedProviderAcrossRestarts() {
+        val isolated = isolatedContext()
+        val original = BikeServiceProfile(endpoint("vendor.cycle.V1"), BikeProtocol.AffernetV1)
+        val store = BikeDiscoveryStore(isolated)
+        assertFalse(store.useAfferFree)
+        assertTrue(store.select(original))
+        assertTrue(BikeServiceDiscovery(isolated).setAfferFree(true))
+        val direct = BikeServiceDiscovery(isolated, inventoryProvider = { error("Unexpected scan") })
+        assertTrue(direct.useAfferFree)
+        assertNull(direct.selectedProfile())
+        direct.scan()
+        assertFalse(direct.state.value.scanning)
+        assertEquals(original, direct.state.value.saved)
+        assertTrue(direct.setAfferFree(false))
+        val restored = BikeServiceDiscovery(isolated)
+        assertFalse(restored.useAfferFree)
+        assertEquals(original, restored.state.value.selected)
+    }
+
+    @Test fun automaticSelectionClearsBothTheAfferFreePreferenceAndSavedService() {
+        val isolated = isolatedContext()
+        val store = BikeDiscoveryStore(isolated)
+        assertTrue(store.select(BikeServiceProfile(endpoint("vendor.cycle.V1"), BikeProtocol.AffernetV1)))
+        assertTrue(store.setAfferFree(true))
+        assertTrue(BikeServiceDiscovery(isolated).useAutomatic())
+        val restored = BikeServiceDiscovery(isolated)
+        assertFalse(restored.useAfferFree)
+        assertNull(restored.selectedProfile())
+        assertNull(restored.state.value.saved)
     }
 
     @Test fun manifestInventoryFindsUnknownActionsWithoutAQueryAllowlist() = runBlocking {
@@ -75,18 +109,52 @@ class PermanentDiscoveryTest {
         assertTrue(store.select(checkNotNull(result.profile)))
         val restored = BikeDiscoveryStore(isolated).selected()
         assertEquals(result.profile, restored)
-        val sensor = DiscoveredBikeSensorInterface(isolated, checkNotNull(restored)) { }
+        val discovery = BikeServiceDiscovery(isolated)
+        val sensor = DiscoveredBikeSensorInterface(isolated, checkNotNull(restored), discovery::connectionStatus)
         try {
             assertEquals(BikeTelemetrySample(1234.5f, 0f, 31f), firstBikeSample(sensor))
+            assertTrue(discovery.manualStatus.value?.connected == true)
+            assertEquals(restored, discovery.manualStatus.value?.profile)
+            assertEquals("Affernet Bike connected", discovery.connection.value)
             assertNull(sensor.bikeControl)
+            // The V1 fixture stops after one frame. A silent reader must lose its connected badge.
+            assertEquals(0f, withTimeout(10_000) { sensor.power.first { it == 0f } })
+            assertFalse(checkNotNull(discovery.manualStatus.value).connected)
+            assertEquals(discovery.manualStatus.value?.message, discovery.connection.value)
         } finally { sensor.stop(); store.select(null) }
         assertNull(store.selected())
+    }
+
+    @Test fun scanningReusesTheActiveReaderAndSamplesBikeWattsEvenWithAnExternalMeter() = runBlocking {
+        val isolated = isolatedContext()
+        val current = endpoint("vendor.cycle.V1")
+        val other = endpoint("vendor.cycle.UNKNOWN")
+        val service = InstalledBikeService(current.packageName, current.className, "fixture", 0, "1",
+            true, true, null, true, false, listOf(ServiceAction(current.action!!), ServiceAction(other.action!!)))
+        val probes = mutableListOf<BikeServiceEndpoint>()
+        val discovery = BikeServiceDiscovery(isolated, { BikeServiceInventory(listOf(service), emptyList()) }) {
+            probes += it
+            BikeProbeResult(it, outcome = "Unknown interface")
+        }
+        val sensor = object : SensorInterface {
+            override val power = flowOf(233f)
+            override val nativePower = flowOf(0f)
+            override val cadence = flowOf(0f)
+            override val resistance = flowOf(43f)
+        }
+        val profile = BikeServiceProfile(current, BikeProtocol.AffernetV1)
+        discovery.connectionStatus(EquipmentStatus("Connected", connected = true, profile = profile))
+        discovery.scan(sensor)
+        val state = withTimeout(5_000) { discovery.state.first { !it.scanning } }
+        assertEquals(listOf(other), probes)
+        assertEquals(BikeTelemetrySample(0f, 0f, 43f), state.results.single { it.profile == profile }.sample)
+        assertEquals("1 compatible service found", state.message)
     }
 
     @Test fun changedDescriptorIsRejectedWhenRestoringASavedService() = runBlocking {
         val status = kotlinx.coroutines.flow.MutableStateFlow("")
         val sensor = DiscoveredBikeSensorInterface(context,
-            BikeServiceProfile(endpoint("vendor.cycle.UNKNOWN"), BikeProtocol.AffernetV1)) { status.value = it }
+            BikeServiceProfile(endpoint("vendor.cycle.UNKNOWN"), BikeProtocol.AffernetV1)) { status.value = it.message }
         val reading = async { sensor.power.first() }
         try {
             withTimeout(5_000) { status.first { it.contains("Service interface changed") } }
@@ -113,7 +181,7 @@ class PermanentDiscoveryTest {
         val exported = File(isolated.getExternalFilesDir(null), "export.json")
         discovery.exportReport(Uri.fromFile(exported))
         assertEquals(report.toString(), JSONObject(exported.readText()).toString())
-        assertTrue(discovery.clearSelection())
+        assertTrue(discovery.useAutomatic())
     }
 
     @Test fun cancellingScanWritesAPartialReportAndAllowsAnotherRun() = runBlocking<Unit> {
@@ -126,6 +194,8 @@ class PermanentDiscoveryTest {
         }
         discovery.scan()
         withTimeout(5_000) { entered.await() }
+        assertFalse(discovery.useAutomatic())
+        assertFalse(discovery.setAfferFree(true))
         discovery.cancel()
         val state = withTimeout(5_000) { discovery.state.first { !it.scanning } }
         assertTrue(state.message.contains("cancelled"))

@@ -3,7 +3,12 @@ package com.spop.poverlay.sensor.discovery
 import androidx.test.platform.app.InstrumentationRegistry
 import com.spop.poverlay.sensor.BikeServiceDiagnostics
 import com.spop.poverlay.sensor.bindBikeService
-import com.spop.poverlay.sensor.interfaces.PelotonBikeSensorInterfaceV1New
+import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
+import com.spop.poverlay.sensor.SensorSelection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import org.afferfree.Machine
 import com.spop.poverlay.sensor.v1legacy.SensorDataClient
 import com.spop.poverlay.sensor.v1legacy.SensorDataRead
 import com.spop.poverlay.sensor.v1new.discoverV1BikeServices
@@ -36,7 +41,9 @@ class ServiceDiscoveryTest {
     @Test fun originalBikePipelineUsesDiscoveredServiceAndPublishesAllMetrics() = runBlocking {
         val discovered = discoverV1BikeServices(context)
         assumeTrue(discovered.all { it.packageName == "com.spop.poverlay.test" })
-        val sensor = PelotonBikeSensorInterfaceV1New(context)
+        val owner = SupervisorJob()
+        val sensor = EquipmentSensorInterface(context, CoroutineScope(owner), Machine.BIKE, false,
+            SensorSelection.BikeV1, discover = { discovered })
         try {
             withTimeout(8_000) {
                 val watts = async { sensor.power.first() }
@@ -46,7 +53,7 @@ class ServiceDiscoveryTest {
                 assertEquals(0f, rpm.await())
                 assertEquals(31f, resistance.await())
             }
-        } finally { sensor.stop() }
+        } finally { owner.cancelAndJoin() }
     }
 
     @Test fun privilegedSnapshotRunsWhenDumpIsGranted() = runBlocking {

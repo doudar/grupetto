@@ -1,0 +1,377 @@
+package com.spop.poverlay.sensor.interfaces
+
+import android.content.ComponentName
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Binder
+import android.os.Bundle
+import android.os.Parcel
+import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
+import com.spop.poverlay.sensor.SensorSelection
+import com.spop.poverlay.sensor.discovery.BikeProtocol
+import com.spop.poverlay.sensor.v1new.V1BikeService
+import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
+import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import org.afferfree.AfferFreeReader
+import org.afferfree.AfferFreeService
+import org.afferfree.Machine
+import org.afferfree.Reading
+import org.afferfree.UsbPermissionRequired
+import org.afferfree.client.AfferFree
+import org.afferfree.client.IAfferFree
+import org.afferfree.client.IMetricsListener
+import org.junit.Assert.*
+import org.junit.Test
+
+class EquipmentFallbackTest {
+    private abstract class FixtureApi : IAfferFree.Stub() {
+        override fun getConnectionError(): String? = null
+        override fun setTargetPower(watts: Int) = fail()
+        override fun stopTargetPower() = fail()
+        override fun setMotorPosition(position: Int) = fail()
+        override fun homeMotor() = fail()
+        override fun calibrateBike() = fail()
+        override fun setSpeed(tenthsMph: Int) = fail()
+        override fun setIncline(tenthsPercent: Int) = fail()
+        override fun stopBelt() = fail()
+    }
+
+    private fun sample() = Bundle().apply {
+        putString(AfferFree.MACHINE, AfferFree.BIKE)
+        putString(AfferFree.SOURCE, AfferFree.SENSOR_DATA)
+        putLong(AfferFree.RECEIVED_MS, SystemClock.elapsedRealtime())
+        putLong(AfferFree.SEQUENCE, 1L)
+        putDouble(AfferFree.WATTS, 197.5)
+        putInt(AfferFree.RPM, 70)
+        putInt(AfferFree.RESISTANCE, 41)
+    }
+
+    /** Only the test APK can receive real binds. Stops and the final hardware bind are intercepted. */
+    private inner class Fixture(val v1: String? = null, val legacy: Boolean = false, val plus: Boolean = false) :
+        ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+        val calls = CopyOnWriteArrayList<String>()
+        private val bound = ConcurrentHashMap<ServiceConnection, String>()
+        @Volatile var listener: IMetricsListener? = null
+        var builtIn: AfferFreeService.LocalBinder? = null
+        var stopDenied = false
+        private val api = object : FixtureApi() {
+            override fun getLatest(): Bundle? = null
+            override fun subscribe(listener: IMetricsListener) {
+                calls += "subscribe"
+                this@Fixture.listener = listener
+                listener.onMetrics(sample())
+            }
+            override fun unsubscribe(listener: IMetricsListener) {
+                calls += "unsubscribe"
+                this@Fixture.listener = null
+            }
+            override fun setResistance(percent: Int) = fail("Unexpected motor command")
+        }
+
+        override fun bindService(intent: Intent, connection: ServiceConnection, flags: Int): Boolean {
+            val kind = when (intent.action) {
+                V1BikeService.Affernet.action -> "Affernet"
+                V1BikeService.SensorData.action -> "SensorData"
+                com.spop.poverlay.sensor.v2.SERVICE_ACTION -> "Bike+"
+                com.spop.poverlay.sensor.tread.SERVICE_ACTION -> "Tread"
+                AfferFree.ACTION_EQUIPMENT -> "installed"
+                null -> "built-in"
+                else -> error("Unexpected action ${intent.action}")
+            }
+            calls += "bind $kind"
+            bound[connection] = kind
+            return when (kind) {
+                "Affernet" -> if (v1 == null) false else super.bindService(intent.setAction(v1), connection, flags)
+                "SensorData" -> legacy && super.bindService(intent, connection, flags)
+                "Bike+" -> plus && super.bindService(Intent("vendor.cycle.PLUS").setClassName(
+                    "com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService"),
+                    connection, flags)
+                "Tread" -> false
+                "installed" -> {
+                    assertEquals("org.afferfree", intent.`package`)
+                    connection.onServiceConnected(ComponentName("org.afferfree", "org.afferfree.BikeService"), api)
+                    true
+                }
+                else -> {
+                    assertEquals("org.afferfree.AfferFreeService", intent.component?.className)
+                    val service = builtIn ?: return false
+                    connection.onServiceConnected(intent.component, service)
+                    true
+                }
+            }
+        }
+
+        override fun unbindService(connection: ServiceConnection) {
+            val kind = checkNotNull(bound.remove(connection))
+            if ((kind == "Affernet" && v1 != null) || (kind == "SensorData" && legacy) || (kind == "Bike+" && plus)) {
+                super.unbindService(connection)
+            }
+            calls += "release $kind"
+        }
+
+        override fun stopService(intent: Intent): Boolean {
+            assertEquals("com.onepeloton.affernetservice/.AffernetService", intent.component?.flattenToShortString())
+            assertTrue("A previous reader is still bound: $bound", bound.isEmpty())
+            calls += "stop Affernet"
+            if (stopDenied) throw SecurityException("test restriction")
+            return false
+        }
+
+        private fun candidate(protocol: V1BikeService, name: String) = V1ServiceCandidate(protocol,
+            "com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.$name", "test", 0, null, true, true)
+
+        fun sensor(owner: Job, forced: Boolean = false, installed: Boolean = true) =
+            EquipmentSensorInterface(this, CoroutineScope(owner), if (plus) Machine.PLUS else Machine.BIKE, false,
+                native = if (forced) null else if (plus) SensorSelection.BikePlus else SensorSelection.BikeV1,
+                discover = {
+                    check(!forced)
+                    listOf(candidate(V1BikeService.SensorData, "DiscoveryFixtureService"),
+                        candidate(V1BikeService.Affernet, "InterfaceProbeFixtureService"))
+                },
+                installed = { if (installed) AfferFree.intent() else null })
+    }
+
+    private suspend fun testSession(fixture: Fixture, forced: Boolean = false, installed: Boolean = true,
+        check: suspend (EquipmentSensorInterface) -> Unit) = coroutineScope {
+        val owner = SupervisorJob()
+        val sensor = fixture.sensor(owner, forced, installed)
+        val power = launch { sensor.power.collect() }
+        val cadence = launch { sensor.cadence.collect() }
+        try {
+            withTimeout(15_000) { check(sensor) }
+        } finally {
+            power.cancelAndJoin()
+            cadence.cancelAndJoin()
+            owner.cancelAndJoin()
+        }
+    }
+
+    @Test fun allFourStepsReleaseBeforeHandoffAndShareOneSubscription() = runBlocking {
+        val fixture = Fixture()
+        testSession(fixture) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            assertEquals(70f, sensor.cadence.first())
+            assertEquals(41f, sensor.resistance.first())
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            checkNotNull(fixture.listener).onDisconnected()
+            while ("release built-in" !in fixture.calls) delay(10)
+        }
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData",
+            "stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed",
+            "stop Affernet", "bind built-in", "release built-in"), fixture.calls.toList())
+    }
+
+    @Test fun silentAffernetFallsBackToSensorDataWithoutStoppingIt() = runBlocking {
+        val fixture = Fixture("vendor.cycle.SILENT", legacy = true)
+        testSession(fixture) { sensor ->
+            assertEquals(250.5f, sensor.power.first())
+            assertEquals(V1BikeService.SensorData.action, sensor.status.value.profile?.endpoint?.action)
+            assertEquals("com.spop.poverlay.test", sensor.status.value.profile?.endpoint?.packageName)
+            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
+            val packet = checkNotNull(sensor.frames.first())
+            assertEquals(AfferFree.SENSOR_DATA, packet.getString(AfferFree.SOURCE))
+            assertEquals(250.5, packet.getDouble(AfferFree.WATTS), 0.0)
+            assertEquals(0, packet.getInt(AfferFree.RPM, -1))
+            assertEquals(31, packet.getInt(AfferFree.RESISTANCE))
+        }
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData"),
+            fixture.calls.toList())
+    }
+
+    @Test fun staleNativeSessionMovesToSensorDataAndClearsOldReadings() = runBlocking {
+        // The remote fixture emits one valid reading and then falls silent.
+        val fixture = Fixture("vendor.cycle.V1", legacy = true)
+        testSession(fixture) { sensor ->
+            assertEquals(1234.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.Affernet, sensor.status.value.provider)
+            assertEquals(V1BikeService.Affernet.action, sensor.status.value.profile?.endpoint?.action)
+            assertEquals(0f, sensor.power.first { it != 1234.5f })
+            assertEquals(250.5f, sensor.power.first { it > 0 })
+            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
+        }
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData"),
+            fixture.calls.toList())
+    }
+
+    @Test fun cancellingHealthyNativeSessionNeverStopsAffernet() = runBlocking {
+        val fixture = Fixture("vendor.cycle.V1", legacy = true)
+        testSession(fixture) { assertEquals(1234.5f, it.power.first()) }
+        assertEquals(listOf("bind Affernet", "release Affernet"), fixture.calls.toList())
+    }
+
+    @Test fun bikePlusIdentifiesTheBoundComponentWithoutEnablingOriginalBikeCalibration() = runBlocking {
+        val fixture = Fixture(plus = true)
+        testSession(fixture) { sensor ->
+            assertEquals(1234.5f, sensor.power.first())
+            val status = sensor.status.value
+            val profile = checkNotNull(status.profile)
+            assertEquals(BikeProtocol.AffernetBikePlus, profile.protocol)
+            assertEquals("com.spop.poverlay.test", profile.endpoint.packageName)
+            assertEquals("com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService", profile.endpoint.className)
+            assertEquals(BikeProtocol.AffernetBikePlus.action, profile.endpoint.action)
+            assertFalse(status.calibrationAvailable)
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
+    }
+
+    @Test fun preferringAfferFreeBypassesNativeAndDeniedStopDoesNotPreventReading() = runBlocking {
+        val fixture = Fixture().apply { stopDenied = true }
+        testSession(fixture, forced = true) { assertEquals(197.5f, it.power.first()) }
+        assertEquals(listOf("stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed"),
+            fixture.calls.toList())
+    }
+
+    @Test fun missingStandaloneAppGoesStraightToPrivateService() = runBlocking {
+        val fixture = Fixture()
+        testSession(fixture, forced = true, installed = false) {
+            while ("release built-in" !in fixture.calls) delay(10)
+        }
+        assertEquals(listOf("stop Affernet", "bind built-in", "release built-in"), fixture.calls.toList())
+    }
+
+    @Test fun bikePlusAndTreadSkipTheOriginalBikeReader() = runBlocking {
+        for ((machine, native) in listOf(Machine.PLUS to SensorSelection.BikePlus, Machine.TREAD to SensorSelection.Tread)) {
+            val fixture = Fixture()
+            val owner = SupervisorJob()
+            val sensor = EquipmentSensorInterface(fixture, CoroutineScope(owner), machine, false,
+                native = native, discover = { error("Unexpected V1 probe") }, installed = { null })
+            val power = launch { sensor.power.collect() }
+            try {
+                withTimeout(5_000) { while ("release built-in" !in fixture.calls) delay(10) }
+            } finally {
+                power.cancelAndJoin()
+                owner.cancelAndJoin()
+            }
+            assertEquals(listOf("bind ${machine.label}", "release ${machine.label}", "stop Affernet",
+                "bind built-in", "release built-in"), fixture.calls.toList())
+        }
+    }
+
+    @Test fun bikePlusUsbWaitsForTheConsoleAndAllowsExplicitRetryAfterDenial() = runBlocking {
+        val owner = SupervisorJob()
+        val scope = CoroutineScope(owner)
+        val fixture = Fixture()
+        var requests = 0
+        val service = AfferFreeService.LocalBinder(scope,
+            AfferFreeReader(Machine.PLUS) { throw UsbPermissionRequired() }) { requests++; true }
+        fixture.builtIn = service
+        val sensor = EquipmentSensorInterface(fixture, scope, Machine.PLUS, false,
+            native = SensorSelection.BikePlus, installed = { null })
+        try {
+            scope.launch { sensor.power.collect() }
+            withTimeout(5_000) { sensor.status.first { it.needsBikePlusUsb } }
+            assertEquals(0, requests) // Background readers cannot prompt.
+            sensor.requestUsbAccess(automatic = true)
+            sensor.requestUsbAccess() // A tap while Android is already asking.
+            assertEquals(1, requests)
+            service.onUsbPermissionResult() // Denied. Resuming the console must not ask again.
+            sensor.requestUsbAccess(automatic = true)
+            assertEquals(1, requests)
+            sensor.requestUsbAccess()
+            assertEquals(2, requests)
+        } finally {
+            owner.cancelAndJoin()
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+", "stop Affernet", "bind built-in", "release built-in"),
+            fixture.calls.toList())
+    }
+
+    @Test fun installedBikePlusDiscardsDuplicateSamplesAndRejectsWritesAfterRelease() = runBlocking {
+        val writes = mutableListOf<Int>()
+        val service = object : FixtureApi() {
+            override fun getLatest(): Bundle? = null
+            override fun subscribe(listener: IMetricsListener) {
+                for ((sequence, level) in listOf(1L to 38, 1L to 60, 2L to 39)) {
+                    listener.onMetrics(sample().apply {
+                        putLong(AfferFree.SEQUENCE, sequence)
+                        putString(AfferFree.MACHINE, AfferFree.BIKE_PLUS)
+                        putString(AfferFree.SOURCE, AfferFree.USB)
+                        putInt(AfferFree.TARGET_RESISTANCE, level)
+                    })
+                }
+            }
+            override fun unsubscribe(listener: IMetricsListener) = Unit
+            override fun setResistance(percent: Int) { writes += percent }
+        }
+        val client = InstalledAfferFree(Machine.PLUS, service)
+        assertFalse(client.setResistance(10))
+        val readings = withTimeout(3_000) {
+            client.readings.onEach { assertTrue(client.setResistance(it.resistance)) }.take(2).toList()
+        }
+        assertEquals(listOf(38, 39), readings.map { it.resistance })
+        assertFalse(client.setResistance(40))
+        assertEquals(listOf(38, 39), writes)
+    }
+
+    @Test fun lateBikePlusResponseCannotRearmOrDisarmTheReplacementProvider() {
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        lateinit var poller: Thread
+        val updates = CopyOnWriteArrayList<String>()
+        val binder = object : Binder() {
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                check(code == 14)
+                poller = Thread.currentThread()
+                started.countDown()
+                check(finish.await(5, TimeUnit.SECONDS))
+                checkNotNull(reply).apply {
+                    writeNoException()
+                    writeInt(1)
+                    writeLong(82)
+                    writeLong(21000)
+                    writeLong(0)
+                    writeLong(0)
+                    writeInt(31)
+                    writeInt(31)
+                }
+                return true
+            }
+        }
+        val sensor = BikePlusCombinedSensor(binder) { updates.add(if (it == null) "stop" else "sample") }
+        sensor.start()
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            sensor.stop()
+            updates.add("replacement connected")
+        } finally {
+            finish.countDown()
+        }
+        poller.join(3_000)
+        assertFalse(poller.isAlive)
+        assertEquals(listOf("stop", "replacement connected"), updates.toList())
+    }
+
+    @Test fun standaloneSamplesRequireFreshMatchingCompleteTelemetry() {
+        val packet = sample()
+        assertEquals(Reading(197.5f, 70f, 41, sensorData = true), equipmentReading(Machine.BIKE, packet))
+        assertNull(equipmentReading(Machine.PLUS, packet))
+        assertNull(equipmentReading(Machine.NONE, packet))
+        assertNull(equipmentReading(Machine.BIKE, sample().apply { remove(AfferFree.RPM) }))
+        assertNull(equipmentReading(Machine.BIKE, sample().apply { putDouble(AfferFree.WATTS, Double.NaN) }))
+        assertNull(equipmentReading(Machine.BIKE, sample().apply { putString(AfferFree.SOURCE, "unknown") }))
+        packet.putLong(AfferFree.RECEIVED_MS, SystemClock.elapsedRealtime() - 750)
+        assertNotNull(equipmentReading(Machine.BIKE, packet))
+        packet.putString(AfferFree.SOURCE, AfferFree.USB)
+        assertNull(equipmentReading(Machine.BIKE, packet))
+        packet.putLong(AfferFree.RECEIVED_MS, SystemClock.elapsedRealtime())
+        packet.putString(AfferFree.MACHINE, AfferFree.BIKE_PLUS)
+        packet.putInt(AfferFree.TARGET_RESISTANCE, 44)
+        assertEquals(Reading(197.5f, 70f, 44), equipmentReading(Machine.PLUS, packet))
+        packet.putString(AfferFree.MACHINE, AfferFree.TREAD)
+        packet.putDouble(AfferFree.SPEED_MPH, 6.4)
+        packet.putDouble(AfferFree.GRADE_PERCENT, 3.5)
+        assertEquals(Reading(speedTenths = 64, inclineTenths = 35), equipmentReading(Machine.TREAD, packet))
+    }
+}

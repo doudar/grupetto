@@ -21,6 +21,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import com.spop.poverlay.ui.theme.greyscale
 
 internal const val COFFEE_URL = "https://buymeacoffee.com/anthonydouv"
 
@@ -51,6 +52,7 @@ internal fun CoffeeLink(modifier: Modifier = Modifier) {
     if (showFallback) {
         AlertDialog(
             onDismissRequest = { showFallback = false },
+            modifier = Modifier.greyscale(),
             title = { Text(stringResource(R.string.coffee_browser_unavailable)) },
             text = { SelectionContainer { Text(COFFEE_URL) } },
             confirmButton = {

@@ -2,49 +2,97 @@ package com.spop.poverlay.sensor.discovery
 
 import android.content.Context
 import android.net.Uri
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
+import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.util.readPelotonPlatform
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class BikeDiscoveryState(
     val scanning: Boolean = false,
-    val message: String = "Find the service that supplies this bike's power, cadence and resistance.",
+    val message: String = "",
     val serviceCount: Int = 0,
     val results: List<BikeProbeResult> = emptyList(),
     val notes: List<String> = emptyList(),
     val reportAvailable: Boolean = false,
-    val selected: BikeServiceProfile? = null,
-)
+    val saved: BikeServiceProfile? = null,
+    val useAfferFree: Boolean = false,
+) {
+    val selected get() = if (useAfferFree) null else saved
+}
 
-/** App-owned, repeatable discovery. Closing its dialog does not lose the report or start another scan. */
+/** The latest scan and its report survive leaving Diagnostics. */
 class BikeServiceDiscovery internal constructor(
     private val context: Context,
     private val inventoryProvider: suspend () -> BikeServiceInventory = { collectBikeServiceInventory(context) },
     private val probe: suspend (BikeServiceEndpoint) -> BikeProbeResult = { probeBikeEndpoint(context, it) },
 ) {
     private val store = BikeDiscoveryStore(context)
+    // One source per process. The settings screen restarts Grupetto after a successful commit.
+    val useAfferFree = store.useAfferFree
+    fun setAfferFree(enabled: Boolean) = !state.value.scanning && store.setAfferFree(enabled)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var scanJob: Job? = null
     private val mutableState = MutableStateFlow(BikeDiscoveryState(
-        reportAvailable = store.reportFile.isFile, selected = store.selected()))
+        reportAvailable = store.reportFile.isFile,
+        saved = store.selected()?.takeUnless {
+            it.endpoint.packageName == "org.afferfree" || knownNonBikePlatform(readPelotonPlatform(context))
+        },
+        useAfferFree = useAfferFree))
     val state = mutableState.asStateFlow()
+    private val mutableStatus = MutableStateFlow<EquipmentStatus?>(null)
+    internal val manualStatus = mutableStatus.asStateFlow()
+    // Keep the text status available to service clients without collecting the bike stream again.
     private val mutableConnection = MutableStateFlow("Using automatic device selection")
     val connection = mutableConnection.asStateFlow()
-    fun connectionStatus(message: String) { mutableConnection.value = message }
-
-    fun selectedProfile() = store.selected().takeUnless {
-        knownNonBikePlatform(com.spop.poverlay.util.readPelotonPlatform(context))
+    internal fun connectionStatus(status: EquipmentStatus) {
+        mutableStatus.value = status
+        mutableConnection.value = status.message
     }
 
-    // Called from the UI thread; the flag is set before launching so repeated taps cannot overlap.
-    fun scan() {
-        if (mutableState.value.scanning) return
-        mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…", results = emptyList(), notes = emptyList())
-        scanJob = scope.launch(start = CoroutineStart.ATOMIC) { runScan() }
+    fun selectedProfile() = state.value.selected?.takeUnless {
+        knownNonBikePlatform(readPelotonPlatform(context))
+    }
+
+    // A probe can start the service that just released the serial port. Finish unbinding
+    // before either AfferFree reader takes over, even in automatic mode.
+    private var afferFreeActive = false
+    internal suspend fun setAfferFreeActive(active: Boolean) = withContext(Dispatchers.Main.immediate) {
+        afferFreeActive = active
+        if (active) scanJob?.cancelAndJoin()
+    }
+
+    // Set the flag on the UI thread before launching so repeated visits cannot overlap.
+    internal fun scan(sensor: SensorInterface? = null, status: StateFlow<EquipmentStatus?> = manualStatus) {
+        if (useAfferFree || afferFreeActive || mutableState.value.scanning) return
+        mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…",
+            serviceCount = 0, results = emptyList(), notes = emptyList())
+        scanJob = scope.launch(start = CoroutineStart.ATOMIC) { runScan(sensor, status) }
     }
     fun cancel() { scanJob?.cancel() }
 
-    private suspend fun runScan() {
+    /** Only reuse a matching live binding. A different action can expose a different interface. */
+    private suspend fun activeReading(
+        endpoint: BikeServiceEndpoint, sensor: SensorInterface?, status: StateFlow<EquipmentStatus?>,
+    ): BikeProbeResult? {
+        val active = status.value ?: return null
+        val profile = active.profile ?: return null
+        if (!active.connected || sensor == null || !endpoint.sameBindingAs(profile.endpoint)) return null
+        // Read bike watts even when an external meter supplies display watts.
+        val sample = try {
+            firstBikeSample(sensor, sensor.nativePower)
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+        return if (sample != null && status.value === active)
+            BikeProbeResult(endpoint, profile.protocol.descriptor, profile.protocol, sample, "Verified using the active connection")
+        else BikeProbeResult(endpoint, outcome = "Active connection changed or stopped responding")
+    }
+
+    private suspend fun runScan(sensor: SensorInterface?, status: StateFlow<EquipmentStatus?>) {
         var inventory = BikeServiceInventory(emptyList(), emptyList())
         val results = mutableListOf<BikeProbeResult>()
         var message = "Discovery complete"
@@ -59,27 +107,30 @@ class BikeServiceDiscovery internal constructor(
             withTimeout(45_000) {
                 for ((index, endpoint) in endpoints.take(24).withIndex()) {
                     ensureActive()
-                    mutableState.value = mutableState.value.copy(message = "Checking ${index + 1}/${minOf(endpoints.size, 24)}: ${endpoint.packageName}")
-                    val result = if (shouldSkipSensorData(endpoint, inventory.services) ||
+                    mutableState.value = mutableState.value.copy(message = "Checking service ${index + 1} of ${minOf(endpoints.size, 24)}…")
+                    val skip = shouldSkipSensorData(endpoint, inventory.services) ||
                         (endpoint.action == BikeProtocol.SensorData.action && results.any {
                             it.protocol == BikeProtocol.AffernetV1 || it.protocol == BikeProtocol.AffernetBikePlus
-                        })) BikeProbeResult(endpoint,
+                        })
+                    results += activeReading(endpoint, sensor, status) ?: if (skip) BikeProbeResult(endpoint,
                         outcome = "Skipped: an enabled Affernet provider may own the sensor connection")
                     else probe(endpoint)
-                    results += result
                     mutableState.value = mutableState.value.copy(results = results.toList())
                     store.saveReport(inventory, results, "Probing interfaces")
                 }
             }
             val verified = results.count { it.profile != null }
-            message = if (verified == 0) "No compatible bike telemetry verified. Diagnostic report saved."
-                else "$verified compatible connection${if (verified == 1) "" else "s"} verified. Choose one to use."
+            message = when (verified) {
+                0 -> "No compatible services found. Check the bike connection and reopen Diagnostics."
+                1 -> "1 compatible service found"
+                else -> "$verified compatible services found"
+            }
         } catch (e: TimeoutCancellationException) {
-            message = "Discovery reached its time limit. Partial report saved."
+            message = "Scan timed out. Reopen Diagnostics to try again."
         } catch (e: CancellationException) {
-            message = "Discovery cancelled. Partial report saved."
+            message = "Scan cancelled. Reopen Diagnostics to try again."
         } catch (e: Exception) {
-            message = "Discovery failed: ${e.message ?: e.javaClass.simpleName}"
+            message = "Scan failed. ${e.message ?: e.javaClass.simpleName}"
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
                 try { store.saveReport(inventory, results, message) }
@@ -93,16 +144,16 @@ class BikeServiceDiscovery internal constructor(
 
     /** Only a successfully read endpoint from this scan can replace automatic selection. */
     fun select(result: BikeProbeResult): Boolean {
-        if (state.value.scanning || result !in state.value.results) return false
-        if (knownNonBikePlatform(com.spop.poverlay.util.readPelotonPlatform(context))) return false
+        if (useAfferFree || state.value.scanning || result !in state.value.results) return false
+        if (knownNonBikePlatform(readPelotonPlatform(context))) return false
         val profile = result.profile ?: return false
         if (!store.select(profile)) return false
-        mutableState.value = state.value.copy(selected = profile)
+        mutableState.value = state.value.copy(saved = profile)
         return true
     }
-    fun clearSelection(): Boolean {
+    fun useAutomatic(): Boolean {
         if (state.value.scanning || !store.select(null)) return false
-        mutableState.value = state.value.copy(selected = null)
+        mutableState.value = state.value.copy(saved = null)
         return true
     }
     suspend fun exportReport(uri: Uri) = withContext(Dispatchers.IO) {
@@ -122,7 +173,7 @@ internal suspend fun probeBikeEndpoint(context: Context, endpoint: BikeServiceEn
             protocol = BikeProtocol.identify(descriptor, endpoint.action)
             val known = protocol
             if (known == null) BikeProbeResult(endpoint, descriptor, outcome = "Unknown interface; no telemetry commands sent")
-            else if (knownNonBikePlatform(com.spop.poverlay.util.readPelotonPlatform(context)))
+            else if (knownNonBikePlatform(readPelotonPlatform(context)))
                 BikeProbeResult(endpoint, descriptor, known, outcome = "Bike interface exposed on a non-bike platform; telemetry not requested")
             else withKnownBikeTelemetry(binder, known, "GrupettoDiscovery-${java.util.UUID.randomUUID()}") { sensor ->
                 BikeProbeResult(endpoint, descriptor, known, firstBikeSample(sensor), "Bike telemetry verified")

@@ -42,7 +42,7 @@ import com.spop.poverlay.overlay.OverlayCornerRadius
  * Dragging is handled by [Overlay] for the bar and the column together.
  *
  * The overlay docked against the left or right edge: the same numbers as the bar, stacked.
- * The chart is left out (no room in a column). Same background and the same 50% fade when
+ * The chart is left out (no room in a column). Same background and the same fade when
  * minimized as the bar. Expanded shows units and calories; minimized shows numbers only.
  */
 @Composable

@@ -4,7 +4,9 @@ import android.os.IBinder
 import android.os.Parcel
 import com.spop.poverlay.sensor.readBikeCoreData
 import com.spop.poverlay.BuildConfig
-import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.EquipmentReader
+import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
+import com.spop.poverlay.sensor.interfaces.bikeFrame
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import kotlinx.coroutines.channels.BufferOverflow
@@ -16,7 +18,7 @@ class V1NewCombinedSensor(
     private val binder: IBinder,
     private val clientName: String = "Grupetto",
     private val powerCalibration: com.spop.poverlay.calibration.GrupettoCalibrationManager? = null,
-) : SensorInterface {
+) : EquipmentReader() {
     private val mutableNativePower = MutableSharedFlow<Float>(replay = 1, extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val nativePower = mutableNativePower.asSharedFlow()
     private val mutableDisplayPower = MutableSharedFlow<PowerDisplay>(replay = 1, extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -59,13 +61,10 @@ class V1NewCombinedSensor(
             Timber.w("V1NewCombinedSensor already started")
             return
         }
-        try {
-            registerCallback()
-            isRegistered = true
-            Timber.d("V1NewCombinedSensor started successfully")
-        } catch (e: Exception) {
-            Timber.e(e, "Failed to start V1NewCombinedSensor")
-        }
+        // A rejected registration is terminal for this binding. The owner can try the next one now.
+        registerCallback()
+        isRegistered = true
+        Timber.d("V1NewCombinedSensor started successfully")
     }
 
     fun stop() {
@@ -159,6 +158,10 @@ class V1NewCombinedSensor(
                             mutableCadence.tryEmit(bikeData.rpm.toFloat())
                             // Resistance see V1ResistanceSensor.kt
                             mutableResistance.tryEmit(bikeData.currentResistance.toFloat())
+                            publishFrame {
+                                bikeFrame(NATIVE_SOURCE, corrected ?: native, bikeData.rpm.toInt(),
+                                    bikeData.currentResistance, received = now)
+                            }
                         }
                         true
                     } catch (e: Exception) {

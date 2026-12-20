@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.spop.poverlay.ui.theme.LocalAppearance
 import java.util.Locale
 
 @Composable
@@ -58,5 +59,6 @@ internal fun ShifterPositionPreview(shown: Boolean, inset: Float) {
         com.spop.poverlay.overlay.FixedShifterWindows(activity, activity, activity, preview = true, onShift = {})
     }
     DisposableEffect(windows) { onDispose { windows.close() } }
-    SideEffect { windows.update(shown, inset, false) }
+    val appearance = LocalAppearance.current
+    SideEffect { windows.update(shown, inset, false, appearance) }
 }

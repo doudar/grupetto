@@ -1,0 +1,180 @@
+package org.afferfree;
+
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
+import android.hardware.usb.UsbManager;
+import android.os.SystemClock;
+
+import org.afferfree.protocol.Prism;
+import org.afferfree.protocol.Titan;
+import org.afferfree.protocol.Transport;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+final class UsbPort implements Transport {
+    // Keep Android's native handles at the edge so the real setup/transfer path can be replayed.
+    interface Io {
+        boolean claim(int id, boolean force);
+        int control(int type, int request, int value, int index, byte[] bytes, int timeoutMs);
+        int bulk(int address, byte[] bytes, int length, int timeoutMs);
+        void release(int id);
+        void close();
+    }
+
+    record Layout(int control, int data, int in, int out, int packetSize) {}
+
+    private final Io io;
+    private final Layout layout;
+    private final Machine machine;
+    private boolean controlClaimed, dataClaimed;
+
+    static UsbDevice find(UsbManager manager) throws IOException {
+        UsbDevice result = null;
+        for (UsbDevice d : manager.getDeviceList().values()) {
+            Machine type = Machine.usb(d.getVendorId(), d.getProductId());
+            if (type == Machine.NONE) continue;
+            // FTDI adapters are generic. Only use one granted to this app by the USB chooser.
+            if (type == Machine.BIKE && !manager.hasPermission(d)) continue;
+            if (result != null) throw new IOException("Connect only one controller");
+            result = d;
+        }
+        return result;
+    }
+
+    static UsbPort open(UsbManager manager, UsbDevice device) throws IOException {
+        Machine type = Machine.usb(device.getVendorId(), device.getProductId());
+        if (type == Machine.NONE) throw new IOException("Unsupported USB device");
+        boolean ftdi = type == Machine.BIKE;
+        UsbInterface control = ftdi ? null : usbInterface(device, UsbConstants.USB_CLASS_COMM);
+        UsbInterface data = usbInterface(device, ftdi ? UsbConstants.USB_CLASS_VENDOR_SPEC : UsbConstants.USB_CLASS_CDC_DATA);
+        UsbEndpoint in = endpoint(data, UsbConstants.USB_DIR_IN);
+        UsbEndpoint out = endpoint(data, UsbConstants.USB_DIR_OUT);
+        Layout layout = new Layout(ftdi ? -1 : control.getId(), data.getId(),
+                in.getAddress(), out.getAddress(), in.getMaxPacketSize());
+
+        UsbDeviceConnection connection = manager.openDevice(device);
+        if (connection == null) throw new IOException("Could not open " + type.label);
+        Io io = new Io() {
+            @Override public boolean claim(int id, boolean force) {
+                return connection.claimInterface(id == layout.data ? data : control, force);
+            }
+            @Override public int control(int type, int request, int value, int index, byte[] bytes, int timeoutMs) {
+                return connection.controlTransfer(type, request, value, index, bytes,
+                        bytes == null ? 0 : bytes.length, timeoutMs);
+            }
+            @Override public int bulk(int address, byte[] bytes, int length, int timeoutMs) {
+                return connection.bulkTransfer(address == layout.in ? in : out, bytes, length, timeoutMs);
+            }
+            @Override public void release(int id) {
+                connection.releaseInterface(id == layout.data ? data : control);
+            }
+            @Override public void close() { connection.close(); }
+        };
+        return new UsbPort(type, layout, io);
+    }
+
+    private static UsbInterface usbInterface(UsbDevice d, int kind) throws IOException {
+        for (int i = 0; i < d.getInterfaceCount(); i++) {
+            UsbInterface port = d.getInterface(i);
+            if (port.getInterfaceClass() == kind) return port;
+        }
+        throw new IOException("Missing USB interface " + kind);
+    }
+
+    private static UsbEndpoint endpoint(UsbInterface port, int direction) throws IOException {
+        for (int i = 0; i < port.getEndpointCount(); i++) {
+            UsbEndpoint endpoint = port.getEndpoint(i);
+            if (endpoint.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK
+                    && endpoint.getDirection() == direction) return endpoint;
+        }
+        throw new IOException("Missing USB bulk endpoint");
+    }
+
+    UsbPort(Machine machine, Layout layout, Io io) throws IOException {
+        this.machine = machine;
+        this.layout = layout;
+        this.io = io;
+        try {
+            if (layout.packetSize <= 0) throw new IOException("Invalid USB packet size");
+            if (machine != Machine.BIKE) controlClaimed = claim("control", layout.control);
+            dataClaimed = claim("data", layout.data);
+            if (machine == Machine.BIKE) {
+                ftdiRequest(0, 0); // Reset UART.
+                ftdiRequest(2, 0); // No flow control.
+                ftdiRequest(3, 0x809c); // 3 MHz / 156.25 = 19200 baud.
+                ftdiRequest(4, 8); // 8N1.
+                ftdiRequest(9, 2); // Flush short replies after 2 ms.
+            } else {
+                int baud = machine == Machine.TREAD ? Prism.BAUD : Titan.BAUD;
+                byte[] coding = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+                        .putInt(baud).put((byte) 0).put((byte) 0).put((byte) 8).array();
+                configure("SET_LINE_CODING", 0x21, 0x20, 0, layout.control, coding);
+                configure("SET_CONTROL_LINE_STATE", 0x21, 0x22, 3, layout.control, null);
+            }
+        } catch (IOException | RuntimeException e) {
+            close();
+            throw e;
+        }
+    }
+
+    private boolean claim(String name, int id) throws IOException {
+        // Android may have attached its kernel serial driver to the selected controller.
+        boolean ok = io.claim(id, true);
+        if (!ok) throw new IOException("USB " + name + " interface busy");
+        return true;
+    }
+
+    private void ftdiRequest(int request, int value) throws IOException {
+        configure("FTDI", 0x40, request, value, 0, null);
+    }
+
+    private void configure(String name, int type, int request, int value, int index, byte[] bytes)
+            throws IOException {
+        int expected = bytes == null ? 0 : bytes.length;
+        int result = io.control(type, request, value, index, bytes, Titan.TIMEOUT_MS);
+        if (result != expected) throw new IOException(name + " request " + request + " returned " + result);
+    }
+
+    @Override public void write(byte[] request) throws IOException {
+        int count = io.bulk(layout.out, request, request.length, Titan.TIMEOUT_MS);
+        if (count != request.length) throw new IOException("Incomplete USB write");
+    }
+
+    @Override public int read(byte[] buffer, int timeoutMs) throws IOException {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        // Read Titan in endpoint-sized chunks so even partial 256-byte replies are observable.
+        // FTDI packets each have their own two-byte modem status prefix.
+        int size = machine == Machine.TREAD ? buffer.length : Math.min(buffer.length, layout.packetSize);
+        while (timeoutMs > 0) {
+            int count = io.bulk(layout.in, buffer, size, timeoutMs);
+            if (count < 0) throw new IOException("USB timeout or disconnect");
+            if (machine == Machine.BIKE) {
+                if (count < 2 || (buffer[1] & 0x1e) != 0) throw new IOException("FTDI line error");
+                if (count > 2) {
+                    System.arraycopy(buffer, 2, buffer, 0, count - 2);
+                    return count - 2;
+                }
+            } else if (count > 0) {
+                return count;
+            }
+            // A CDC zero-length packet may terminate the previous full-packet reply.
+            // Keep the original deadline. Android interprets timeout=0 as an infinite wait.
+            timeoutMs = (int) (deadline - SystemClock.elapsedRealtime());
+        }
+        return 0;
+    }
+
+    @Override public void close() {
+        try {
+            if (dataClaimed) io.release(layout.data);
+            if (controlClaimed) io.release(layout.control);
+        } finally {
+            io.close();
+        }
+    }
+}

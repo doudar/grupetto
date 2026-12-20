@@ -294,12 +294,14 @@ class BleServer(
             // database when a heart-rate sensor connects can race Android's asynchronous
             // service deletion, particularly on Android 11 vendor Bluetooth stacks.
             add(HeartRateService(this@BleServer))
+            add(HeartRateInputService(this@BleServer))
         }
     }
 
     private fun advertisedServices(): List<BaseBleService> =
         registeredServices.filter {
-            heartRateServiceEnabled || it.service.uuid != HeartRateConstants.ServiceUUID
+            it.service.uuid != HeartRateInputConstants.ServiceUUID &&
+                (heartRateServiceEnabled || it.service.uuid != HeartRateConstants.ServiceUUID)
         }
 
     private fun callbackForGeneration(generation: Long) =
@@ -1161,7 +1163,9 @@ class BleServer(
 
         if (status == BluetoothGatt.GATT_SUCCESS) {
             Timber.d("Service added ${service.uuid}")
-            registeredServices.add(currentlyRegisteringService!!)
+            val addedService = currentlyRegisteringService!!
+            registeredServices.add(addedService)
+            connectedDevices.forEach { addedService.onConnected(it) }
         } else {
             Timber.e("Failed to add service ${service.uuid}, status: $status")
         }

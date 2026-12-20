@@ -15,6 +15,7 @@ import com.spop.poverlay.overlay.PowerChartShrunkWidth
 import com.spop.poverlay.overlay.StatCard
 import com.spop.poverlay.overlay.StatCardWidth
 import androidx.compose.ui.graphics.Color
+import com.spop.poverlay.ui.theme.LocalAppearance
 import com.spop.poverlay.ui.theme.MetricCadenceColor
 import com.spop.poverlay.ui.theme.MetricCalorieColor
 import com.spop.poverlay.ui.theme.MetricHeartRateColor
@@ -78,11 +79,13 @@ fun OverlayMainContent(
         powerSourceLabel: String = if (powerComparison != null) "External" else "Power"
 ) {
 
+    // Dark red otherwise desaturates to nearly the same grey as the background.
+    val resistanceColor = if (LocalAppearance.current.greyscale) Color.LightGray else MetricResistanceColor
     val chartColor =
             when (selectedMetric) {
                 MetricType.POWER -> MetricPowerColor
                 MetricType.CADENCE -> MetricCadenceColor
-                MetricType.RESISTANCE -> MetricResistanceColor
+                MetricType.RESISTANCE -> resistanceColor
                 MetricType.SPEED -> MetricSpeedColor
                 MetricType.HEART_RATE -> MetricHeartRateColor
                 MetricType.INCLINE -> MetricInclineColor
@@ -187,7 +190,7 @@ fun OverlayMainContent(
                 maxValue = maxResistance,
                 totalValue = avgResistance,
                 totalUnit = "avg",
-                color = MetricResistanceColor,
+                color = resistanceColor,
                 onClick = { onMetricSelected(MetricType.RESISTANCE) }
         )
     }

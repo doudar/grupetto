@@ -95,6 +95,9 @@ jobs:
     - name: Test release version allocation
       run: bash .github/scripts/test-release-version.sh
 
+    - name: Test release notes
+      run: python3 .github/scripts/test_release_notes.py
+
     - name: Extract version info
       id: version_info
       run: bash .github/scripts/release-version.sh
@@ -188,6 +191,15 @@ jobs:
           --directory release-artifact --source-sha "$SOURCE_SHA" \
           --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --output "$GITHUB_OUTPUT"
 
+    - name: Generate release notes from the built revision
+      env:
+        TAG_NAME: ${{ needs.build.outputs.TAG_NAME }}
+        PREVIOUS_TAG: ${{ needs.build.outputs.PREVIOUS_TAG }}
+        VERSION_CODE: ${{ needs.build.outputs.VERSION_CODE }}
+        NEW_VERSION_CODE: ${{ needs.build.outputs.NEW_VERSION_CODE }}
+        SOURCE_SHA: ${{ needs.build.outputs.SOURCE_SHA }}
+      run: python3 .github/scripts/release_notes.py > "$RUNNER_TEMP/release-notes.md"
+
     - name: Commit version updates
       run: |
         git config user.name "github-actions[bot]"
@@ -211,23 +223,7 @@ jobs:
       with:
         tag_name: ${{ needs.build.outputs.TAG_NAME }}
         release_name: "Grupetto ${{ needs.build.outputs.TAG_NAME }}"
-        body: |
-          ## Grupetto Release ${{ needs.build.outputs.TAG_NAME }}
-
-          **Version:** ${{ needs.build.outputs.TAG_NAME }}
-          **Previous Version:** ${{ needs.build.outputs.PREVIOUS_TAG }}
-          **Build Code:** ${{ needs.build.outputs.NEW_VERSION_CODE }} (was ${{ needs.build.outputs.VERSION_CODE }})
-          **Commit:** ${{ needs.build.outputs.SOURCE_SHA }}
-
-          ### Changes
-          - Automated release from ${{ github.ref_name }} branch
-          - Auto-incremented from ${{ needs.build.outputs.PREVIOUS_TAG }}
-          - Updated app/build.gradle with new version numbers
-
-          ### Installation
-          Download the APK file below and install on your Android device.
-
-          **Note:** You may need to enable "Install from unknown sources" in your device settings.
+        body_path: ${{ runner.temp }}/release-notes.md
         draft: false
         prerelease: false
 

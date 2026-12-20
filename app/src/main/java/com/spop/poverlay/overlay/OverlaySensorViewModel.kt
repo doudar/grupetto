@@ -6,9 +6,11 @@ import android.app.Application
 import android.content.Intent
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.MainActivity
 import com.spop.poverlay.sensor.DeadSensorDetector
 import com.spop.poverlay.sensor.interfaces.DeviceType
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import com.spop.poverlay.sensor.power.PowerDisplay
@@ -17,7 +19,6 @@ import com.spop.poverlay.util.smoothSensorValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -80,6 +81,18 @@ fun defaultMetricFor(deviceType: DeviceType): MetricType = deviceMetrics(deviceT
  */
 private const val CyclingEfficiency = 0.22 // 22% efficiency (typical for cycling)
 private const val CaloriesPerJoule = 4184.0 // Joules per kcal (thermochemical calorie definition)
+
+internal data class SensorWarning(val message: String, val requestUsb: Boolean = false)
+
+internal fun sensorWarning(status: EquipmentStatus?, timedOut: Boolean): SensorWarning? = when {
+    status?.needsBikePlusUsb == true ->
+        SensorWarning("Built-in AfferFree needs USB access to read your Bike+ sensors.", requestUsb = true)
+    !timedOut -> null
+    status != null && !status.connected ->
+        SensorWarning(status.message + if (status.usbPermissionFor != null) " Check USB access in Diagnostics." else "")
+    else -> SensorWarning("The sensors seem to have fallen asleep." +
+        " You may need to restart your Peloton by removing the power adapter momentarily to restore them.")
+}
 
 class OverlaySensorViewModel(
     private val application: Application,
@@ -174,14 +187,21 @@ class OverlaySensorViewModel(
             this, SharingStarted.Eagerly, metric in visibleMetrics.value
         )
 
-    private val mutableErrorMessage = MutableStateFlow<String?>(null)
-    val errorMessage = mutableErrorMessage.asStateFlow()
+    private val equipment = (application as? GrupettoApplication)?.equipment
+    private val warning = MutableStateFlow<SensorWarning?>(null)
+    internal val errorMessage = combine(warning, OverlayService.configurationVisible) { current, configuring ->
+        current?.takeUnless { configuring && it.requestUsb }
+    }
 
     private val mutableSelectedMetric = MutableStateFlow(defaultMetric.value)
     val selectedMetric = mutableSelectedMetric.asStateFlow()
 
     fun onDismissErrorPressed() {
-        mutableErrorMessage.tryEmit(null)
+        warning.value = null
+    }
+
+    fun requestUsbAccess() {
+        (application as? GrupettoApplication)?.requestUsbAccess()
     }
 
     fun onOverlayDoubleTap() {
@@ -197,15 +217,6 @@ class OverlaySensorViewModel(
         launch(Dispatchers.Main.immediate) {
             mutableSelectedMetric.emit(metric)
         }
-    }
-
-    private fun onDeadSensor() {
-        mutableErrorMessage
-            .tryEmit(
-                "The sensors seem to have fallen asleep." +
-                        " You may need to restart your Peloton by removing the" +
-                        " power adapter momentarily to restore them."
-            )
     }
 
     private var useMph = MutableStateFlow(true)
@@ -601,12 +612,18 @@ class OverlaySensorViewModel(
             }
         }
 
-        launch(Dispatchers.IO) {
-            deadSensorDetector.deadSensorDetected.collect(object : FlowCollector<Unit> {
-                override suspend fun emit(value: Unit) {
-                    onDeadSensor()
-                }
-            })
+        launch(Dispatchers.Main.immediate) {
+            equipment?.status?.collect { status ->
+                // Keep a visible warning current during handoff and clear it once readings return.
+                warning.value = sensorWarning(status, timedOut = warning.value != null && !status.connected)
+            }
+        }
+        launch(Dispatchers.Main.immediate) {
+            deadSensorDetector.deadSensorDetected.collect {
+                val status = equipment?.status?.value
+                // A timeout must not reopen a dismissed USB prompt.
+                if (status?.needsBikePlusUsb != true) warning.value = sensorWarning(status, timedOut = true)
+            }
         }
 
     }

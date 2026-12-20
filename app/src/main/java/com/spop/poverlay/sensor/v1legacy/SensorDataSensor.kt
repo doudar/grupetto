@@ -1,7 +1,10 @@
 package com.spop.poverlay.sensor.v1legacy
 
 import android.os.IBinder
-import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.EquipmentReader
+import com.spop.poverlay.sensor.interfaces.bikeFrame
+import kotlin.math.roundToInt
+import org.afferfree.client.AfferFree
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -9,10 +12,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 
-internal class SensorDataSensor(
-    binder: IBinder,
-    private val onNoTelemetry: suspend () -> Unit = {},
-) : SensorInterface, AutoCloseable {
+internal class SensorDataSensor(binder: IBinder) : EquipmentReader(), AutoCloseable {
     private val client = SensorDataClient(binder)
     private fun readings() = MutableSharedFlow<Float>(
         replay = 1, extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -26,31 +26,20 @@ internal class SensorDataSensor(
 
     /** Poll locally instead of registering repeating commands that could outlive Grupetto. */
     suspend fun run() {
-        var receivedTelemetry = false
-        var reportedFailure = false
         while (currentCoroutineContext().isActive) {
-            var validReadings = 0
-            for (read in SensorDataRead.entries) {
-                val value = client.read(read)
-                if (value != null) {
-                    validReadings++
-                    when (read) {
-                        SensorDataRead.Cadence -> mutableCadence
-                        SensorDataRead.Power -> mutablePower
-                        SensorDataRead.Resistance -> mutableResistance
-                    }.emit(value)
-                }
-                // No fabricated heartbeat on a failed read: DeadSensorDetector should still fire.
-                delay(100)
+            val cadence = client.read(SensorDataRead.Cadence)
+            delay(100)
+            val power = client.read(SensorDataRead.Power)
+            delay(100)
+            val resistance = client.read(SensorDataRead.Resistance)
+            // A stream of partial replies must not keep a broken provider selected.
+            if (cadence != null && power != null && resistance != null) {
+                mutableCadence.emit(cadence)
+                mutablePower.emit(power)
+                mutableResistance.emit(resistance)
+                publishFrame { bikeFrame(AfferFree.SENSOR_DATA, power, cadence.roundToInt(), resistance.roundToInt()) }
             }
-            if (validReadings > 0) {
-                receivedTelemetry = true
-                reportedFailure = false
-            } else if (receivedTelemetry && !reportedFailure) {
-                reportedFailure = true
-                onNoTelemetry()
-            }
-            // Initial absence is diagnosed by the connection's startup timeout, after unbinding.
+            delay(100)
         }
     }
 

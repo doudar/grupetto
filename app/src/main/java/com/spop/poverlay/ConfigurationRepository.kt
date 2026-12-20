@@ -17,6 +17,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     enum class Preferences(val key: String) {
         ShowTimerWhenMinimized("showTimerWhenMinimized"),
         AutoPauseTimer("autoPauseTimer"),
+        Greyscale("greyscale"),
+        OverlayTransparency("overlayTransparency"),
         ShowShifters("showShifters"),
         ShifterInset("shifterInset"),
         FtpWatts("ftpWatts"),
@@ -47,6 +49,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val overlayMinimized = mutableOverlayMinimized.asStateFlow()
     /** What the overlay shows; see [OverlayItem]. */
     val overlayItems = MutableStateFlow(OverlayItem.defaults)
+    private val mutableAppearance = MutableStateFlow(Appearance())
+    internal val appearance = mutableAppearance.asStateFlow()
     val showShifters = MutableStateFlow(true)
     val shifterInset = MutableStateFlow(0f)
     private val mutableFtpWatts = MutableStateFlow<Int?>(null)
@@ -96,6 +100,18 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     fun setOverlayItem(item: OverlayItem, shown: Boolean) {
         overlayItems.value = if (shown) overlayItems.value + item else overlayItems.value - item
         sharedPreferences.edit { putBoolean(item.key, shown) }
+    }
+
+    fun setGreyscale(enabled: Boolean) {
+        mutableAppearance.value = appearance.value.copy(greyscale = enabled)
+        sharedPreferences.edit { putBoolean(Preferences.Greyscale.key, enabled) }
+    }
+
+    fun setOverlayTransparency(percent: Int) {
+        val bounded = percent.coerceIn(0, MaxOverlayTransparency)
+        if (bounded == appearance.value.overlayTransparency) return
+        mutableAppearance.value = appearance.value.copy(overlayTransparency = bounded)
+        sharedPreferences.edit { putInt(Preferences.OverlayTransparency.key, bounded) }
     }
 
     fun setShowTimerWhenMinimized(isShown: Boolean) {
@@ -213,6 +229,11 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private fun generateSerialHex(): String = com.spop.poverlay.util.DeviceSerial.generate(appContext)
 
     private fun updateFromSharedPrefs() {
+        mutableAppearance.value = Appearance(
+            greyscale = sharedPreferences.getBoolean(Preferences.Greyscale.key, false),
+            overlayTransparency = sharedPreferences.getInt(Preferences.OverlayTransparency.key, 0)
+                .coerceIn(0, MaxOverlayTransparency),
+        )
         mutableOverlayMinimized.value = sharedPreferences.getBoolean(Preferences.OverlayMinimized.key, false)
         mutableFtpWatts.value = sharedPreferences.getInt(Preferences.FtpWatts.key, 0).takeIf { it > 0 }
         mutableShowPowerZonesWhenExpanded.value =

@@ -14,7 +14,7 @@ You can use it to watch media from sources like Netflix and Youtube while viewin
 
 **Supported hardware:** Peloton Bike (Gen 1), Bike+ (Gen 2), G700 CrossTrainer, and Peloton Tread (broadcasts FTMS Treadmill Data `0x2ACD` &mdash; speed and incline)
 
-Tread mode is enabled only when Peloton's `peloton_platform` setting identifies a
+In the default connection mode, Peloton's `peloton_platform` setting identifies a
 Tread (`prism` or a `prism-` variant). The tablet model alone is not sufficient.
 On a detected Tread, both overlay sizes show speed and incline, with speed selected
 for the graph by default. Bike power, cadence, resistance, and cycling calorie
@@ -22,6 +22,29 @@ estimates remain on the bike display. Missing or unknown platform values retain
 the existing bike behavior. Tread+ is not included in this support.
 
 The Tread connection reads telemetry only; it does not control belt speed or incline.
+
+**Automatic sensor connections**
+
+On an original Bike, Grupetto tries Affernet → SensorData → installed AfferFree
+→ built-in AfferFree. Each step must supply live readings. Both AfferFree
+options can use the original Bike’s SensorData service without an FTDI adapter.
+
+On Bike+, leave automatic selection on. If built-in AfferFree needs USB
+access, Android asks you to allow Grupetto to use the Bike+ controller.
+Allow access and readings start automatically. If you dismissed the prompt,
+tap **Request USB access** in the ride console or overlay to try again.
+
+Open **Advanced settings → Diagnostics** to see the current service and
+connection status. **Use AfferFree** switches to an open-source alternative
+to Affernet, Peloton’s service for bike data. Grupetto stops Affernet before
+trying either AfferFree reader. When AfferFree is inactive, opening Diagnostics
+automatically checks installed services and lists the ones that provide bike
+readings. **Export report** opens Android’s file picker. See
+[connection details and troubleshooting](docs/bike-service-discovery.md#built-in-afferfree).
+
+When standalone AfferFree is unavailable, other Android apps can
+[bind to Grupetto](docs/afferfree-provider.md) for live equipment metrics and
+request Bike+ resistance with the rider's permission.
 
 ***Note: This project is wholly unaffiliated with Peloton. Please do not approach them for support
 with this app. It relies on undocumented interfaces that are subject to change with any update.***
@@ -75,6 +98,11 @@ After following those steps, the APK for grupetto can be found on the Releases t
 
 # Usage
 
+- Open **Advanced settings → Appearance** to turn on [Greyscale](https://github.com/doudar/grupetto/issues/136)
+  for Grupetto's settings and ride display. **Overlay transparency** fades the floating
+  metrics and shift buttons from 0% to 70% in 5% steps. Both settings take effect
+  immediately and are saved for your next ride. Compare [color](docs/appearance/colour-25.png)
+  and [greyscale](docs/appearance/greyscale-25.png) at 25% transparency.
 - On a connected Bike+ or G700 CrossTrainer, **Modes & tuning** provides ERG
   (25–1000 W), Sim, and Manual with a light selected-mode button. ERG has gain
   and watts-per-shift controls; Sim has incline, incline sensitivity, and

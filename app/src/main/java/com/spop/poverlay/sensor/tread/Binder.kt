@@ -86,9 +86,13 @@ suspend fun getTreadBinder(
         }
     }
 
-    val bound = context.bindService(
-        intentFactory(), connection, Context.BIND_AUTO_CREATE
-    )
+    val intent = intentFactory()
+    val bound = try {
+        context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+    } catch (e: SecurityException) {
+        release(connection)
+        throw e
+    }
     // bindService returns false when the bind could not even be initiated; no callback
     // will ever arrive, so resume with an exception (and unbind to avoid leaking the
     // connection) instead of hanging the coroutine forever.
@@ -102,8 +106,7 @@ suspend fun getTreadBinder(
     }
 
     // The bind is now in flight. If the caller's scope is cancelled before any callback
-    // arrives (e.g. PelotonTreadSensorInterface.stop() -> job.cancelChildren() during a
-    // quick restart) no callback will ever resume us, so unbind here or the
+    // arrives during a quick restart, no callback will ever resume us, so unbind here or the
     // ServiceConnection leaks (ServiceConnectionLeaked) and keeps AffernetService bound.
     // The same `resumed` flag the callbacks use guarantees this runs at most once and
     // never after a callback already won the race (that path hands the unbind to the

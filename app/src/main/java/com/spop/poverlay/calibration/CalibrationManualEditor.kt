@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.spop.poverlay.ui.theme.Typography
+import com.spop.poverlay.ui.theme.greyscale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -91,7 +92,7 @@ internal fun CalibrationManualEditor(initial: GrupettoCalibrationTable, active: 
       MaterialTheme(colors = darkColors(primary = EditorAccent, secondary = EditorAccent,
           background = EditorBackground, surface = EditorPanel, onPrimary = EditorBackground,
           onSecondary = EditorBackground, onSurface = Color.White), typography = Typography) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize().greyscale()) {
         // Some Android dialog transitions resize the window and consume the IME
         // insets. Keep numeric controls usable in that case as well as edge-to-edge.
         val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || (inputFocused && maxHeight < 520.dp)
@@ -158,7 +159,7 @@ internal fun CalibrationManualEditor(initial: GrupettoCalibrationTable, active: 
                 Text(error ?: notice, color = if (error != null) Color(0xFFFBBF24) else EditorMuted, fontSize = 12.sp)
             }
             if (discard) AlertDialog(onDismissRequest = { discard = false },
-                modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth(.9f).testTag("manual-edit-discard-confirmation")
+                modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth(.9f).greyscale().testTag("manual-edit-discard-confirmation")
                     .border(1.5.dp, EditorAccent.copy(alpha = .7f), RoundedCornerShape(16.dp)),
                 shape = RoundedCornerShape(16.dp), properties = DialogProperties(usePlatformDefaultWidth = false),
                 title = { Text("Discard unsaved edits?") },
