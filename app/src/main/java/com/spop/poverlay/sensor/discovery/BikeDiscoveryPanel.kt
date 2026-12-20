@@ -57,7 +57,7 @@ internal fun BikeDiscoveryPanel(
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         CurrentService(state, status, preview, changing, enabled, afferFree) { pending = it }
-        if (!preview && status?.needsPermission == true) {
+        if (!preview && status?.usbPermissionFor != null) {
             ServiceRow("USB access needed", "Grant access only to your equipment or its dedicated Bike adapter.") {
                 Button(onRequestAccess, actionSize, enabled = enabled) { Text("Request USB access") }
             }

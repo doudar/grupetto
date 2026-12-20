@@ -2,14 +2,19 @@ package org.afferfree
 
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Binder
 import android.os.Build
+import android.os.SystemClock
 import android.os.UserManager
+import androidx.core.content.ContextCompat
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +24,7 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.shareIn
 
+private val Context.usbResultAction get() = "${packageName}.USB_RESULT"
 private fun Context.usb() = getSystemService(Context.USB_SERVICE) as? UsbManager
 private fun UsbDevice.machine() = Machine.usb(vendorId, productId)
 // Keep an ungranted FTDI device available for an explicit Diagnostics request only.
@@ -71,12 +77,13 @@ private class EquipmentSource(private val context: Context, private val machine:
         return UsbPort.open(manager, device)
     }
 
-    // Only ask from Diagnostics. FTDI IDs can also identify unrelated serial adapters.
-    fun requestAccess() {
+    fun requestAccess(): Boolean {
         val device = controller()
-        val intent = Intent("${context.packageName}.USB_RESULT").setPackage(context.packageName)
+        if (manager.hasPermission(device)) return false
+        val intent = Intent(context.usbResultAction).setPackage(context.packageName)
         val result = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
         manager.requestPermission(device, result)
+        return true
     }
 }
 
@@ -84,26 +91,64 @@ private class EquipmentSource(private val context: Context, private val machine:
 class AfferFreeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connection: LocalBinder? = null
+    private val usbResult = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            connection?.onUsbPermissionResult()
+        }
+    }
 
-    internal inner class LocalBinder(machine: Machine) : Binder() {
-        private val source = EquipmentSource(this@AfferFreeService, machine)
-        private val reader = AfferFreeReader(machine, source::sensorData, source::open)
+    override fun onCreate() {
+        super.onCreate()
+        ContextCompat.registerReceiver(this, usbResult, IntentFilter(usbResultAction),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    internal class LocalBinder(
+        scope: CoroutineScope,
+        private val reader: AfferFreeReader,
+        private val requestPermission: () -> Boolean,
+    ) : Binder() {
         val events = reader.events
             .catch { emit(Waiting(it.message ?: "Equipment unavailable")) }
             .buffer(0)
             .shareIn(scope, SharingStarted.WhileSubscribed(), replay = 0)
 
-        fun requestAccess() = source.requestAccess()
+        private val pendingSince = AtomicLong(-1)
+
+        fun requestAccess() {
+            // Ignore double taps, but allow a deliberate retry if Android loses the result
+            // (for example when the controller is unplugged with the dialog open).
+            val now = SystemClock.elapsedRealtime()
+            val previous = pendingSince.get()
+            if (previous >= 0 && now - previous < 5_000) return
+            if (!pendingSince.compareAndSet(previous, now)) return
+            try {
+                if (!requestPermission()) onUsbPermissionResult()
+            } catch (e: Exception) {
+                pendingSince.set(-1)
+                throw e
+            }
+        }
+
+        fun onUsbPermissionResult() {
+            pendingSince.set(-1)
+            reader.onUsbPermissionResult()
+        }
+
         fun setResistance(level: Int) = reader.setResistance(level)
     }
 
     override fun onBind(intent: Intent): Binder? {
         val machine = Machine.entries.firstOrNull { it.name == intent.getStringExtra("machine") }
             ?: return null
-        return connection ?: LocalBinder(machine).also { connection = it }
+        connection?.let { return it }
+        val source = EquipmentSource(this, machine)
+        val reader = AfferFreeReader(machine, source::sensorData, source::open)
+        return LocalBinder(scope, reader, source::requestAccess).also { connection = it }
     }
 
     override fun onDestroy() {
+        unregisterReceiver(usbResult)
         scope.cancel()
         super.onDestroy()
     }

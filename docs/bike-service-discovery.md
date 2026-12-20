@@ -41,7 +41,14 @@ Grupetto needs no ADB serial permission for this path.
 
 For USB, connect one controller. On tablets without a platform setting, connect
 it **before** switching so Grupetto can select the correct Bluetooth profile.
-Use **Request USB access** in Diagnostics if prompted for the built-in reader.
+On **Bike+**, leave selection on **Automatic**. If the built-in reader needs
+permission, the ride console opens Android’s USB prompt once per app launch.
+Allow Grupetto to access the Bike+ controller. Readings start as soon as
+the reader connects. You can leave the overlay running throughout setup.
+If you dismissed the prompt or started with the overlay alone, tap
+**Request USB access** on the first status card or in the overlay.
+
+For other equipment, use **Request USB access** in Diagnostics when prompted.
 Grant access only to your equipment or its dedicated adapter. A permitted
 adapter takes priority when the reader opens. Tread+ and Row are unsupported.
 Disconnecting disarms trainer control. Reconnecting never replays a target.

@@ -24,8 +24,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import org.afferfree.AfferFreeReader
+import org.afferfree.AfferFreeService
 import org.afferfree.Machine
 import org.afferfree.Reading
+import org.afferfree.UsbPermissionRequired
 import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
 import org.afferfree.client.IMetricsListener
@@ -61,6 +64,7 @@ class EquipmentFallbackTest {
         val calls = CopyOnWriteArrayList<String>()
         private val bound = ConcurrentHashMap<ServiceConnection, String>()
         @Volatile var listener: IMetricsListener? = null
+        var builtIn: AfferFreeService.LocalBinder? = null
         var stopDenied = false
         private val api = object : FixtureApi() {
             override fun getLatest(): Bundle? = null
@@ -102,7 +106,9 @@ class EquipmentFallbackTest {
                 }
                 else -> {
                     assertEquals("org.afferfree.AfferFreeService", intent.component?.className)
-                    false
+                    val service = builtIn ?: return false
+                    connection.onServiceConnected(intent.component, service)
+                    true
                 }
             }
         }
@@ -251,6 +257,35 @@ class EquipmentFallbackTest {
             assertEquals(listOf("bind ${machine.label}", "release ${machine.label}", "stop Affernet",
                 "bind built-in", "release built-in"), fixture.calls.toList())
         }
+    }
+
+    @Test fun bikePlusUsbWaitsForTheConsoleAndAllowsExplicitRetryAfterDenial() = runBlocking {
+        val owner = SupervisorJob()
+        val scope = CoroutineScope(owner)
+        val fixture = Fixture()
+        var requests = 0
+        val service = AfferFreeService.LocalBinder(scope,
+            AfferFreeReader(Machine.PLUS) { throw UsbPermissionRequired() }) { requests++; true }
+        fixture.builtIn = service
+        val sensor = EquipmentSensorInterface(fixture, scope, Machine.PLUS, false,
+            native = SensorSelection.BikePlus, installed = { null })
+        try {
+            scope.launch { sensor.power.collect() }
+            withTimeout(5_000) { sensor.status.first { it.needsBikePlusUsb } }
+            assertEquals(0, requests) // Background readers cannot prompt.
+            sensor.requestUsbAccess(automatic = true)
+            sensor.requestUsbAccess() // A tap while Android is already asking.
+            assertEquals(1, requests)
+            service.onUsbPermissionResult() // Denied. Resuming the console must not ask again.
+            sensor.requestUsbAccess(automatic = true)
+            assertEquals(1, requests)
+            sensor.requestUsbAccess()
+            assertEquals(2, requests)
+        } finally {
+            owner.cancelAndJoin()
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+", "stop Affernet", "bind built-in", "release built-in"),
+            fixture.calls.toList())
     }
 
     @Test fun installedBikePlusDiscardsDuplicateSamplesAndRejectsWritesAfterRelease() = runBlocking {

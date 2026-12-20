@@ -16,6 +16,7 @@ import com.spop.poverlay.sensor.selectSensorForCurrentDevice
 import com.spop.poverlay.util.readPelotonPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.afferfree.Machine
 import timber.log.Timber
@@ -44,6 +45,20 @@ class GrupettoApplication : Application() {
     internal var liveEquipment: LiveEquipment? = null
         private set
     internal val equipment get() = liveEquipment as? EquipmentSensorInterface
+
+    internal fun requestUsbAccess(automatic: Boolean = false) {
+        val sensor = equipment ?: return
+        sensorScope.launch(Dispatchers.IO) {
+            try { sensor.requestUsbAccess(automatic) }
+            catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(this@GrupettoApplication,
+                        "Could not request USB access. ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     // Titan and G700 share a native control interface. Only Bike+ supports these external controls.
     internal val bikePlusTrainer get() = equipment?.bikeControl?.takeUnless {
         com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)
