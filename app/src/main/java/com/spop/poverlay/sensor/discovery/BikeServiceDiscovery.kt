@@ -42,9 +42,15 @@ class BikeServiceDiscovery internal constructor(
         },
         useAfferFree = useAfferFree))
     val state = mutableState.asStateFlow()
-    private val mutableConnection = MutableStateFlow<EquipmentStatus?>(null)
-    internal val connection = mutableConnection.asStateFlow()
-    internal fun connectionStatus(status: EquipmentStatus) { mutableConnection.value = status }
+    private val mutableStatus = MutableStateFlow<EquipmentStatus?>(null)
+    internal val manualStatus = mutableStatus.asStateFlow()
+    // Keep the text status available to service clients without collecting the bike stream again.
+    private val mutableConnection = MutableStateFlow("Using automatic device selection")
+    val connection = mutableConnection.asStateFlow()
+    internal fun connectionStatus(status: EquipmentStatus) {
+        mutableStatus.value = status
+        mutableConnection.value = status.message
+    }
 
     fun selectedProfile() = state.value.selected?.takeUnless {
         knownNonBikePlatform(readPelotonPlatform(context))
@@ -59,7 +65,7 @@ class BikeServiceDiscovery internal constructor(
     }
 
     // Set the flag on the UI thread before launching so repeated visits cannot overlap.
-    internal fun scan(sensor: SensorInterface? = null, status: StateFlow<EquipmentStatus?> = connection) {
+    internal fun scan(sensor: SensorInterface? = null, status: StateFlow<EquipmentStatus?> = manualStatus) {
         if (useAfferFree || afferFreeActive || mutableState.value.scanning) return
         mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…",
             serviceCount = 0, results = emptyList(), notes = emptyList())

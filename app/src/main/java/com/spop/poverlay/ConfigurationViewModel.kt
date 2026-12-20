@@ -58,7 +58,7 @@ class ConfigurationViewModel(
     val requestDiscoveryReportExport = MutableLiveData<Unit>()
     private val serviceDiscovery = (application as GrupettoApplication).bikeServiceDiscovery
     val discoveryState = serviceDiscovery.state
-    internal val equipmentStatus = (application as GrupettoApplication).equipment?.status ?: serviceDiscovery.connection
+    internal val equipmentStatus = (application as GrupettoApplication).equipment?.status ?: serviceDiscovery.manualStatus
     val changingService = mutableStateOf(false)
 
     internal fun changeBikeService(choice: BikeServiceChoice) {

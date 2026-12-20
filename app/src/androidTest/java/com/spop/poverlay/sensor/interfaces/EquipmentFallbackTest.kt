@@ -159,9 +159,9 @@ class EquipmentFallbackTest {
         val fixture = Fixture("vendor.cycle.SILENT", legacy = true)
         testSession(fixture) { sensor ->
             assertEquals(250.5f, sensor.power.first())
-            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
             assertEquals(V1BikeService.SensorData.action, sensor.status.value.profile?.endpoint?.action)
             assertEquals("com.spop.poverlay.test", sensor.status.value.profile?.endpoint?.packageName)
+            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
         }
         assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData"),
             fixture.calls.toList())

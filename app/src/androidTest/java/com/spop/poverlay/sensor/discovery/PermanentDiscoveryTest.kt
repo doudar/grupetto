@@ -113,12 +113,14 @@ class PermanentDiscoveryTest {
         val sensor = DiscoveredBikeSensorInterface(isolated, checkNotNull(restored), discovery::connectionStatus)
         try {
             assertEquals(BikeTelemetrySample(1234.5f, 0f, 31f), firstBikeSample(sensor))
-            assertTrue(discovery.connection.value?.connected == true)
-            assertEquals(restored, discovery.connection.value?.profile)
+            assertTrue(discovery.manualStatus.value?.connected == true)
+            assertEquals(restored, discovery.manualStatus.value?.profile)
+            assertEquals("Affernet Bike connected", discovery.connection.value)
             assertNull(sensor.bikeControl)
             // The V1 fixture stops after one frame. A silent reader must lose its connected badge.
             assertEquals(0f, withTimeout(10_000) { sensor.power.first { it == 0f } })
-            assertFalse(checkNotNull(discovery.connection.value).connected)
+            assertFalse(checkNotNull(discovery.manualStatus.value).connected)
+            assertEquals(discovery.manualStatus.value?.message, discovery.connection.value)
         } finally { sensor.stop(); store.select(null) }
         assertNull(store.selected())
     }
