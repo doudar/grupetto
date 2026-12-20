@@ -5,8 +5,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Only the mainboard platform identifies a Bike+; Topaz tablets are shared with Row/Tread. */
-fun supportsBikeControl(isPeloton: Boolean, platform: String?, model: String = ""): Boolean {
+/**
+ * Only the mainboard identifies a Bike+; Topaz tablets are shared with Row/Tread. Affernet
+ * records it as the platform. Without a platform, a Titan board attached over USB identifies
+ * the Bike+ the same way, so a tablet that isn't Peloton's can drive the built-in reader.
+ */
+fun supportsBikeControl(isPeloton: Boolean, platform: String?, model: String = "",
+    titanAttached: Boolean = false): Boolean {
+    if (platform.isNullOrBlank() && titanAttached) return true
     if (!isPeloton) return false
     val machine = platform?.trim()?.lowercase()
     if (machine == "caesar" || machine == "aurora" || machine == "v1" ||
