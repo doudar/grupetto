@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Button
 import androidx.compose.material.Snackbar
 import androidx.compose.material.Text
+import androidx.compose.material.TextButton
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
@@ -64,6 +65,29 @@ internal fun heartRateZoneColor(bpm: Int, zones: List<Int>): Color = when {
     bpm < zones[2] -> HrZone3Color
     bpm < zones[3] -> HrZone4Color
     else -> HrZone5Color
+}
+
+@Composable
+internal fun SensorWarningBar(
+    warning: SensorWarning, onRequestUsb: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier,
+) {
+    Snackbar(
+        modifier = modifier,
+        backgroundColor = Color.White,
+        actionOnNewLine = warning.requestUsb,
+        action = {
+            if (warning.requestUsb) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss) { Text("Dismiss", color = Color.DarkGray) }
+                    Button(onClick = onRequestUsb) { Text("Request USB access") }
+                }
+            } else {
+                Button(onClick = onDismiss) { Text("Dismiss") }
+            }
+        },
+    ) {
+        Text(warning.message, color = Color.Black)
+    }
 }
 
 @Composable
@@ -341,14 +365,8 @@ fun Overlay(
             .wrapContentSize(unbounded = true)
             .then(if (errorMessage == null) dragModifier else Modifier)
     ) {
-        errorMessage?.let {
-            Snackbar(
-                action = {
-                    Button(onClick = { sensorViewModel.onDismissErrorPressed() }) {
-                        Text("Dismiss")
-                    }
-                },
-                backgroundColor = Color.White,
+        errorMessage?.let { warning ->
+            SensorWarningBar(warning, sensorViewModel::requestUsbAccess, sensorViewModel::onDismissErrorPressed,
                 modifier = Modifier
                     .widthIn(max = minOf(maxSnackbarWidth, 360.dp))
                     .onSizeChanged { size ->
@@ -358,9 +376,7 @@ fun Overlay(
                     }
                     .padding(8.dp)
                     .zIndex(1f)
-            ) {
-                Text(it, color = Color.Black)
-            }
+            )
             return@Box
         }
         if (location.isSide) {

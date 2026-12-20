@@ -23,10 +23,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.view.ViewTreeObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import kotlin.math.max
@@ -107,6 +111,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                 PermissionPage(viewModel::onGrantPermissionClicked, UiScale(.7f))
             }
         } else {
+            BikePlusUsbPrompt(equipment) { viewModel.requestUsbAccess(automatic = true) }
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -120,7 +125,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         }
                         Text(viewModel.emulatedModel?.let { "${it.label} emulation · Simulated data · Radios off" }
                             ?: equipment?.let {
-                                if (it.needsPermission) "Grant USB access in Diagnostics" else it.message
+                                if (it.usbPermissionFor != null && !it.needsBikePlusUsb) "Grant USB access in Diagnostics" else it.message
                             }
                             ?: "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -259,7 +264,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
-                        equipment?.connected ?: (watts.isFinite() || cadence.isFinite()),
+                        equipment, watts.isFinite() || cadence.isFinite(), onRequestUsb = viewModel::requestUsbAccess,
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
                         onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,
@@ -686,6 +691,20 @@ private fun HeartRateManagerDialog(
     }
 }
 
+// Only the foreground console can initiate setup. Wait for Android's other permission
+// dialogs and Grupetto's upgrade notice to give the window focus back.
+@Composable
+internal fun BikePlusUsbPrompt(status: EquipmentStatus?, onRequest: () -> Unit) {
+    if (status?.needsBikePlusUsb != true) return
+    val view = LocalView.current
+    LifecycleResumeEffect(view) {
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) onRequest() }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+        if (view.hasWindowFocus()) onRequest()
+        onPauseOrDispose { view.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
+    }
+}
+
 /**
  * The everyday settings: is everything working, what the overlay shows, how apps connect, and the
  * sensors. Everything else (tuning, calibration, ANT+, zones, diagnostics) is one tap away in Advanced.
@@ -696,7 +715,8 @@ private fun BasicSettings(
     ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, boot: Boolean, shifters: Boolean,
     backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
-    heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?, bikeReporting: Boolean,
+    heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?,
+    equipment: EquipmentStatus?, hasReadings: Boolean, onRequestUsb: () -> Unit,
     onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
     onBackgroundLocation: () -> Unit,
     onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
@@ -704,15 +724,7 @@ private fun BasicSettings(
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val machine = if (isTread) "Tread" else "Bike"
-            StatusCheck(Modifier.weight(1f), bikeReporting,
-                if (bikeReporting) "$machine found" else "Looking for the ${machine.lowercase()}",
-                when {
-                    !bikeReporting -> "Pedal or walk a few seconds"
-                    bike.connected -> "ERG ready"
-                    isTread -> "Reading speed and incline"
-                    else -> "Reading power and cadence"
-                })
+            EquipmentCheck(Modifier.weight(1f), equipment, isTread, hasReadings, bike.connected, onRequestUsb)
             // Off: the check itself starts it (people tap the card, not the button in the corner).
             StatusCheck(Modifier.weight(1f), overlayRunning,
                 if (overlayRunning) "Overlay running" else "Overlay off",
@@ -773,6 +785,26 @@ private fun BasicSettings(
             }
         }
     }
+}
+
+@Composable
+internal fun EquipmentCheck(modifier: Modifier, status: EquipmentStatus?, isTread: Boolean, hasReadings: Boolean,
+    ergReady: Boolean, onRequestUsb: () -> Unit) {
+    if (status?.needsBikePlusUsb == true) {
+        StatusCheck(modifier, false, "Request USB access",
+            "Tap to let Grupetto read your Bike+ sensors", onRequestUsb)
+        return
+    }
+    val machine = if (isTread) "Tread" else "Bike"
+    val reporting = status?.connected ?: hasReadings
+    StatusCheck(modifier, reporting,
+        if (reporting) "$machine found" else "Looking for the ${machine.lowercase()}",
+        when {
+            !reporting -> "Pedal or walk a few seconds"
+            ergReady -> "ERG ready"
+            isTread -> "Reading speed and incline"
+            else -> "Reading power and cadence"
+        })
 }
 
 @Composable

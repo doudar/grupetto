@@ -16,6 +16,7 @@ import com.spop.poverlay.UiTestDiagnostics
 import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.theme.PTONOverlayTheme
+import org.afferfree.Machine
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -102,7 +103,7 @@ class BikeDiscoveryPanelTest {
     }
 
     @Test fun automaticFallbackPausesProbesAndCanRequestUsbOrRetry() {
-        status.value = EquipmentStatus("Built-in AfferFree · USB access required", needsPermission = true,
+        status.value = EquipmentStatus("Built-in AfferFree · USB access required", usbPermissionFor = Machine.PLUS,
             provider = EquipmentProvider.BuiltIn)
         state.value = BikeDiscoveryState(reportAvailable = true)
         showPanel()

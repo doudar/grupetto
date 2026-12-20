@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.afferfree.protocol.Transport
@@ -107,6 +108,39 @@ class AfferFreeReaderTest {
         assertTrue(AfferFreeReader(Machine.NONE) { error("unexpected open") }.events.first() is Waiting)
         val reader = AfferFreeReader(Machine.PLUS) { throw UsbPermissionRequired() }
         assertTrue((reader.events.first() as Waiting).needsPermission)
+        val blocked = AfferFreeReader(Machine.PLUS) { throw SecurityException() }
+        assertEquals(Waiting("USB access denied"), blocked.events.first())
+    }
+
+    @Test fun titanRechecksDenialThenResumesOnGrantWithoutRestartingTheReader() = runBlocking {
+        val port = Port(titan(), bike(), bike())
+        var granted = false
+        var attempts = 0
+        val reader = AfferFreeReader(Machine.PLUS) {
+            attempts++
+            if (!granted) throw UsbPermissionRequired()
+            port
+        }
+        // Both results must wake the same collector before even the first 1 s retry.
+        val events = withTimeout(900) {
+            reader.events.onEach { event ->
+                if (event is Waiting) {
+                    assertTrue(event.needsPermission)
+                    assertFalse(reader.setResistance(40))
+                    launch {
+                        granted = attempts == 2
+                        reader.onUsbPermissionResult()
+                    }
+                } else {
+                    reader.onUsbPermissionResult() // A late duplicate must not reopen a live port.
+                }
+            }.take(4).toList()
+        }
+        val sample = Reading(210.25f, 91f, 35, actualResistance = 33, motorPosition = 0)
+        assertEquals(listOf(sample, sample), events.drop(2))
+        assertEquals(3, attempts)
+        assertEquals(3, port.writes.size) // One identification and two polls.
+        assertEquals(1, port.closes)
     }
 
     @Test fun onlyRecognizedPlatformsOrIdentifiedControllersSelectAProtocol() {

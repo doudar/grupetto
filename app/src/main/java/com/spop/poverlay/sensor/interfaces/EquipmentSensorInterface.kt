@@ -20,6 +20,7 @@ import com.spop.poverlay.sensor.v1new.discoverV1BikeServices
 import com.spop.poverlay.sensor.v1new.selectV1BikeServices
 import com.spop.poverlay.sensor.withBikeService
 import com.spop.poverlay.util.windowed
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.ProducerScope
@@ -36,10 +37,12 @@ internal enum class EquipmentProvider(val label: String) {
 }
 
 internal data class EquipmentStatus(
-    val message: String, val needsPermission: Boolean = false, val connected: Boolean = false,
+    val message: String, val usbPermissionFor: Machine? = null, val connected: Boolean = false,
     val provider: EquipmentProvider? = null, val calibrationAvailable: Boolean = false,
     val profile: BikeServiceProfile? = null,
-)
+) {
+    val needsBikePlusUsb get() = provider == EquipmentProvider.BuiltIn && usbPermissionFor == Machine.PLUS
+}
 
 /** One serial owner across settings, the overlay, recording and transmitters. Each attempt owns
  * its callbacks and binding until it returns. Losing the last subscriber cancels the whole chain. */
@@ -67,7 +70,17 @@ internal class EquipmentSensorInterface(
     override val bikeControl = if (controlSupported && (machine == Machine.PLUS || native == SensorSelection.BikePlus))
         configuredBikeControl(context) { writer?.invoke(it) == true } else null
 
-    fun requestUsbAccess() = checkNotNull(local) { "USB service disconnected" }.requestAccess()
+    // Shared by the console and overlay. A denial must survive activity recreation, service
+    // rebinds and reader retries. Only a rider action may ask again in this app process.
+    private val usbRequested = AtomicBoolean()
+
+    fun requestUsbAccess(automatic: Boolean = false) {
+        val service = local ?: return
+        val current = status.value
+        if (current.usbPermissionFor == null || (automatic && !current.needsBikePlusUsb)) return
+        if (usbRequested.getAndSet(true) && automatic) return
+        service.requestAccess()
+    }
 
     private val active = channelFlow<SensorInterface?> {
         val session = Session(this)
@@ -209,7 +222,7 @@ internal class EquipmentSensorInterface(
                         val lostConnection = mutableStatus.value.connected
                         clear()
                         mutableStatus.value = EquipmentStatus("${provider.label} · ${event.reason}",
-                            event.needsPermission, provider = provider)
+                            usbPermissionFor = machine.takeIf { event.needsPermission }, provider = provider)
                         // If a restarted stock service interrupted the session, release it again
                         // once on disconnect. Don't repeatedly stop it on every failed poll.
                         if (lostConnection) stopAffernet()

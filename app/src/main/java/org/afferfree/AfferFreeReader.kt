@@ -2,12 +2,14 @@ package org.afferfree
 
 import android.os.Build
 import java.io.IOException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import org.afferfree.protocol.BikeSession
 import org.afferfree.protocol.Prism
 import org.afferfree.protocol.Titan
@@ -37,6 +39,12 @@ internal class AfferFreeReader(
     private val open: () -> Transport,
 ) {
     @Volatile private var titan: BikeSession? = null
+    private val permissionResults = Channel<Unit>(Channel.CONFLATED)
+
+    // Interrupt only the backoff. The same worker rechecks permission before opening USB.
+    fun onUsbPermissionResult() {
+        permissionResults.trySend(Unit)
+    }
 
     fun setResistance(level: Int): Boolean {
         if (level !in 0..100) return false
@@ -58,11 +66,12 @@ internal class AfferFreeReader(
                 readSession { retryMs = 1_000L }
                 break
             } catch (e: SecurityException) {
-                emit(Waiting("USB access denied", needsPermission = true))
+                // Only UsbPermissionRequired confirms that Android can offer a grant.
+                emit(Waiting("USB access denied"))
             } catch (e: IOException) {
                 emit(Waiting(e.message ?: "Equipment connection lost", e is UsbPermissionRequired))
             }
-            delay(retryMs)
+            withTimeoutOrNull(retryMs) { permissionResults.receive() }
             retryMs = (retryMs * 2).coerceAtMost(8_000L)
         }
     }

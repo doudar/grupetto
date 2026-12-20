@@ -84,12 +84,8 @@ class ConfigurationViewModel(
         }
     }
 
-    fun requestUsbAccess() {
-        val sensor = getApplication<GrupettoApplication>().equipment ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            try { sensor.requestUsbAccess() }
-            catch (e: Exception) { infoPopup.postValue("Could not request USB access. ${e.message}") }
-        }
+    fun requestUsbAccess(automatic: Boolean = false) {
+        if (!changingService.value) getApplication<GrupettoApplication>().requestUsbAccess(automatic)
     }
     fun discoverBikeServices() {
         if (!isPreview && !changingService.value) {
