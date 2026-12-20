@@ -64,8 +64,12 @@ class BikeServiceProfileTest {
         assertFalse(BikeTelemetrySample(Float.NaN, 0f, 31f).plausible())
         assertFalse(BikeTelemetrySample(200f, Float.POSITIVE_INFINITY, 31f).plausible())
         assertFalse(BikeTelemetrySample(200f, 90f, 255f).plausible())
-        assertNull(BikeProbeResult(BikeServiceEndpoint("pkg", "Class", null), protocol = BikeProtocol.AffernetV1,
-            outcome = "Timed out").profile)
+        val probe = BikeProbeResult(BikeServiceEndpoint("pkg", "Class", null), protocol = BikeProtocol.AffernetV1,
+            outcome = "Timed out")
+        assertNull(probe.profile)
+        assertNull(probe.copy(sample = BikeTelemetrySample(0f, Float.NaN, 31f)).profile)
+        assertNull(probe.copy(protocol = null, sample = BikeTelemetrySample(0f, 0f, 31f)).profile)
+        assertNotNull(probe.copy(sample = BikeTelemetrySample(0f, 0f, 31f)).profile)
     }
 
     @Test fun `non-bike platform cannot be identified as bike from Binder availability`() {

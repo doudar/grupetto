@@ -1,75 +1,278 @@
 package com.spop.poverlay.sensor.discovery
 
-import com.spop.poverlay.ui.components.GrupettoTabs
-
+import android.os.Build
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import com.spop.poverlay.sensor.interfaces.EquipmentStatus
+import com.spop.poverlay.ui.components.SensorPickerScanEffect
+
+private val secondary = Color(0xFFBAC6D3)
+private val connected = Color(0xFF6EE7B7)
+private val inset = Color(0xFF111C27)
+private val actionSize = Modifier.widthIn(min = 164.dp).heightIn(min = 48.dp)
 
 @Composable
-fun BikeDiscoveryPanel(state: BikeDiscoveryState, connection: String, preview: Boolean,
-    onScan: () -> Unit, onCancel: () -> Unit, onUse: (BikeProbeResult) -> Unit,
-    onAutomatic: () -> Unit, onExport: () -> Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var page by rememberSaveable { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        GrupettoTabs(tab, listOf("Overview", "Services", "Notes"), { tab = it; page = 0 })
-        if (tab == 0) {
-        Text("Find built-in bike sensors when automatic detection cannot connect.", fontSize = 15.sp)
-        if (preview) Text("Exit model emulation to discover real services.", color = Color(0xFFFBBF24))
-        state.selected?.let {
-            Text("Saved service: ${it.endpoint.component}", fontSize = 13.sp)
-            Text(connection, fontSize = 13.sp, color = Color(0xFF6EE7B7))
-            OutlinedButton(onAutomatic, enabled = !preview && !state.scanning) { Text("Use automatic selection & restart") }
+internal fun BikeDiscoveryPanel(
+    discovery: State<BikeDiscoveryState>, equipment: State<EquipmentStatus?>, preview: Boolean, isTread: Boolean,
+    changing: Boolean, onChoose: (BikeServiceChoice) -> Unit, onRequestAccess: () -> Unit,
+    onScan: () -> Unit, onCancel: () -> Unit, onExport: () -> Unit,
+) {
+    val state by discovery
+    val status by equipment
+    val enabled = !preview && !changing && !state.scanning
+    val afferFree = state.useAfferFree || status?.provider?.afferFree == true
+    var pending by remember(enabled, afferFree) { mutableStateOf<BikeServiceChoice?>(null) }
+    var details by remember(state.scanning) { mutableStateOf(false) }
+    val verified = remember(state.results) { state.results.filter { it.profile != null } }
+
+    // Scan once per visit, including when a previous visit is still finishing cancellation.
+    // Resuming from the document picker and updating live telemetry are not new visits.
+    var requested by remember { mutableStateOf(false) }
+    SensorPickerScanEffect(!preview && !changing && !afferFree && (requested || !state.scanning)) { visible ->
+        if (visible && !requested) {
+            requested = true
+            onScan()
+        } else if (!visible && requested && state.scanning) {
+            onCancel()
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onScan, enabled = !preview && !state.scanning) { Text("Discover bike services") }
-            if (state.scanning) TextButton(onCancel) { Text("Cancel") }
-            if (state.reportAvailable) OutlinedButton(onExport, enabled = !state.scanning) { Text("Export report") }
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CurrentService(state, status, preview, changing, enabled, afferFree) { pending = it }
+        if (!preview && status?.needsPermission == true) {
+            ServiceRow("USB access needed", "Grant access only to your equipment or its dedicated Bike adapter.") {
+                Button(onRequestAccess, actionSize, enabled = enabled) { Text("Request USB access") }
+            }
+        }
+
+        ServiceRow("AfferFree", "An open-source alternative to Affernet, Peloton’s service for bike data.") {
+            if (!state.useAfferFree) {
+                OutlinedButton({ pending = BikeServiceChoice.AfferFree }, actionSize, enabled = enabled) {
+                    Text(if (afferFree) "Prefer AfferFree" else "Use AfferFree")
+                }
+            }
+        }
+        if (!preview && state.useAfferFree) state.saved?.let { saved ->
+            ServiceRow("Saved service", "${saved.protocol.label}  ·  ${saved.endpoint.packageName}") {
+                OutlinedButton({ pending = BikeServiceChoice.RestoreSaved }, actionSize, enabled = enabled) {
+                    Text("Restore saved service")
+                }
+            }
+        }
+        Divider()
+
+        val summary = when {
+            preview -> "Exit model emulation to change services or scan."
+            afferFree -> "Service scans and Bike calibration are paused while AfferFree is in use."
+            else -> state.message.ifBlank { "Checking installed services…" }
+        }
+        ServiceRow("Bike services", summary) {
+            if (state.scanning) {
+                OutlinedButton(onCancel, actionSize) { Text("Cancel scan") }
+            } else if (state.reportAvailable) {
+                OutlinedButton(onExport, actionSize, enabled = !changing) {
+                    Text(if (preview || afferFree) "Export last report" else "Export report")
+                }
+            }
         }
         if (state.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text(state.message, fontSize = 14.sp)
-        if (state.serviceCount > 0) Text("${state.serviceCount} services inventoried. Unknown and inaccessible services are included in the saved report.", fontSize = 13.sp)
-        Text("Using a discovered service restarts Grupetto and provides bike readings only. Trainer control and calibration collection use automatic device selection.", fontSize = 13.sp, color = Color(0xFF9EAEC0))
-        }
-        if (tab == 1) {
-        val results = state.results.flatMap { result -> result.outcome.chunked(600).ifEmpty { listOf("") }.map { result to it } }
-        val current = page.coerceIn(0, (results.size - 1).coerceAtLeast(0))
-        if (results.isEmpty()) Text("No results yet. Use Discover bike services on Overview.")
-        results.getOrNull(current)?.let { (result, outcome) ->
-            Divider()
-            Text(result.protocol?.label ?: "Unrecognized service", fontSize = 15.sp)
-            Text(result.endpoint.component, fontSize = 12.sp)
-            Text(outcome, fontSize = 13.sp)
-            result.sample?.let {
-                Text("${it.watts} W · ${it.rpm} rpm · Resistance ${it.resistance}", fontSize = 14.sp, color = Color(0xFF6EE7B7))
-            }
-            if (result.profile != null) Button({ onUse(result) }, enabled = !preview && !state.scanning) {
-                Text("Use this service & restart")
+        if (!preview && !afferFree && verified.isNotEmpty()) {
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = inset) {
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    verified.forEachIndexed { index, result ->
+                        if (index > 0) Divider(Modifier.padding(horizontal = 12.dp))
+                        val duplicate = verified.any { other ->
+                            other !== result && other.protocol == result.protocol && other.endpoint.packageName == result.endpoint.packageName
+                        }
+                        VerifiedService(result, duplicate, status, enabled) { pending = BikeServiceChoice.Verified(result) }
+                    }
+                }
             }
         }
-        DiscoveryPages(current, results.size) { page = it }
+
+        val hasDetails = !state.scanning && (state.serviceCount > 0 || state.results.isNotEmpty() || state.notes.isNotEmpty())
+        Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasDetails) {
+                TextButton({ details = !details }) {
+                    Text(if (details) "Hide scan details" else "Scan details")
+                    Icon(if (details) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Detail("${if (isTread) "Tread" else "Bike"}  ·  Model ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE}")
         }
-        if (tab == 2) {
-            val notes = state.notes.joinToString("\n\n").chunked(600)
-            val current = page.coerceIn(0, (notes.size - 1).coerceAtLeast(0))
-            Text(notes.getOrNull(current) ?: "No additional notes.", fontSize = 13.sp, color = Color(0xFF9EAEC0))
-            DiscoveryPages(current, notes.size) { page = it }
+        if (hasDetails && details) ScanDetails(state)
+    }
+
+    pending?.let { choice ->
+        ConfirmServiceChange(choice, state.saved, onCancel = { pending = null }) {
+            pending = null
+            onChoose(choice)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CurrentService(
+    state: BikeDiscoveryState, status: EquipmentStatus?, preview: Boolean, changing: Boolean,
+    enabled: Boolean, afferFree: Boolean, onChoose: (BikeServiceChoice) -> Unit,
+) {
+    val mode = when {
+        preview -> "Model emulation"
+        state.useAfferFree -> "AfferFree only"
+        state.selected != null -> "Manual selection · Readings only"
+        else -> "Automatic selection"
+    }
+    val live = !preview && !changing && status?.connected == true
+    val name = when {
+        changing -> "Restarting Grupetto…"
+        preview -> "Simulated data"
+        else -> status?.provider?.label ?: state.selected?.protocol?.label ?: "No service connected"
+    }
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = inset) {
+        ServiceLine(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), info = {
+            Detail("Current service  ·  $mode")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(name, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
+                if (live) Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Default.CheckCircle, null, tint = connected, modifier = Modifier.size(18.dp))
+                    Text("Connected", color = connected, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (!preview && !changing) {
+                state.selected?.let { Detail(it.endpoint.packageName) }
+                if (!live && status != null) Detail(status.message.removePrefix("$name · "))
+            }
+        }) {
+            if (!preview && (state.selected != null || afferFree)) {
+                Button({ onChoose(BikeServiceChoice.Automatic) }, actionSize, enabled = enabled) {
+                    Text(if (afferFree && !state.useAfferFree) "Retry automatic" else "Use automatic")
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun DiscoveryPages(page: Int, count: Int, onPage: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton({ onPage(page - 1) }, enabled = page > 0) { Text("Previous") }
-        Text("${page + 1} / ${count.coerceAtLeast(1)}", Modifier.padding(12.dp))
-        TextButton({ onPage(page + 1) }, enabled = page + 1 < count) { Text("Next") }
+private fun ServiceRow(title: String, description: String, action: @Composable () -> Unit) {
+    ServiceLine(Modifier.padding(horizontal = 12.dp).heightIn(min = 48.dp), info = {
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Detail(description)
+    }, action = action)
+}
+
+@Composable
+private fun ServiceLine(modifier: Modifier, info: @Composable () -> Unit, action: @Composable () -> Unit) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        if (maxWidth < 460.dp * LocalDensity.current.fontScale) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { info(); action() }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) { info() }
+                action()
+            }
+        }
     }
+}
+
+@Composable
+private fun Detail(text: String) {
+    Text(text, color = secondary, fontSize = 14.sp, lineHeight = 19.sp)
+}
+
+@Composable
+private fun VerifiedService(
+    result: BikeProbeResult, duplicate: Boolean, status: EquipmentStatus?, enabled: Boolean, onUse: () -> Unit,
+) {
+    val sample = result.sample ?: return
+    val endpoint = result.endpoint
+    val identity = if (duplicate) endpoint.description() else endpoint.packageName
+    val label = "${result.protocol?.label}  ·  $identity"
+    val current = status?.connected == true && endpoint.sameBindingAs(status.profile?.endpoint)
+    fun Float.display() = toString().removeSuffix(".0")
+    ServiceRow(label, "${sample.watts.display()} W  ·  ${sample.rpm.display()} rpm  ·  ${sample.resistance.display()}% resistance") {
+        if (current) Box(actionSize, contentAlignment = Alignment.Center) {
+            Text("In use", color = connected, fontWeight = FontWeight.SemiBold)
+        } else TextButton(onUse, actionSize.semantics { contentDescription = "Use $label" }, enabled = enabled) {
+            Text("Use service")
+        }
+    }
+}
+
+private fun BikeServiceEndpoint.description() =
+    listOfNotNull(packageName, className.substringAfterLast('.'), action?.takeUnless { action ->
+        BikeProtocol.entries.any { it.action == action }
+    }).joinToString(" · ")
+
+@Composable
+private fun ScanDetails(state: BikeDiscoveryState) {
+    Divider()
+    Detail("${state.serviceCount} installed services · ${state.results.size} connections checked")
+    state.results.forEach { result ->
+        Column {
+            Text(result.endpoint.component, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            result.endpoint.action?.let { Detail(it) }
+            Detail(result.outcome)
+        }
+    }
+    state.notes.forEach { Detail(it) }
+}
+
+@Composable
+private fun ConfirmServiceChange(
+    choice: BikeServiceChoice, saved: BikeServiceProfile?, onCancel: () -> Unit, onConfirm: () -> Unit,
+) {
+    val profile = when (choice) {
+        is BikeServiceChoice.Verified -> choice.result.profile
+        BikeServiceChoice.RestoreSaved -> saved
+        else -> null
+    }
+    AlertDialog(
+        onDismissRequest = onCancel, modifier = Modifier.widthIn(max = 520.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = { Text(when (choice) {
+            BikeServiceChoice.Automatic -> "Use automatic selection?"
+            BikeServiceChoice.AfferFree -> "Use AfferFree?"
+            else -> "Use ${profile?.protocol?.label}?"
+        }) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (choice) {
+                    BikeServiceChoice.Automatic -> Text(if (saved == null) "Grupetto will try Peloton’s services first."
+                        else "Grupetto will forget your saved service and try Peloton’s services first.")
+                    BikeServiceChoice.AfferFree -> Text("Grupetto will stop Affernet and try the installed AfferFree app, then the built-in version.")
+                    else -> {
+                        profile?.let { Text(it.endpoint.description()) }
+                        Text("This service provides readings only. Trainer control and calibration are unavailable.")
+                    }
+                }
+                Text(if (profile == null) "Grupetto will restart, stopping the overlay and trainer control."
+                    else "Grupetto will stop the overlay and restart.")
+            }
+        },
+        dismissButton = { TextButton(onCancel) { Text("Cancel") } },
+        confirmButton = { Button(onConfirm) { Text("Switch & restart") } },
+    )
 }

@@ -1,7 +1,7 @@
 package com.spop.poverlay
 
+import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.ActivityNotFoundException
 import android.net.Uri
@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
-import android.os.Process
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -144,11 +143,11 @@ class MainActivity : ComponentActivity() {
             .apply { setGravity(Gravity.CENTER, 0, 0) }
             .show()
 
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(Dispatchers.Main).launch {
             delay(1500L)
-            val pm: PackageManager = applicationContext.packageManager
-            val intent = pm.getLaunchIntentForPackage(applicationContext.packageName)
-            val mainIntent = Intent.makeRestartActivityTask(intent!!.component)
+            // Keep these together on the main looper. A worker thread can otherwise let
+            // the replacement activity resume in the process we're about to exit.
+            val mainIntent = Intent.makeRestartActivityTask(ComponentName(applicationContext, MainActivity::class.java))
             applicationContext.startActivity(mainIntent)
             Runtime.getRuntime().exit(0)
         }

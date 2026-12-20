@@ -29,9 +29,12 @@ On an original Bike, Grupetto tries Affernet → SensorData → installed AfferF
 → built-in AfferFree. Each step must supply live readings. Both AfferFree
 options can use the original Bike’s SensorData service without an FTDI adapter.
 
-Check **Advanced settings → Diagnostics → Use AfferFree** to skip the first
-two steps. Grupetto stops Affernet before trying either AfferFree reader.
-The settings header shows the active source. See
+Open **Advanced settings → Diagnostics** to see the current service and
+connection status. **Use AfferFree** switches to an open-source alternative
+to Affernet, Peloton’s service for bike data. Grupetto stops Affernet before
+trying either AfferFree reader. When AfferFree is inactive, opening Diagnostics
+automatically checks installed services and lists the ones that provide bike
+readings. **Export report** opens Android’s file picker. See
 [connection details and troubleshooting](docs/bike-service-discovery.md#built-in-afferfree).
 
 When standalone AfferFree is unavailable, other Android apps can

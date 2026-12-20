@@ -27,6 +27,10 @@ data class BikeServiceEndpoint(
     val categories: List<String> = emptyList(),
 ) {
     val component get() = "$packageName/$className"
+    // SensorData normalizes its categories when binding, including for older saved profiles.
+    internal fun sameBindingAs(other: BikeServiceEndpoint?) =
+        packageName == other?.packageName && className == other.className && action == other.action
+
     fun intent() = Intent(action).setComponent(ComponentName(packageName, className)).apply {
         // Manifest categories are accepted alternatives, not instructions to activate every mode.
         // Also sanitize saved SensorData endpoints produced by an older scanner.
@@ -77,7 +81,14 @@ data class BikeProbeResult(
     val sample: BikeTelemetrySample? = null,
     val outcome: String,
 ) {
-    val profile get() = if (sample != null && protocol != null) BikeServiceProfile(endpoint, protocol) else null
+    val profile get() = if (sample?.plausible() == true && protocol != null) BikeServiceProfile(endpoint, protocol) else null
+}
+
+internal sealed interface BikeServiceChoice {
+    data object Automatic : BikeServiceChoice
+    data object AfferFree : BikeServiceChoice
+    data object RestoreSaved : BikeServiceChoice
+    data class Verified(val result: BikeProbeResult) : BikeServiceChoice
 }
 
 /** A Messenger descriptor alone says nothing about the message schema or the attached machine. */

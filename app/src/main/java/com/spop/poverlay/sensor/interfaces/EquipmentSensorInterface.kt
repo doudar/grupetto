@@ -8,7 +8,11 @@ import android.os.SystemClock
 import com.spop.poverlay.control.BikeSample
 import com.spop.poverlay.sensor.BikeServiceDiagnostics
 import com.spop.poverlay.sensor.SensorSelection
+import com.spop.poverlay.sensor.discovery.BikeProtocol
+import com.spop.poverlay.sensor.discovery.BikeServiceEndpoint
+import com.spop.poverlay.sensor.discovery.BikeServiceProfile
 import com.spop.poverlay.sensor.discovery.firstBikeSample
+import com.spop.poverlay.sensor.discovery.monitorBikeFrames
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.v1new.V1BikeService
 import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
@@ -34,6 +38,7 @@ internal enum class EquipmentProvider(val label: String) {
 internal data class EquipmentStatus(
     val message: String, val needsPermission: Boolean = false, val connected: Boolean = false,
     val provider: EquipmentProvider? = null, val calibrationAvailable: Boolean = false,
+    val profile: BikeServiceProfile? = null,
 )
 
 /** One serial owner across settings, the overlay, recording and transmitters. Each attempt owns
@@ -43,7 +48,7 @@ internal class EquipmentSensorInterface(
     scope: CoroutineScope,
     private val machine: Machine,
     controlSupported: Boolean,
-    private val native: SensorSelection? = null, // null when the AfferFree checkbox is set
+    private val native: SensorSelection? = null, // null when AfferFree is preferred
     private val discover: () -> List<V1ServiceCandidate> = {
         discoverV1BikeServices(context).filterNot { it.packageName == "${context.packageName}.test" }
     },
@@ -114,14 +119,18 @@ internal class EquipmentSensorInterface(
                             EquipmentProvider.Affernet else EquipmentProvider.SensorData
                         attempt(provider, candidate.component) {
                             withOriginalBike(context, candidate) { sensor ->
-                                monitor(provider, sensor, candidate)
+                                val endpoint = BikeServiceEndpoint(candidate.packageName, candidate.className, candidate.protocol.action)
+                                val protocol = if (candidate.protocol == V1BikeService.Affernet)
+                                    BikeProtocol.AffernetV1 else BikeProtocol.SensorData
+                                monitor(provider, sensor, BikeServiceProfile(endpoint, protocol))
                             }
                         }
                     }
                 }
                 SensorSelection.BikePlus -> attempt(EquipmentProvider.Affernet) {
-                    withBikePlus(context, { bikeControl?.acceptSample(it) }) { sensor ->
-                        monitor(EquipmentProvider.Affernet, sensor, write = sensor::setResistance)
+                    withBikePlus(context, { bikeControl?.acceptSample(it) }) { sensor, endpoint ->
+                        monitor(EquipmentProvider.Affernet, sensor,
+                            endpoint?.let { BikeServiceProfile(it, BikeProtocol.AffernetBikePlus) }, sensor::setResistance)
                     }
                 }
                 SensorSelection.Tread -> attempt(EquipmentProvider.Affernet) {
@@ -181,14 +190,14 @@ internal class EquipmentSensorInterface(
         }
 
         private suspend fun monitor(provider: EquipmentProvider, sensor: SensorInterface,
-            candidate: V1ServiceCandidate? = null, write: ((Int) -> Boolean)? = null) {
+            profile: BikeServiceProfile? = null, write: ((Int) -> Boolean)? = null) {
             firstBikeSample(sensor)
-            val name = candidate?.component ?: provider.label
+            val endpoint = profile?.endpoint
+            val name = endpoint?.component ?: provider.label
             diagnostics.record("Telemetry verified from $name")
-            select(provider, sensor, write, calibration = candidate?.packageName == "com.onepeloton.affernetservice" &&
-                provider == EquipmentProvider.Affernet)
-            // Each adapter emits power once per complete frame, including identical idle readings.
-            sensor.power.timeout(6.seconds).collect()
+            select(provider, sensor, write, profile = profile, calibration = native == SensorSelection.BikeV1 &&
+                endpoint?.packageName == "com.onepeloton.affernetservice" && provider == EquipmentProvider.Affernet)
+            monitorBikeFrames(sensor)
         }
 
         private suspend fun readDirect(provider: EquipmentProvider, events: Flow<EquipmentEvent>,
@@ -219,11 +228,11 @@ internal class EquipmentSensorInterface(
         }
 
         private suspend fun select(provider: EquipmentProvider, sensor: SensorInterface,
-            write: ((Int) -> Boolean)?, detail: String = "", calibration: Boolean = false) {
+            write: ((Int) -> Boolean)?, detail: String = "", calibration: Boolean = false, profile: BikeServiceProfile? = null) {
             writer = write
             if (bikeControl != null) ticks = output.launch { bikeControl.runTicks() }
             mutableStatus.value = EquipmentStatus("${provider.label} connected$detail", connected = true,
-                provider = provider, calibrationAvailable = calibration)
+                provider = provider, calibrationAvailable = calibration, profile = profile)
             output.send(sensor)
         }
 

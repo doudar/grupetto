@@ -10,6 +10,7 @@ import android.os.Parcel
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import com.spop.poverlay.sensor.SensorSelection
+import com.spop.poverlay.sensor.discovery.BikeProtocol
 import com.spop.poverlay.sensor.v1new.V1BikeService
 import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
 import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
@@ -55,7 +56,7 @@ class EquipmentFallbackTest {
     }
 
     /** Only the test APK can receive real binds. Stops and the final hardware bind are intercepted. */
-    private inner class Fixture(val v1: String? = null, val legacy: Boolean = false) :
+    private inner class Fixture(val v1: String? = null, val legacy: Boolean = false, val plus: Boolean = false) :
         ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
         val calls = CopyOnWriteArrayList<String>()
         private val bound = ConcurrentHashMap<ServiceConnection, String>()
@@ -90,7 +91,10 @@ class EquipmentFallbackTest {
             return when (kind) {
                 "Affernet" -> if (v1 == null) false else super.bindService(intent.setAction(v1), connection, flags)
                 "SensorData" -> legacy && super.bindService(intent, connection, flags)
-                "Bike+", "Tread" -> false
+                "Bike+" -> plus && super.bindService(Intent("vendor.cycle.PLUS").setClassName(
+                    "com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService"),
+                    connection, flags)
+                "Tread" -> false
                 "installed" -> {
                     assertEquals("org.afferfree", intent.`package`)
                     connection.onServiceConnected(ComponentName("org.afferfree", "org.afferfree.BikeService"), api)
@@ -105,7 +109,7 @@ class EquipmentFallbackTest {
 
         override fun unbindService(connection: ServiceConnection) {
             val kind = checkNotNull(bound.remove(connection))
-            if ((kind == "Affernet" && v1 != null) || (kind == "SensorData" && legacy)) {
+            if ((kind == "Affernet" && v1 != null) || (kind == "SensorData" && legacy) || (kind == "Bike+" && plus)) {
                 super.unbindService(connection)
             }
             calls += "release $kind"
@@ -123,8 +127,8 @@ class EquipmentFallbackTest {
             "com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.$name", "test", 0, null, true, true)
 
         fun sensor(owner: Job, forced: Boolean = false, installed: Boolean = true) =
-            EquipmentSensorInterface(this, CoroutineScope(owner), Machine.BIKE, false,
-                native = if (forced) null else SensorSelection.BikeV1,
+            EquipmentSensorInterface(this, CoroutineScope(owner), if (plus) Machine.PLUS else Machine.BIKE, false,
+                native = if (forced) null else if (plus) SensorSelection.BikePlus else SensorSelection.BikeV1,
                 discover = {
                     check(!forced)
                     listOf(candidate(V1BikeService.SensorData, "DiscoveryFixtureService"),
@@ -167,6 +171,8 @@ class EquipmentFallbackTest {
         val fixture = Fixture("vendor.cycle.SILENT", legacy = true)
         testSession(fixture) { sensor ->
             assertEquals(250.5f, sensor.power.first())
+            assertEquals(V1BikeService.SensorData.action, sensor.status.value.profile?.endpoint?.action)
+            assertEquals("com.spop.poverlay.test", sensor.status.value.profile?.endpoint?.packageName)
             assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
             val packet = checkNotNull(sensor.frames.first())
             assertEquals(AfferFree.SENSOR_DATA, packet.getString(AfferFree.SOURCE))
@@ -184,6 +190,7 @@ class EquipmentFallbackTest {
         testSession(fixture) { sensor ->
             assertEquals(1234.5f, sensor.power.first())
             assertEquals(EquipmentProvider.Affernet, sensor.status.value.provider)
+            assertEquals(V1BikeService.Affernet.action, sensor.status.value.profile?.endpoint?.action)
             assertEquals(0f, sensor.power.first { it != 1234.5f })
             assertEquals(250.5f, sensor.power.first { it > 0 })
             assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
@@ -198,7 +205,22 @@ class EquipmentFallbackTest {
         assertEquals(listOf("bind Affernet", "release Affernet"), fixture.calls.toList())
     }
 
-    @Test fun checkboxBypassesNativeAndDeniedStopDoesNotPreventReading() = runBlocking {
+    @Test fun bikePlusIdentifiesTheBoundComponentWithoutEnablingOriginalBikeCalibration() = runBlocking {
+        val fixture = Fixture(plus = true)
+        testSession(fixture) { sensor ->
+            assertEquals(1234.5f, sensor.power.first())
+            val status = sensor.status.value
+            val profile = checkNotNull(status.profile)
+            assertEquals(BikeProtocol.AffernetBikePlus, profile.protocol)
+            assertEquals("com.spop.poverlay.test", profile.endpoint.packageName)
+            assertEquals("com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService", profile.endpoint.className)
+            assertEquals(BikeProtocol.AffernetBikePlus.action, profile.endpoint.action)
+            assertFalse(status.calibrationAvailable)
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
+    }
+
+    @Test fun preferringAfferFreeBypassesNativeAndDeniedStopDoesNotPreventReading() = runBlocking {
         val fixture = Fixture().apply { stopDenied = true }
         testSession(fixture, forced = true) { assertEquals(197.5f, it.power.first()) }
         assertEquals(listOf("stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed"),

@@ -35,7 +35,8 @@ internal class BikeDiscoveryStore(private val context: Context) {
 
     @android.annotation.SuppressLint("UseKtx") // The commit result must be checked before restarting.
     fun select(profile: BikeServiceProfile?): Boolean = preferences.edit().apply {
-        if (profile == null) remove("selected") else putString("selected", endpointJson(profile.endpoint)
+        // Returning to automatic must clear both overrides in the same commit.
+        if (profile == null) remove("selected").remove("useAfferFree") else putString("selected", endpointJson(profile.endpoint)
             .put("schema", 1).put("protocol", profile.protocol.name).toString())
     }.commit()
 
