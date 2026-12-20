@@ -143,7 +143,7 @@ class GrupettoApplication : Application() {
                 titanAttached = machine == Machine.PLUS),
             native = selection.takeUnless { forced },
             powerCalibration = grupettoCalibration,
-            onAfferFree = bikeServiceDiscovery::setAfferFreeActive,
+            pauseScans = bikeServiceDiscovery::pauseScans,
             onCalibrationLost = {
                 // Finish an in-progress board operation before another reader touches SensorData.
                 boardCalibration.state.first { !it.active && !it.busy }

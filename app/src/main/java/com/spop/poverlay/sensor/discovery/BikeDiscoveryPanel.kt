@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.components.SensorPickerScanEffect
 import com.spop.poverlay.ui.theme.greyscale
@@ -40,6 +41,7 @@ internal fun BikeDiscoveryPanel(
     val status by equipment
     val enabled = !preview && !changing && !state.scanning
     val afferFree = state.useAfferFree || status?.provider?.afferFree == true
+    val sensorData = status?.provider == EquipmentProvider.SensorData
     var pending by remember(enabled, afferFree) { mutableStateOf<BikeServiceChoice?>(null) }
     var details by remember(state.scanning) { mutableStateOf(false) }
     val verified = remember(state.results) { state.results.filter { it.profile != null } }
@@ -47,7 +49,7 @@ internal fun BikeDiscoveryPanel(
     // Scan once per visit, including when a previous visit is still finishing cancellation.
     // Resuming from the document picker and updating live telemetry are not new visits.
     var requested by remember { mutableStateOf(false) }
-    SensorPickerScanEffect(!preview && !changing && !afferFree && (requested || !state.scanning)) { visible ->
+    SensorPickerScanEffect(!preview && !changing && !afferFree && !sensorData && (requested || !state.scanning)) { visible ->
         if (visible && !requested) {
             requested = true
             onScan()
@@ -83,6 +85,7 @@ internal fun BikeDiscoveryPanel(
         val summary = when {
             preview -> "Exit model emulation to change services or scan."
             afferFree -> "Service scans are paused while AfferFree is in use."
+            sensorData -> "Service scans are paused while SensorData is in use."
             else -> state.message.ifBlank { "Checking installed services…" }
         }
         ServiceRow("Bike services", summary) {
@@ -90,12 +93,12 @@ internal fun BikeDiscoveryPanel(
                 OutlinedButton(onCancel, actionSize) { Text("Cancel scan") }
             } else if (state.reportAvailable) {
                 OutlinedButton(onExport, actionSize, enabled = !changing) {
-                    Text(if (preview || afferFree) "Export last report" else "Export report")
+                    Text(if (preview || afferFree || sensorData) "Export last report" else "Export report")
                 }
             }
         }
         if (state.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (!preview && !afferFree && verified.isNotEmpty()) {
+        if (!preview && !afferFree && !sensorData && verified.isNotEmpty()) {
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = inset) {
                 Column(Modifier.padding(vertical = 4.dp)) {
                     verified.forEachIndexed { index, result ->
@@ -263,7 +266,7 @@ private fun ConfirmServiceChange(
                 when (choice) {
                     BikeServiceChoice.Automatic -> Text(if (saved == null) "Grupetto will try Peloton’s services first."
                         else "Grupetto will forget your saved service and try Peloton’s services first.")
-                    BikeServiceChoice.AfferFree -> Text("Grupetto will stop Affernet and try the installed AfferFree app, then the built-in version.")
+                    BikeServiceChoice.AfferFree -> Text("Grupetto will try installed AfferFree, then the built-in version. On the original Bike, it may stop Affernet if sensor readings time out.")
                     else -> {
                         profile?.let { Text(it.endpoint.description()) }
                         Text("This service provides readings only. Trainer control and calibration are unavailable.")

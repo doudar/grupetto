@@ -21,7 +21,9 @@ import org.afferfree.protocol.V1Session
 import org.afferfree.protocol.V1Status
 
 internal sealed interface EquipmentEvent
-internal data class Waiting(val reason: String, val needsPermission: Boolean = false) : EquipmentEvent
+internal data class Waiting(
+    val reason: String, val needsPermission: Boolean = false, val failedSensorRound: Boolean = false,
+) : EquipmentEvent
 internal data class Reading(
     val watts: Float = 0f, val rpm: Float = 0f, val resistance: Int = 0,
     val speedTenths: Int = 0, val inclineTenths: Int = 0,
@@ -63,26 +65,28 @@ internal class AfferFreeReader(
     val events = flow {
         var retryMs = 1_000L
         while (currentCoroutineContext().isActive) {
+            var readingSensorData = false
             try {
-                readSession { retryMs = 1_000L }
+                readSession(onSensorData = { readingSensorData = true }) { retryMs = 1_000L }
                 break
             } catch (e: SecurityException) {
                 // Only UsbPermissionRequired confirms that Android can offer a grant.
                 emit(Waiting("USB access denied"))
             } catch (e: IOException) {
-                emit(Waiting(e.message ?: "Equipment connection lost", e is UsbPermissionRequired))
+                emit(Waiting(e.message ?: "Equipment connection lost", e is UsbPermissionRequired, readingSensorData))
             }
             withTimeoutOrNull(retryMs) { permissionResults.receive() }
             retryMs = (retryMs * 2).coerceAtMost(8_000L)
         }
     }
 
-    private suspend fun FlowCollector<EquipmentEvent>.readSession(connected: () -> Unit) {
+    private suspend fun FlowCollector<EquipmentEvent>.readSession(onSensorData: () -> Unit, connected: () -> Unit) {
         when (machine) {
             Machine.BIKE -> {
                 if (Build.VERSION.SDK_INT >= 24) {
                     sensorData?.invoke()?.use { link ->
                         runInterruptible { link.connect() }
+                        onSensorData()
                         readBike(connected, true) { runInterruptible { link.poll() } }
                         return
                     }

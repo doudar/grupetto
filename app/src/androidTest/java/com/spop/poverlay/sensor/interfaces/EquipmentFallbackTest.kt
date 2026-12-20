@@ -1,11 +1,15 @@
 package com.spop.poverlay.sensor.interfaces
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Messenger
 import android.os.Parcel
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,6 +30,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
@@ -34,6 +39,7 @@ import org.afferfree.AfferFreeReader
 import org.afferfree.AfferFreeService
 import org.afferfree.Machine
 import org.afferfree.Reading
+import org.afferfree.SensorDataTest
 import org.afferfree.UsbPermissionRequired
 import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
@@ -64,20 +70,35 @@ class EquipmentFallbackTest {
         putInt(AfferFree.RESISTANCE, 41)
     }
 
-    /** Only the test APK can receive real binds. Stops and the final hardware bind are intercepted. */
+    private enum class Passive { Available, Denied, Missing }
+
+    /** Only the test APK can receive real binds. Intercept the stock component even on a real Bike. */
     private inner class Fixture(val v1: String? = null, val legacy: Boolean = false, val plus: Boolean = false) :
         ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
         val calls = CopyOnWriteArrayList<String>()
         private val bound = ConcurrentHashMap<ServiceConnection, String>()
         @Volatile var listener: IMetricsListener? = null
         var builtIn: AfferFreeService.LocalBinder? = null
+        var passive = Passive.Available
+        val passiveConnected = CompletableDeferred<Unit>()
+        var managesAffernet = false
+        var installedBindFails = false
+        var silentUntilStop = false
         var stopDenied = false
+        private val silent get() = silentUntilStop && "stop Affernet" !in calls
+        private val stock = object : Binder() {
+            init { attachInterface(null, V1BikeService.Affernet.descriptor) }
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                calls += "unexpected passive transaction $code"
+                return false
+            }
+        }
         private val api = object : FixtureApi() {
             override fun getLatest(): Bundle? = null
             override fun subscribe(listener: IMetricsListener) {
                 calls += "subscribe"
                 this@Fixture.listener = listener
-                listener.onMetrics(sample())
+                if (!silent) listener.onMetrics(sample())
             }
             override fun unsubscribe(listener: IMetricsListener) {
                 calls += "unsubscribe"
@@ -88,8 +109,9 @@ class EquipmentFallbackTest {
 
         override fun bindService(intent: Intent, connection: ServiceConnection, flags: Int): Boolean {
             val kind = when (intent.action) {
-                V1BikeService.Affernet.action -> "Affernet"
-                V1BikeService.SensorData.action -> "SensorData"
+                V1BikeService.Affernet.action ->
+                    if (intent.component?.packageName == "com.spop.poverlay.test") "Affernet" else "passive"
+                V1BikeService.SensorData.action -> if (legacy && silent) "silent SensorData" else "SensorData"
                 com.spop.poverlay.sensor.v2.SERVICE_ACTION -> "Bike+"
                 com.spop.poverlay.sensor.tread.SERVICE_ACTION -> "Tread"
                 AfferFree.ACTION_EQUIPMENT -> "installed"
@@ -99,7 +121,25 @@ class EquipmentFallbackTest {
             calls += "bind $kind"
             bound[connection] = kind
             return when (kind) {
+                "passive" -> {
+                    assertEquals("com.onepeloton.affernetservice/.AffernetService", intent.component?.flattenToShortString())
+                    assertEquals(Context.BIND_AUTO_CREATE, flags)
+                    when (passive) {
+                        Passive.Missing -> return false
+                        Passive.Denied -> throw SecurityException("test restriction")
+                        Passive.Available -> {
+                            connection.onServiceConnected(intent.component, stock)
+                            passiveConnected.complete(Unit)
+                            true
+                        }
+                    }
+                }
                 "Affernet" -> if (v1 == null) false else super.bindService(intent.setAction(v1), connection, flags)
+                "silent SensorData" -> {
+                    val silentService = Messenger(Handler(Looper.getMainLooper()) { true })
+                    connection.onServiceConnected(intent.component, silentService.binder)
+                    true
+                }
                 "SensorData" -> legacy && super.bindService(intent, connection, flags)
                 "Bike+" -> plus && super.bindService(Intent("vendor.cycle.PLUS").setClassName(
                     "com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService"),
@@ -107,6 +147,7 @@ class EquipmentFallbackTest {
                 "Tread" -> false
                 "installed" -> {
                     assertEquals("org.afferfree", intent.`package`)
+                    if (installedBindFails) return false
                     connection.onServiceConnected(ComponentName("org.afferfree", "org.afferfree.BikeService"), api)
                     true
                 }
@@ -129,7 +170,8 @@ class EquipmentFallbackTest {
 
         override fun stopService(intent: Intent): Boolean {
             assertEquals("com.onepeloton.affernetservice/.AffernetService", intent.component?.flattenToShortString())
-            assertTrue("A previous reader is still bound: $bound", bound.isEmpty())
+            // The private service stays bound while its internal SensorData link retries.
+            assertTrue("A previous reader is still bound: $bound", bound.values.all { it == "built-in" })
             calls += "stop Affernet"
             if (stopDenied) throw SecurityException("test restriction")
             return false
@@ -146,7 +188,8 @@ class EquipmentFallbackTest {
                     listOf(candidate(V1BikeService.SensorData, "DiscoveryFixtureService"),
                         candidate(V1BikeService.Affernet, "InterfaceProbeFixtureService"))
                 },
-                installed = { if (installed) AfferFree.intent() else null })
+                installed = { if (installed) AfferFreeEndpoint(AfferFree.intent(), managesAffernet) else null },
+                internalBike = { !plus })
     }
 
     private suspend fun testSession(fixture: Fixture, forced: Boolean = false, installed: Boolean = true,
@@ -156,7 +199,7 @@ class EquipmentFallbackTest {
         val power = launch { sensor.power.collect() }
         val cadence = launch { sensor.cadence.collect() }
         try {
-            withTimeout(15_000) { check(sensor) }
+            withTimeout(20_000) { check(sensor) }
         } finally {
             power.cancelAndJoin()
             cadence.cancelAndJoin()
@@ -175,9 +218,9 @@ class EquipmentFallbackTest {
             checkNotNull(fixture.listener).onDisconnected()
             while ("release built-in" !in fixture.calls) delay(10)
         }
-        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData",
-            "stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed",
-            "stop Affernet", "bind built-in", "release built-in"), fixture.calls.toList())
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind SensorData", "release SensorData",
+            "bind installed", "subscribe", "unsubscribe", "release installed",
+            "bind built-in", "release built-in", "release passive"), fixture.calls.toList())
     }
 
     @Test fun silentAffernetFallsBackToSensorDataWithoutStoppingIt() = runBlocking {
@@ -193,8 +236,8 @@ class EquipmentFallbackTest {
             assertEquals(0, packet.getInt(AfferFree.RPM, -1))
             assertEquals(31, packet.getInt(AfferFree.RESISTANCE))
         }
-        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData"),
-            fixture.calls.toList())
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind SensorData",
+            "release SensorData", "release passive"), fixture.calls.toList())
     }
 
     @Test fun staleNativeSessionMovesToSensorDataAndClearsOldReadings() = runBlocking {
@@ -208,7 +251,18 @@ class EquipmentFallbackTest {
             assertEquals(250.5f, sensor.power.first { it > 0 })
             assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
         }
-        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData"),
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind SensorData",
+            "release SensorData", "release passive"), fixture.calls.toList())
+    }
+
+    @Test fun silentSensorDataReleasesBothBindingsBeforeRetryingWithoutPassive() = runBlocking {
+        val fixture = Fixture(legacy = true).apply { silentUntilStop = true }
+        testSession(fixture) { sensor ->
+            assertEquals(250.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
+        }
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind silent SensorData",
+            "release silent SensorData", "release passive", "stop Affernet", "bind SensorData", "release SensorData"),
             fixture.calls.toList())
     }
 
@@ -233,14 +287,109 @@ class EquipmentFallbackTest {
         assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
     }
 
-    @Test fun preferringAfferFreeBypassesNativeAndDeniedStopDoesNotPreventReading() = runBlocking {
-        val fixture = Fixture().apply { stopDenied = true }
+    @Test fun preferringAfferFreeKeepsOnePassiveBindingUntilTheLastReaderLeaves() = runBlocking {
+        val fixture = Fixture()
         testSession(fixture, forced = true) {
             assertEquals(197.5f, it.power.first())
             assertTrue(it.status.value.calibrationAvailable)
         }
-        assertEquals(listOf("stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed"),
+        assertEquals(listOf("bind passive", "bind installed", "subscribe", "unsubscribe", "release installed",
+            "release passive"), fixture.calls.toList())
+    }
+
+    @Test fun unavailablePassiveBindingDoesNotBlockAfferFreeOrTriggerAStop() = runBlocking {
+        for (result in listOf(Passive.Denied, Passive.Missing)) {
+            val fixture = Fixture().apply { passive = result }
+            testSession(fixture, forced = true) { assertEquals(197.5f, it.power.first()) }
+            assertEquals(listOf("bind passive", "release passive", "bind installed", "subscribe",
+                "unsubscribe", "release installed"), fixture.calls.toList())
+        }
+    }
+
+    @Test fun cancellingDuringTheAffernetProbeReleasesWithoutStoppingOrOpeningTheReader() = runBlocking {
+        val fixture = Fixture()
+        testSession(fixture, forced = true) { fixture.passiveConnected.await() }
+        assertEquals(listOf("bind passive", "release passive"), fixture.calls.toList())
+    }
+
+    @Test fun silentInstalledReaderRetriesOnceEvenWhenAndroidDeniesTheStop() = runBlocking {
+        val fixture = Fixture().apply { silentUntilStop = true; stopDenied = true }
+        testSession(fixture, forced = true) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+        }
+        assertEquals(listOf("bind passive", "bind installed", "subscribe", "unsubscribe", "release installed",
+            "release passive", "stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed"),
             fixture.calls.toList())
+    }
+
+    @Test fun standaloneManagingAffernetStartsWithoutAnotherOwner() = runBlocking {
+        for (forced in listOf(true, false)) {
+            val fixture = Fixture().apply { managesAffernet = true }
+            if (InstrumentationRegistry.getArguments().getString("managedAfferFree") == "true") {
+                // Optional cross-APK check with the matching standalone build installed.
+                assertTrue(installedAfferFree(fixture)?.managesAffernet == true)
+            }
+            testSession(fixture, forced = forced) { assertEquals(197.5f, it.power.first()) }
+            val native = if (forced) emptyList() else listOf("bind Affernet", "release Affernet")
+            assertEquals(native + listOf("bind installed", "subscribe", "unsubscribe", "release installed"),
+                fixture.calls.toList())
+        }
+    }
+
+    @Test fun unavailableManagedStandaloneFallsBackToProtectedSensorData() = runBlocking {
+        val fixture = Fixture(legacy = true).apply { managesAffernet = true; installedBindFails = true }
+        testSession(fixture) { sensor ->
+            assertEquals(250.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
+        }
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind installed", "release installed",
+            "bind passive", "bind SensorData", "release SensorData", "release passive"), fixture.calls.toList())
+    }
+
+    @Test fun managedStandaloneRecoversOnTheSameSubscriptionAfterADroppedRound() = runBlocking {
+        val fixture = Fixture().apply { managesAffernet = true }
+        testSession(fixture, forced = true) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            val listener = checkNotNull(fixture.listener)
+            listener.onDisconnected()
+            sensor.status.first { !it.connected && it.provider == EquipmentProvider.Installed }
+            assertEquals(0f, sensor.power.first { it == 0f })
+            listener.onMetrics(sample().apply { putLong(AfferFree.SEQUENCE, 2L) })
+            assertEquals(197.5f, sensor.power.first { it > 0f })
+        }
+        assertEquals(listOf("bind installed", "subscribe", "unsubscribe", "release installed"), fixture.calls.toList())
+    }
+
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 24)
+    fun builtInSensorDataRetriesAfterReleasingPassiveAndStoppingOnce() = runBlocking {
+        val fixture = Fixture()
+        val owner = SupervisorJob()
+        var attempts = 0
+        val reader = SensorDataTest.readerUntilStop {
+            ++attempts
+            "stop Affernet" in fixture.calls
+        }
+        fixture.builtIn = AfferFreeService.LocalBinder(CoroutineScope(owner), reader) { false }
+        try {
+            testSession(fixture, forced = true, installed = false) { sensor ->
+                assertEquals(219.5f, sensor.power.first())
+                assertEquals(3, attempts)
+            }
+        } finally {
+            owner.cancelAndJoin()
+        }
+        assertEquals(listOf("bind passive", "bind built-in", "release passive", "stop Affernet",
+            "release built-in"), fixture.calls.toList())
+    }
+
+    @Test fun failedStandaloneBindKeepsPassiveThroughBuiltInHandoff() = runBlocking {
+        val fixture = Fixture().apply { installedBindFails = true }
+        testSession(fixture, forced = true) {
+            while ("release built-in" !in fixture.calls) delay(10)
+        }
+        assertEquals(listOf("bind passive", "bind installed", "release installed", "bind built-in",
+            "release built-in", "release passive"), fixture.calls.toList())
     }
 
     @Test fun missingStandaloneAppGoesStraightToPrivateService() = runBlocking {
@@ -248,7 +397,8 @@ class EquipmentFallbackTest {
         testSession(fixture, forced = true, installed = false) {
             while ("release built-in" !in fixture.calls) delay(10)
         }
-        assertEquals(listOf("stop Affernet", "bind built-in", "release built-in"), fixture.calls.toList())
+        assertEquals(listOf("bind passive", "bind built-in", "release built-in", "release passive"),
+            fixture.calls.toList())
     }
 
     @Test fun captureRetainsOneAfferFreeReaderAndPairsRawWattsUntilDisconnect() = runBlocking {
@@ -268,7 +418,7 @@ class EquipmentFallbackTest {
         val pedals = MutableStateFlow<ExternalPowerReading?>(null)
         lateinit var capture: BikeCalibrationManager
         val sensor = EquipmentSensorInterface(fixture, CoroutineScope(owner), Machine.BIKE, false,
-            installed = { AfferFree.intent() }, powerCalibration = model,
+            installed = { AfferFreeEndpoint(AfferFree.intent()) }, internalBike = { true }, powerCalibration = model,
             onCalibrationLost = { withContext(Dispatchers.Main) { capture.stopIfCollecting() } })
         capture = BikeCalibrationManager(context, pedals, false, model) { sensor }
         val point = CalibrationSample(675.0, 70.0, 200.0, 220.0, 1)
@@ -395,7 +545,7 @@ class EquipmentFallbackTest {
         val client = InstalledAfferFree(Machine.PLUS, service)
         assertFalse(client.setResistance(10))
         val readings = withTimeout(3_000) {
-            client.readings.onEach { assertTrue(client.setResistance(it.resistance)) }.take(2).toList()
+            client.events.filterIsInstance<Reading>().onEach { assertTrue(client.setResistance(it.resistance)) }.take(2).toList()
         }
         assertEquals(listOf(38, 39), readings.map { it.resistance })
         assertFalse(client.setResistance(40))

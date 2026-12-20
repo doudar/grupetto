@@ -57,16 +57,16 @@ class BikeServiceDiscovery internal constructor(
     }
 
     // A probe can start the service that just released the serial port. Finish unbinding
-    // before either AfferFree reader takes over, even in automatic mode.
-    private var afferFreeActive = false
-    internal suspend fun setAfferFreeActive(active: Boolean) = withContext(Dispatchers.Main.immediate) {
-        afferFreeActive = active
+    // before SensorData or either AfferFree reader takes over, even in automatic mode.
+    private var scansPaused = false
+    internal suspend fun pauseScans(active: Boolean) = withContext(Dispatchers.Main.immediate) {
+        scansPaused = active
         if (active) scanJob?.cancelAndJoin()
     }
 
     // Set the flag on the UI thread before launching so repeated visits cannot overlap.
     internal fun scan(sensor: SensorInterface? = null, status: StateFlow<EquipmentStatus?> = manualStatus) {
-        if (useAfferFree || afferFreeActive || mutableState.value.scanning) return
+        if (useAfferFree || scansPaused || mutableState.value.scanning) return
         mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…",
             serviceCount = 0, results = emptyList(), notes = emptyList())
         scanJob = scope.launch(start = CoroutineStart.ATOMIC) { runScan(sensor, status) }

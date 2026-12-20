@@ -102,6 +102,13 @@ class BikeDiscoveryPanelTest {
         assertEquals(1, exports)
     }
 
+    @Test fun sensorDataDoesNotStartACompetingProbe() {
+        status.value = EquipmentStatus("SensorData connected", connected = true, provider = EquipmentProvider.SensorData)
+        showPanel()
+        compose.onNodeWithText("Service scans are paused while SensorData is in use.").performScrollTo().assertIsDisplayed()
+        assertEquals(0, scans)
+    }
+
     @Test fun automaticFallbackPausesProbesAndCanRequestUsbOrRetry() {
         status.value = EquipmentStatus("Built-in AfferFree · USB access required", usbPermissionFor = Machine.PLUS,
             provider = EquipmentProvider.BuiltIn)
