@@ -423,6 +423,7 @@ class ConfigurationViewModel(
         if (isPreview) return
         if (antPlusTxEnabled.value && antPlusSupported) antPlusServer.start()
         else antPlusServer.stop()
+        syncHeadlessTransportService()
     }
     fun onDirConEnabledClicked(isChecked: Boolean) {
         configurationRepository.setDirConEnabled(isChecked)
@@ -458,6 +459,19 @@ class ConfigurationViewModel(
             bleServer.stop()
             bleServer.setDirConTransportEnabled(dirConEnabled.value)
         }
+        syncHeadlessTransportService()
+    }
+
+    private fun syncHeadlessTransportService() {
+        if (isPreview) return
+        OutboundTransportService.sync(
+            context = getApplication(),
+            bleActive = bleTxEnabled.value && hasBluetoothPermissions(),
+            dirConEnabled = dirConEnabled.value,
+            antActive = antPlusTxEnabled.value && antPlusSupported,
+            overlayRunning = isOverlayRunning.value,
+            isEmulated = emulatedModel != null,
+        )
     }
 
     private fun getRequiredBluetoothPermissions(): Array<String> {
@@ -613,6 +627,8 @@ class ConfigurationViewModel(
                 getApplication(),
                 Intent(getApplication(), OverlayService::class.java)
             )
+        } else {
+            syncHeadlessTransportService()
         }
     }
 
