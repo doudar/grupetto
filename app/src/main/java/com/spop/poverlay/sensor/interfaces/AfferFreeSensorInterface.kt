@@ -2,10 +2,10 @@ package com.spop.poverlay.sensor.interfaces
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
-import com.spop.poverlay.sensor.discovery.readBikeDescriptor
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.tread.inclinePercentFromRaw
@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import org.afferfree.Machine
 import org.afferfree.Reading
+import org.afferfree.Waiting
 import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
 import org.afferfree.client.IMetricsListener
@@ -39,10 +40,14 @@ internal fun directMachine(platform: String?, attached: () -> Machine): Machine 
     }
 }
 
-/** Only the equipment API and the earlier USB-only API have the direct-reader contract. */
-internal fun installedAfferFree(context: Context): Intent? =
-    listOf(AfferFree.intent(), AfferFree.usbIntent()).firstOrNull {
-        context.packageManager.resolveService(it, 0)?.serviceInfo?.exported == true
+internal data class AfferFreeEndpoint(val intent: Intent, val managesAffernet: Boolean = false)
+
+/** Newer standalone readers own the passive binding. A second owner would block their stop fallback. */
+internal fun installedAfferFree(context: Context): AfferFreeEndpoint? =
+    listOf(AfferFree.intent(), AfferFree.usbIntent()).firstNotNullOfOrNull { intent ->
+        val service = context.packageManager.resolveService(intent, PackageManager.GET_META_DATA)?.serviceInfo
+        if (service?.exported != true) null else AfferFreeEndpoint(intent,
+            service.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true)
     }
 
 internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
@@ -73,15 +78,20 @@ internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
 }
 
 /** One subscription. Drop stale, repeated or mismatched callbacks before they can keep a ride alive. */
-internal class InstalledAfferFree(private val machine: Machine, private val binder: IBinder) {
+internal class InstalledAfferFree(
+    private val machine: Machine, private val binder: IBinder, private val managesAffernet: Boolean = false,
+) {
     private val service = IAfferFree.Stub.asInterface(binder)
     @Volatile private var received = -1L
 
-    private val packets = callbackFlow<Bundle> {
-        check(readBikeDescriptor(binder) == IAfferFree.DESCRIPTOR) { "Unexpected AfferFree interface" }
+    private val packets = callbackFlow<Bundle?> {
         val listener = object : IMetricsListener.Stub() {
             override fun onMetrics(sample: Bundle?) { if (sample != null) trySend(sample) }
-            override fun onDisconnected() { close(IOException("AfferFree disconnected")) }
+            override fun onDisconnected() {
+                // A managed serial reader signals offline on the first dropped round and
+                // retries on this same subscription. Binder death remains terminal.
+                if (managesAffernet) trySend(null) else close(IOException("AfferFree disconnected"))
+            }
         }
         val death = IBinder.DeathRecipient { close(IOException("AfferFree stopped")) }
         binder.linkToDeath(death, 0)
@@ -96,7 +106,13 @@ internal class InstalledAfferFree(private val machine: Machine, private val bind
     }.buffer(32, BufferOverflow.DROP_OLDEST)
 
     private var lastSequence = -1L
-    val readings = packets.mapNotNull { sample ->
+    val events = packets.mapNotNull { sample ->
+        if (sample == null) {
+            // Repeated offline notices must not extend the no-reading deadline.
+            if (received < 0) return@mapNotNull null
+            received = -1L
+            return@mapNotNull Waiting("Waiting for Bike readings")
+        }
         val sequence = sample.getLong(AfferFree.SEQUENCE, -1)
         if (sequence <= lastSequence) return@mapNotNull null
         equipmentReading(machine, sample)?.also {

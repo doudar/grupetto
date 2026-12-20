@@ -43,6 +43,15 @@ internal fun attachedMachine(context: Context): Machine = try {
 internal fun isOriginalBike(model: String) =
     Build.VERSION.SDK_INT >= 24 && SensorDataLink.supports(model)
 
+/** A permitted FTDI adapter takes priority over the internal port. */
+internal fun usesInternalBikeSensor(context: Context): Boolean = try {
+    isOriginalBike(Build.MODEL) && context.usb()?.let { UsbPort.find(it) } == null
+} catch (_: SecurityException) {
+    false
+} catch (_: IOException) {
+    false
+}
+
 private class EquipmentSource(private val context: Context, private val machine: Machine) {
     private val manager by lazy { context.usb() ?: throw IOException("USB host unavailable") }
 
@@ -56,16 +65,12 @@ private class EquipmentSource(private val context: Context, private val machine:
     }
 
     fun sensorData(): SensorDataLink? {
-        if (Build.VERSION.SDK_INT < 24 || !SensorDataLink.supports(Build.MODEL)) return null
-        // A deliberately selected FTDI adapter takes precedence. Unrelated, ungranted
-        // adapters must not prevent the tablet from using its internal serial reader.
-        val usb = context.usb()
-        if (usb != null && UsbPort.find(usb) != null) return null
+        if (Build.VERSION.SDK_INT < 24 || !usesInternalBikeSensor(context)) return null
         if (!context.getSystemService(UserManager::class.java).isUserUnlocked) {
             throw IOException("Unlock the tablet to use Bike SensorData")
         }
         if (!SensorDataLink.available(context)) {
-            if (usb?.controller() != null) throw UsbPermissionRequired()
+            if (context.usb()?.controller() != null) throw UsbPermissionRequired()
             throw IOException("Bike SensorData unavailable")
         }
         return SensorDataLink(context.applicationContext)

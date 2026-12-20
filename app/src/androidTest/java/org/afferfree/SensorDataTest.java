@@ -35,6 +35,13 @@ public class SensorDataTest {
         TIME_OUT, SILENT, WRONG_CHECKSUM, MISMATCH, REJECT, DENIED, WRONG_BINDER, DIED
     }
 
+    /** Run the embedded reader through its real Messenger path without touching the tablet. */
+    public static AfferFreeReader readerUntilStop(java.util.function.BooleanSupplier stopped) {
+        return new AfferFreeReader(Machine.BIKE,
+                () -> new SensorDataLink(new Fake(stopped.getAsBoolean() ? Mode.GOOD : Mode.TIME_OUT)),
+                () -> { throw new AssertionError("Unexpected USB open"); });
+    }
+
     /** Simulate Android's binding lifecycle and the real asynchronous Messenger reply contract. */
     private static final class Fake extends ContextWrapper {
         final Mode mode;

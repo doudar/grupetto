@@ -2,18 +2,24 @@
 
 Open **Advanced settings → Diagnostics**. **Current service** shows the
 reader, its connection status and how it was selected. With automatic
-selection, the original Bike tries these sources in order.
+selection, the original Bike normally tries these sources in order.
 
 1. **Affernet** uses the Bike callback interface.
 2. **SensorData** requests cadence, power and resistance from the Bike’s Android sensor service.
 3. **Installed AfferFree** subscribes to the standalone app’s equipment API.
 4. **Built-in AfferFree** runs inside Grupetto and needs no additional APK.
 
-Bike+ and Tread skip the original Bike’s SensorData step. Each reader must
-deliver live telemetry. A missing provider, denied bind, incompatible Binder,
-startup timeout or stalled stream advances to the next reader. Zero watts and
-zero cadence are valid. The last reader retries with a delay of up to eight
-seconds. A new session starts at the top of the selected list.
+An installed AfferFree service that advertises `org.afferfree.MANAGES_AFFERNET`
+can already be reading the port after boot. In that case, Grupetto swaps
+steps 2 and 3 and lets the installed service manage Affernet while subscribed.
+If it fails, Grupetto can still try SensorData and the built-in reader.
+Bike+ and Tread skip the original Bike’s SensorData step.
+
+Each reader must deliver live telemetry. Zero watts and zero cadence are valid.
+Grupetto advances if a provider is missing, denies access, has an incompatible
+interface or stays silent after the retry described below. The last reader
+retries with a delay of up to eight seconds. A new session starts at the top
+of the selected list.
 
 AfferFree is an open-source alternative to Affernet, Peloton’s service for
 bike data. Choose **Use AfferFree** to start with installed AfferFree and
@@ -55,16 +61,36 @@ Disconnecting disarms trainer control. Reconnecting never replays a target.
 
 ### Releasing Affernet
 
-Before either AfferFree reader connects, Grupetto releases its previous
-binding and requests that Android stop the stock Affernet service. On Android
-13 and earlier it also requests cleanup of that package’s background process.
+On some original Bikes, [Peloton Home reconnects to Affernet about every
+30 seconds](https://github.com/doudar/AfferFree/issues/3). Each time Android
+recreates the service, its startup probe can interrupt SensorData.
+
+For internal sensor readings, Grupetto tries to keep one connection to stock
+Affernet open without registering a callback. It allows two seconds for the
+initial probe. SensorData can still work if Android denies that connection.
+The last consumer leaving the shared session releases it.
+
+- Direct SensorData has five seconds to produce its first complete reading
+  and six seconds between readings. Older installed AfferFree readers have
+  ten seconds. On timeout, Grupetto releases both connections, asks Android
+  to stop Affernet once and retries the same reader.
+- Built-in AfferFree retries a missed sensor round. After two consecutive
+  failed rounds it releases the passive connection and requests the same
+  stop if Grupetto has not already requested it this session.
+- [Standalone AfferFree with passive binding](https://github.com/doudar/AfferFree/pull/4)
+  handles its own retries. Grupetto clears stale readings on disconnect and
+  allows up to 15 seconds for readings to resume on the same subscription.
+
+Bike+ and Tread still request a stop before trying either AfferFree reader.
+When Android accepts Grupetto’s stop request on Android 13 or earlier,
+Grupetto also requests cleanup of that package’s background process.
 A protected system process can remain cached after the service has stopped.
 Other apps bound to Affernet can keep the service running. If readings time
 out, close other apps using the Bike and retry. An administrator can also use
 `adb shell am force-stop com.onepeloton.affernetservice` while the Bike is idle.
 
 Automatic selection leaves a working Affernet or SensorData connection alone.
-Grupetto pauses service scans while using AfferFree. On an original Bike,
+Grupetto pauses service scans while using SensorData or AfferFree. On an original Bike,
 both AfferFree readers keep the flywheel estimate and
 [Grupetto power calibration](grupetto-power-calibration.md#using-afferfree)
 available. Experimental board setup still requires native Affernet.
