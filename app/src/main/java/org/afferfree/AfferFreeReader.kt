@@ -13,6 +13,7 @@ import org.afferfree.protocol.Prism
 import org.afferfree.protocol.Titan
 import org.afferfree.protocol.Transport
 import org.afferfree.protocol.TreadSession
+import org.afferfree.protocol.TreadStatus
 import org.afferfree.protocol.V1
 import org.afferfree.protocol.V1Session
 import org.afferfree.protocol.V1Status
@@ -23,6 +24,8 @@ internal data class Reading(
     val watts: Float = 0f, val rpm: Float = 0f, val resistance: Int = 0,
     val speedTenths: Int = 0, val inclineTenths: Int = 0,
     val sensorData: Boolean = false,
+    val actualResistance: Int = resistance, val motorPosition: Int? = null,
+    val targetWatts: Int? = null, val adc: Int? = null, val tread: TreadStatus? = null,
 ) : EquipmentEvent
 
 internal class UsbPermissionRequired : IOException("USB access required")
@@ -86,7 +89,9 @@ internal class AfferFreeReader(
                         val sample = session.poll()
                         connected()
                         // Grupetto uses target resistance for its knob and command feedback.
-                        emit(Reading(sample.powerRaw / 100f, sample.rpm.toFloat(), sample.target))
+                        emit(Reading(sample.powerRaw / 100f, sample.rpm.toFloat(), sample.target,
+                            actualResistance = sample.resistance, motorPosition = sample.position,
+                            targetWatts = sample.targetWatts))
                         delay(Titan.INTERVAL_MS.toLong())
                     }
                 } finally {
@@ -98,7 +103,7 @@ internal class AfferFreeReader(
                 while (currentCoroutineContext().isActive) {
                     val sample = session.poll()
                     connected()
-                    emit(Reading(speedTenths = sample.speed, inclineTenths = sample.incline))
+                    emit(Reading(speedTenths = sample.speed, inclineTenths = sample.incline, tread = sample))
                     delay(Prism.INTERVAL_MS.toLong())
                 }
             }
@@ -113,7 +118,7 @@ internal class AfferFreeReader(
             val sample = poll()
             connected()
             emit(Reading(sample.powerRaw / 100f, sample.rpm.toFloat(), sample.resistance,
-                sensorData = viaSensorData))
+                sensorData = viaSensorData, adc = sample.adc.takeIf { it >= 0 }))
             delay(V1.INTERVAL_MS.toLong())
         }
     }

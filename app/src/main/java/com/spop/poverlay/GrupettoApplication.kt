@@ -8,6 +8,7 @@ import com.spop.poverlay.antplus.AntPlusServer
 import com.spop.poverlay.ble.BleServer
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
+import com.spop.poverlay.sensor.interfaces.LiveEquipment
 import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.interfaces.DummySensorInterface
 import com.spop.poverlay.sensor.interfaces.SensorInterface
@@ -40,8 +41,13 @@ class GrupettoApplication : Application() {
     // Use one detection result for both Bluetooth and every overlay instance.
     val sensorSelection by lazy { selectSensorForCurrentDevice(this) }
     val bikeServiceDiscovery by lazy { com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this) }
-    internal var equipment: EquipmentSensorInterface? = null
+    internal var liveEquipment: LiveEquipment? = null
         private set
+    internal val equipment get() = liveEquipment as? EquipmentSensorInterface
+    // Titan and G700 share a native control interface. Only Bike+ supports these external controls.
+    internal val bikePlusTrainer get() = equipment?.bikeControl?.takeUnless {
+        com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)
+    }
     lateinit var sensorInterface: SensorInterface
         private set
 
@@ -82,16 +88,12 @@ class GrupettoApplication : Application() {
             equipment?.status?.value?.calibrationAvailable == true
         }
         val bike = createSensorInterface()
+        liveEquipment = bike as? LiveEquipment
         sensorInterface = if (emulatedModel == null) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
             bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
         ) else bike
         bleServer = BleServer(this, bluetoothManager, sensorInterface)
-        // The native control interface supports both Titan and G700. Only Bike+ advertises FE-C.
-        val trainer = bike.bikeControl.takeIf {
-            bike is EquipmentSensorInterface &&
-                !com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)
-        }
-        antPlusServer = AntPlusServer(this, sensorInterface, fitnessControl = trainer)
+        antPlusServer = AntPlusServer(this, sensorInterface, fitnessControl = bikePlusTrainer)
     }
 
     private fun createSensorInterface(): SensorInterface {
@@ -130,6 +132,6 @@ class GrupettoApplication : Application() {
                 boardCalibration.state.first { !it.active && !it.busy }
                 withContext(Dispatchers.Main.immediate) { bikeCalibration.stopIfCollecting() }
             }
-        ).also { equipment = it }
+        )
     }
 }

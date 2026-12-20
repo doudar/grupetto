@@ -5,6 +5,8 @@ import android.os.IBinder
 import com.spop.poverlay.sensor.withBikeService
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.LiveEquipment
+import com.spop.poverlay.sensor.interfaces.equipmentFrames
 import com.spop.poverlay.sensor.v1legacy.SensorDataSensor
 import com.spop.poverlay.sensor.v1new.V1NewCombinedSensor
 import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
@@ -79,7 +81,7 @@ class DiscoveredBikeSensorInterface internal constructor(
     private val context: Context,
     private val profile: BikeServiceProfile,
     private val status: (EquipmentStatus) -> Unit,
-) : SensorInterface {
+) : LiveEquipment {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     fun stop() = scope.cancel()
     private val sensor = flow<SensorInterface?> {
@@ -114,6 +116,7 @@ class DiscoveredBikeSensorInterface internal constructor(
         }
         if (verified) emit(null)
     }.shareIn(scope, SharingStarted.WhileSubscribed(1_000, replayExpirationMillis = 0), 1)
+    override val frames = sensor.equipmentFrames()
     override val power = sensor.flatMapLatest { it?.power ?: flowOf(0f) }
     override val cadence = sensor.flatMapLatest { it?.cadence ?: flowOf(0f) }
     override val resistance = sensor.flatMapLatest { it?.resistance ?: flowOf(0f) }

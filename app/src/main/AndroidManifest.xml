@@ -4,6 +4,15 @@
 
     <uses-permission android:name="onepeloton.permission.ACCESS_SENSOR_SERVICE" />
     <uses-permission android:name="org.afferfree.permission.BIKE" />
+    <!-- Standalone owns org.afferfree.permission.BIKE. Both APKs can be installed together. -->
+    <permission android:name="${applicationId}.permission.AFFERFREE"
+        android:label="@string/afferfree_read_label"
+        android:description="@string/afferfree_read_description"
+        android:protectionLevel="normal" />
+    <permission android:name="${applicationId}.permission.CONTROL_BIKE_RESISTANCE"
+        android:label="@string/afferfree_control_label"
+        android:description="@string/afferfree_control_description"
+        android:protectionLevel="dangerous" />
     <!-- Android 14 restricts this API to the caller's own package. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" android:maxSdkVersion="33" />
     <!-- Optional developer grants from OpenPelo/ADB; normal telemetry works without them. -->
@@ -126,6 +135,15 @@
         </service>
 
         <service android:name="org.afferfree.AfferFreeService" android:exported="false" />
+        <service android:name=".sensor.afferfree.AfferFreeProviderService"
+            android:exported="true"
+            android:permission="${applicationId}.permission.AFFERFREE">
+            <intent-filter>
+                <action android:name="org.afferfree.client.EQUIPMENT" />
+                <action android:name="org.afferfree.client.USB" />
+                <action android:name="org.afferfree.client.IAfferFree" />
+            </intent-filter>
+        </service>
 
         <service android:name=".calibration.CalibrationCaptureService" android:exported="false"
             android:foregroundServiceType="connectedDevice" />

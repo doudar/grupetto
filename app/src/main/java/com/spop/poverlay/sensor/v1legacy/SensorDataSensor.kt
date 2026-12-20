@@ -1,7 +1,10 @@
 package com.spop.poverlay.sensor.v1legacy
 
 import android.os.IBinder
-import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.EquipmentReader
+import com.spop.poverlay.sensor.interfaces.bikeFrame
+import kotlin.math.roundToInt
+import org.afferfree.client.AfferFree
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -9,7 +12,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 
-internal class SensorDataSensor(binder: IBinder) : SensorInterface, AutoCloseable {
+internal class SensorDataSensor(binder: IBinder) : EquipmentReader(), AutoCloseable {
     private val client = SensorDataClient(binder)
     private fun readings() = MutableSharedFlow<Float>(
         replay = 1, extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -34,6 +37,7 @@ internal class SensorDataSensor(binder: IBinder) : SensorInterface, AutoCloseabl
                 mutableCadence.emit(cadence)
                 mutablePower.emit(power)
                 mutableResistance.emit(resistance)
+                publishFrame { bikeFrame(AfferFree.SENSOR_DATA, power, cadence.roundToInt(), resistance.roundToInt()) }
             }
             delay(100)
         }

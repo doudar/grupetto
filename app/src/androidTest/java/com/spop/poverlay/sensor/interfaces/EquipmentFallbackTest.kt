@@ -33,6 +33,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EquipmentFallbackTest {
+    private abstract class FixtureApi : IAfferFree.Stub() {
+        override fun getConnectionError(): String? = null
+        override fun setTargetPower(watts: Int) = fail()
+        override fun stopTargetPower() = fail()
+        override fun setMotorPosition(position: Int) = fail()
+        override fun homeMotor() = fail()
+        override fun calibrateBike() = fail()
+        override fun setSpeed(tenthsMph: Int) = fail()
+        override fun setIncline(tenthsPercent: Int) = fail()
+        override fun stopBelt() = fail()
+    }
+
     private fun sample() = Bundle().apply {
         putString(AfferFree.MACHINE, AfferFree.BIKE)
         putString(AfferFree.SOURCE, AfferFree.SENSOR_DATA)
@@ -50,7 +62,7 @@ class EquipmentFallbackTest {
         private val bound = ConcurrentHashMap<ServiceConnection, String>()
         @Volatile var listener: IMetricsListener? = null
         var stopDenied = false
-        private val api = object : IAfferFree.Stub() {
+        private val api = object : FixtureApi() {
             override fun getLatest(): Bundle? = null
             override fun subscribe(listener: IMetricsListener) {
                 calls += "subscribe"
@@ -162,6 +174,11 @@ class EquipmentFallbackTest {
             assertEquals(V1BikeService.SensorData.action, sensor.status.value.profile?.endpoint?.action)
             assertEquals("com.spop.poverlay.test", sensor.status.value.profile?.endpoint?.packageName)
             assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
+            val packet = checkNotNull(sensor.frames.first())
+            assertEquals(AfferFree.SENSOR_DATA, packet.getString(AfferFree.SOURCE))
+            assertEquals(250.5, packet.getDouble(AfferFree.WATTS), 0.0)
+            assertEquals(0, packet.getInt(AfferFree.RPM, -1))
+            assertEquals(31, packet.getInt(AfferFree.RESISTANCE))
         }
         assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData"),
             fixture.calls.toList())
@@ -238,7 +255,7 @@ class EquipmentFallbackTest {
 
     @Test fun installedBikePlusDiscardsDuplicateSamplesAndRejectsWritesAfterRelease() = runBlocking {
         val writes = mutableListOf<Int>()
-        val service = object : IAfferFree.Stub() {
+        val service = object : FixtureApi() {
             override fun getLatest(): Bundle? = null
             override fun subscribe(listener: IMetricsListener) {
                 for ((sequence, level) in listOf(1L to 38, 1L to 60, 2L to 39)) {

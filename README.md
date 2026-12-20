@@ -37,6 +37,10 @@ automatically checks installed services and lists the ones that provide bike
 readings. **Export report** opens Android’s file picker. See
 [connection details and troubleshooting](docs/bike-service-discovery.md#built-in-afferfree).
 
+When standalone AfferFree is unavailable, other Android apps can
+[bind to Grupetto](docs/afferfree-provider.md) for live equipment metrics and
+request Bike+ resistance with the rider's permission.
+
 ***Note: This project is wholly unaffiliated with Peloton. Please do not approach them for support
 with this app. It relies on undocumented interfaces that are subject to change with any update.***
 

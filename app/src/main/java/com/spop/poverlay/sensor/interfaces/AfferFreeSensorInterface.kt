@@ -108,11 +108,27 @@ internal class InstalledAfferFree(private val machine: Machine, private val bind
 }
 
 /** Both AfferFree implementations already supply complete, coherent measurements. */
-internal class AfferFreeSensorInterface(machine: Machine) : SensorInterface {
+internal class AfferFreeSensorInterface(private val machine: Machine, private val share: Boolean) : EquipmentReader() {
     override val deviceType = if (machine == Machine.TREAD) DeviceType.Tread else DeviceType.Bike
     private val readings = MutableSharedFlow<Reading>(replay = 1, extraBufferCapacity = 32,
         onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    fun publish(sample: Reading) { readings.tryEmit(sample) }
+    fun publish(sample: Reading) {
+        readings.tryEmit(sample)
+        // Never relay a standalone service back out to another client.
+        if (!share) return
+        publishFrame {
+            val tread = sample.tread
+            if (tread != null) {
+                treadFrame(AfferFree.USB, tread.speed, tread.incline, tread.targetSpeed, tread.targetIncline,
+                    tread.maxSpeed, tread.maxIncline, tread.rpm, tread.key, tread.person)
+            } else {
+                bikeFrame(if (sample.sensorData) AfferFree.SENSOR_DATA else AfferFree.USB,
+                    sample.watts, sample.rpm.roundToInt(), sample.actualResistance,
+                    sample.resistance.takeIf { machine == Machine.PLUS }, sample.motorPosition,
+                    sample.targetWatts, sample.adc)
+            }
+        }
+    }
 
     override val power = if (deviceType == DeviceType.Tread) readings.map {
         treadPower(mphFromRaw(it.speedTenths), inclinePercentFromRaw(it.inclineTenths))

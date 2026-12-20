@@ -55,7 +55,7 @@ internal class EquipmentSensorInterface(
     private val installed: () -> Intent? = { installedAfferFree(context) },
     private val onAfferFree: suspend (Boolean) -> Unit = {},
     private val onCalibrationLost: suspend () -> Unit = {},
-) : SensorInterface {
+) : LiveEquipment {
     override val deviceType = if (machine == Machine.TREAD || native == SensorSelection.Tread)
         DeviceType.Tread else DeviceType.Bike
     private val diagnostics = BikeServiceDiagnostics(context)
@@ -202,7 +202,7 @@ internal class EquipmentSensorInterface(
 
         private suspend fun readDirect(provider: EquipmentProvider, events: Flow<EquipmentEvent>,
             write: (Int) -> Boolean) {
-            val sensor = AfferFreeSensorInterface(machine)
+            val sensor = AfferFreeSensorInterface(machine, share = provider == EquipmentProvider.BuiltIn)
             events.collect { event ->
                 when (event) {
                     is Waiting -> {
@@ -270,6 +270,7 @@ internal class EquipmentSensorInterface(
     }
 
     // Clear stale output once on a disconnect. Reset the spike filter at every provider change.
+    override val frames = active.equipmentFrames()
     override val power = active.flatMapLatest { it?.power ?: flowOf(0f) }
     override val nativePower = active.flatMapLatest { it?.nativePower ?: flowOf(0f) }
     override val displayPower = active.flatMapLatest { it?.displayPower ?: flowOf(PowerDisplay(0f)) }

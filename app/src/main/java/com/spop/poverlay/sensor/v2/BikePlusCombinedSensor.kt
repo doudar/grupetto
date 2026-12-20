@@ -4,7 +4,9 @@ import android.os.IBinder
 import android.os.Parcel
 import com.spop.poverlay.control.BikeSample
 import com.spop.poverlay.sensor.readBikeCoreData
-import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.sensor.interfaces.EquipmentReader
+import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
+import com.spop.poverlay.sensor.interfaces.bikeFrame
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -38,7 +40,7 @@ class ConsecutiveErrorCounter(private val limit: Int = 5) {
 class BikePlusCombinedSensor(
     private val binder: IBinder,
     private val onSample: (BikeSample?) -> Unit = {}
-) : SensorInterface {
+) : EquipmentReader() {
 
     /** ITitanInterface transaction from dwj300's PR #50. */
     fun setResistance(resistance: Int): Boolean =
@@ -89,7 +91,7 @@ class BikePlusCombinedSensor(
                         publish(BikeSample(
                             bikeData.power.toFloat() / 100f, bikeData.rpm.toFloat(),
                             bikeData.targetResistance, android.os.SystemClock.elapsedRealtime()
-                        ))
+                        ), bikeData.currentResistance, bikeData.motorPosition)
 
                         errorCounter.reset()
                     } catch (e: Exception) {
@@ -117,12 +119,16 @@ class BikePlusCombinedSensor(
 
     // An in-flight Binder read may return after the next provider has taken over. Neither
     // its sample nor the old thread's final disconnect may reach the shared trainer then.
-    @Synchronized private fun publish(sample: BikeSample) {
+    @Synchronized private fun publish(sample: BikeSample, actual: Int, position: Long) {
         if (!threadRunning.get()) return
         mutablePower.tryEmit(sample.power)
         mutableCadence.tryEmit(sample.cadence)
         mutableResistance.tryEmit(sample.resistance.toFloat())
         onSample(sample)
+        publishFrame {
+            bikeFrame(NATIVE_SOURCE, sample.power, sample.cadence.toInt(), actual,
+                sample.resistance, position.toInt(), received = sample.timestamp)
+        }
     }
 
     @Synchronized fun stop() {
