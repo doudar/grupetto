@@ -19,6 +19,8 @@ interface SensorInterface {
     val usesExternalPower: Flow<Boolean> get() = flowOf(false)
     val cadence: Flow<Float>
     val resistance: Flow<Float>
+    /** Elapsed-realtime deadline for repeating the last transmitted metrics during a short gap. */
+    val holdReadingsUntilMs: Long get() = 0L
     val speed
         get() = power.map(::calculateSpeedFromPelotonV1Power)
 

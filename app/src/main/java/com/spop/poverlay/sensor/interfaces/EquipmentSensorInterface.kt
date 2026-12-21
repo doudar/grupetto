@@ -17,6 +17,7 @@ import com.spop.poverlay.sensor.discovery.BikeServiceProfile
 import com.spop.poverlay.sensor.discovery.firstBikeSample
 import com.spop.poverlay.sensor.discovery.monitorBikeFrames
 import com.spop.poverlay.sensor.discovery.readBikeDescriptor
+import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.v1new.V1BikeService
 import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
@@ -29,6 +30,8 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.afferfree.AfferFreeService
 import org.afferfree.EquipmentEvent
 import org.afferfree.Machine
@@ -39,6 +42,7 @@ import org.afferfree.client.IAfferFree
 import org.afferfree.usesInternalBikeSensor
 
 private const val AFFERNET = "com.onepeloton.affernetservice"
+private const val SENSOR_DATA_HOLD_MS = 3_000L
 private fun stockAffernet() = Intent().setClassName(AFFERNET, "$AFFERNET.AffernetService")
 
 private class MissingBikeReadings(cause: TimeoutCancellationException) : Exception("telemetry timed out", cause)
@@ -88,6 +92,8 @@ internal class EquipmentSensorInterface(
     private val idle = EquipmentStatus("Waiting for equipment")
     private val mutableStatus = MutableStateFlow(idle)
     val status = mutableStatus.asStateFlow()
+    @Volatile override var holdReadingsUntilMs: Long = 0L
+        private set
     @Volatile private var local: AfferFreeService.LocalBinder? = null
     @Volatile private var writer: ((Int) -> Boolean)? = null
     override val bikeControl = if (controlSupported && (machine == Machine.PLUS || native == SensorSelection.BikePlus))
@@ -340,29 +346,72 @@ internal class EquipmentSensorInterface(
         }
 
         private suspend fun readDirect(provider: EquipmentProvider, events: Flow<EquipmentEvent>,
-            write: (Int) -> Boolean) {
+            write: (Int) -> Boolean) = coroutineScope {
             val sensor = AfferFreeSensorInterface(machine, share = provider == EquipmentProvider.BuiltIn)
             val originalBike = machine == Machine.BIKE
             var failedRounds = 0
-            events.collect { event ->
+            val lock = Mutex()
+            var expiry: Job? = null
+            var pending: Waiting?
+
+            suspend fun showWaiting(event: Waiting) {
+                clear()
+                mutableStatus.value = EquipmentStatus("${provider.label} · ${event.reason}",
+                    usbPermissionFor = machine.takeIf { event.needsPermission }, provider = provider)
+            }
+
+            fun releaseHold() {
+                expiry?.cancel()
+                expiry = null
+                holdReadingsUntilMs = 0L
+            }
+
+            // Keep the existing shared values across a short SensorData gap. Never republish a
+            // packet or move its timestamp forward. One sleeper follows the last valid frame.
+            fun holdSensorData(received: Long) {
+                pending = null
+                holdReadingsUntilMs = received + SENSOR_DATA_HOLD_MS
+                if (expiry != null) return
+                expiry = launch {
+                    var remaining = received + SENSOR_DATA_HOLD_MS - SystemClock.elapsedRealtime()
+                    while (isActive) {
+                        delay(remaining)
+                        lock.withLock {
+                            remaining = holdReadingsUntilMs - SystemClock.elapsedRealtime()
+                            if (remaining <= 0) {
+                                expiry = null
+                                showWaiting(pending ?: Waiting("Waiting for Bike readings"))
+                                return@launch
+                            }
+                        }
+                    }
+                }
+            }
+
+            suspend fun handle(event: EquipmentEvent) {
                 when (event) {
                     is Waiting -> {
                         val lostConnection = mutableStatus.value.connected
-                        clear()
-                        mutableStatus.value = EquipmentStatus("${provider.label} · ${event.reason}",
-                            usbPermissionFor = machine.takeIf { event.needsPermission }, provider = provider)
-                        // A single dropped serial round can recover in the reader's normal retry.
-                        // A USB permission prompt or missing SensorData service isn't a lost round.
-                        if (originalBike && event.failedSensorRound) {
-                            if (++failedRounds == 2) stopForSerial()
+                        if (expiry != null && !event.needsPermission) pending = event
+                        else {
+                            releaseHold()
+                            showWaiting(event)
+                        }
+                        // The built-in reader can retry a live SensorData round before rebinding.
+                        if (originalBike && event.failedSensorRounds > 0) {
+                            failedRounds += event.failedSensorRounds
+                            if (failedRounds == 2) stopForSerial()
                         } else if (lostConnection && !originalBike) stopAffernet()
                     }
                     is Reading -> {
                         failedRounds = 0
                         if (passive != null && !event.sensorData) releasePassive()
-                        val corrected = if (originalBike) powerCalibration?.afferFreePower(
-                            event.receivedMs ?: SystemClock.elapsedRealtime(), event.watts.toDouble(),
-                            event.rpm.toDouble(), event.resistance, event.adc) else null
+                        val corrected = if (originalBike) {
+                            val received = event.receivedMs ?: SystemClock.elapsedRealtime()
+                            if (event.sensorData) holdSensorData(received) else releaseHold()
+                            powerCalibration?.afferFreePower(received, event.watts.toDouble(),
+                                event.rpm.toDouble(), event.resistance, event.adc)
+                        } else null
                         sensor.publish(event, corrected)
                         if (!mutableStatus.value.connected) {
                             val source = if (event.sensorData) "SensorData" else "USB"
@@ -372,6 +421,13 @@ internal class EquipmentSensorInterface(
                             SystemClock.elapsedRealtime()))
                     }
                 }
+            }
+            try {
+                events.collect { event ->
+                    if (originalBike) lock.withLock { handle(event) } else handle(event)
+                }
+            } finally {
+                releaseHold()
             }
         }
 
@@ -385,6 +441,7 @@ internal class EquipmentSensorInterface(
         }
 
         suspend fun clear() {
+            holdReadingsUntilMs = 0L
             writer = null
             ticks?.cancel()
             ticks = null
@@ -422,7 +479,9 @@ internal class EquipmentSensorInterface(
     override val frames = active.equipmentFrames()
     override val power = active.flatMapLatest { it?.power ?: flowOf(0f) }
     override val nativePower = active.flatMapLatest { it?.nativePower ?: flowOf(0f) }
-    override val displayPower = active.flatMapLatest { it?.displayPower ?: flowOf(PowerDisplay(0f)) }
+    override val displayPower = active.flatMapLatest {
+        it?.displayPower ?: flowOf(PowerDisplay(0f, DisplayPowerSource.Unavailable))
+    }
     override val cadence = active.flatMapLatest { it?.cadence ?: flowOf(0f) }
     override val resistance = active.flatMapLatest {
         when {

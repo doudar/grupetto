@@ -8,6 +8,7 @@ import android.content.ServiceConnection
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.Messenger
 import android.os.Parcel
@@ -18,6 +19,7 @@ import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.discovery.BikeProtocol
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.ExternalPowerReading
+import com.spop.poverlay.sensor.power.ExternalPowerSensorInterface
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.v1new.V1BikeService
 import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
@@ -78,6 +80,7 @@ class EquipmentFallbackTest {
         val calls = CopyOnWriteArrayList<String>()
         private val bound = ConcurrentHashMap<ServiceConnection, String>()
         @Volatile var listener: IMetricsListener? = null
+        @Volatile var installedDeath: IBinder.DeathRecipient? = null
         var builtIn: AfferFreeService.LocalBinder? = null
         var passive = Passive.Available
         val passiveConnected = CompletableDeferred<Unit>()
@@ -94,6 +97,14 @@ class EquipmentFallbackTest {
             }
         }
         private val api = object : FixtureApi() {
+            override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
+                installedDeath = recipient
+            }
+            override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean {
+                assertSame(installedDeath, recipient)
+                installedDeath = null
+                return true
+            }
             override fun getLatest(): Bundle? = null
             override fun subscribe(listener: IMetricsListener) {
                 calls += "subscribe"
@@ -215,9 +226,10 @@ class EquipmentFallbackTest {
             assertEquals(41f, sensor.resistance.first())
             assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
             assertTrue(sensor.status.value.calibrationAvailable)
-            checkNotNull(fixture.listener).onDisconnected()
+            checkNotNull(fixture.installedDeath).binderDied()
             while ("release built-in" !in fixture.calls) delay(10)
         }
+        assertNull(fixture.installedDeath)
         assertEquals(listOf("bind Affernet", "release Affernet", "bind passive", "bind SensorData", "release SensorData",
             "bind installed", "subscribe", "unsubscribe", "release installed",
             "bind built-in", "release built-in", "release passive"), fixture.calls.toList())
@@ -347,34 +359,162 @@ class EquipmentFallbackTest {
             "bind passive", "bind SensorData", "release SensorData", "release passive"), fixture.calls.toList())
     }
 
-    @Test fun managedStandaloneRecoversOnTheSameSubscriptionAfterADroppedRound() = runBlocking {
-        val fixture = Fixture().apply { managesAffernet = true }
+    @Test fun standaloneSensorDataRecoversOnTheSameSubscriptionAfterADroppedRound() = runBlocking {
+        for (managed in listOf(false, true)) {
+            val fixture = Fixture().apply { managesAffernet = managed }
+            testSession(fixture, forced = true) { sensor ->
+                val watts = async(start = CoroutineStart.UNDISPATCHED) { sensor.power.take(2).toList() }
+                assertEquals(197.5f, sensor.power.first())
+                val listener = checkNotNull(fixture.listener)
+                listener.onDisconnected()
+                delay(2_300) // Longer than the measured disconnect and reconnect on a Classic.
+                assertTrue(sensor.status.value.connected)
+                assertEquals(197.5f, sensor.displayPower.first().watts)
+                assertEquals(70f, sensor.cadence.first())
+                assertEquals(41f, sensor.resistance.first())
+                listener.onDisconnected()
+                listener.onMetrics(sample()) // The last pre-disconnect sequence cannot restore the ride.
+                listener.onMetrics(sample().apply {
+                    putLong(AfferFree.SEQUENCE, 2L)
+                    putDouble(AfferFree.WATTS, 205.0)
+                })
+                assertEquals(listOf(197.5f, 205f), watts.await())
+                assertSame(listener, fixture.listener)
+                assertTrue(sensor.status.value.calibrationAvailable)
+            }
+            val subscription = listOf("bind installed", "subscribe", "unsubscribe", "release installed")
+            assertEquals(if (managed) subscription else listOf("bind passive") + subscription + "release passive",
+                fixture.calls.toList())
+        }
+    }
+
+    @Test fun realZeroDuringABriefDropReplacesHeldReadingsImmediately() = runBlocking {
+        val fixture = Fixture()
         testSession(fixture, forced = true) { sensor ->
             assertEquals(197.5f, sensor.power.first())
             val listener = checkNotNull(fixture.listener)
             listener.onDisconnected()
-            sensor.status.first { !it.connected && it.provider == EquipmentProvider.Installed }
-            assertEquals(0f, sensor.power.first { it == 0f })
-            listener.onMetrics(sample().apply { putLong(AfferFree.SEQUENCE, 2L) })
-            assertEquals(197.5f, sensor.power.first { it > 0f })
+            listener.onMetrics(sample().apply {
+                putLong(AfferFree.SEQUENCE, 2L)
+                putDouble(AfferFree.WATTS, 0.0)
+                putInt(AfferFree.RPM, 0)
+                putInt(AfferFree.RESISTANCE, 35)
+            })
+            withTimeout(1_000) {
+                assertEquals(0f, sensor.power.first { it == 0f })
+                assertEquals(0f, sensor.cadence.first())
+                assertEquals(35f, sensor.resistance.first())
+                assertTrue(sensor.status.value.connected)
+            }
         }
-        assertEquals(listOf("bind installed", "subscribe", "unsubscribe", "release installed"), fixture.calls.toList())
+    }
+
+    @Test fun silentSensorExpiresFromLastValidSampleEvenWithoutADisconnect() = runBlocking {
+        val fixture = Fixture()
+        testSession(fixture, forced = true) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            val before = SystemClock.elapsedRealtime()
+            // Display and transmitters share the power selector. It must keep the same
+            // deadline and clear an expired reading without another averaging interval.
+            val output = async {
+                val scope = CoroutineScope(SupervisorJob())
+                try {
+                    val selected = ExternalPowerSensorInterface(sensor, MutableStateFlow(null),
+                        scope, SystemClock::elapsedRealtime)
+                    assertTrue(selected.holdReadingsUntilMs > before)
+                    selected.displayPower.take(2).toList()
+                } finally {
+                    scope.cancel()
+                }
+            }
+            val listener = checkNotNull(fixture.listener)
+            delay(1_500)
+            listener.onMetrics(sample()) // duplicate
+            listener.onMetrics(sample().apply {
+                putLong(AfferFree.SEQUENCE, 2L)
+                putLong(AfferFree.RECEIVED_MS, before - 1_000L)
+            })
+            assertEquals(197.5f, sensor.power.first())
+            assertEquals(0f, sensor.power.first { it == 0f })
+            assertTrue(SystemClock.elapsedRealtime() - before in 2_700L..4_000L)
+            assertEquals(0L, sensor.holdReadingsUntilMs)
+            assertEquals(listOf(PowerDisplay(197.5f), PowerDisplay(0f, DisplayPowerSource.Unavailable)),
+                withTimeout(500) { output.await() })
+            assertEquals(0f, sensor.cadence.first())
+            assertEquals(0f, sensor.resistance.first())
+            assertFalse(sensor.status.value.connected)
+            assertSame(listener, fixture.listener)
+        }
+    }
+
+    @Test fun originalBikeUsbDisconnectStillHandsOffImmediately() = runBlocking {
+        val fixture = Fixture()
+        testSession(fixture, forced = true) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            val listener = checkNotNull(fixture.listener)
+            listener.onMetrics(sample().apply {
+                putString(AfferFree.SOURCE, AfferFree.USB)
+                putLong(AfferFree.SEQUENCE, 2L)
+            })
+            listener.onDisconnected()
+            withTimeout(3_000) { while ("release installed" !in fixture.calls) delay(10) }
+            assertNull(fixture.listener)
+        }
+        assertFalse("stop Affernet" in fixture.calls)
+    }
+
+    @Test fun repeatedOfflineNoticesAndOldPacketsCannotKeepASilentReaderAlive() = runBlocking {
+        val fixture = Fixture()
+        testSession(fixture, forced = true) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            val old = checkNotNull(fixture.listener)
+            old.onDisconnected()
+            assertEquals(0f, sensor.power.first { it == 0f })
+            val noise = launch {
+                while (isActive && fixture.listener === old) {
+                    old.onDisconnected()
+                    old.onMetrics(sample())
+                    delay(500)
+                }
+            }
+            try {
+                assertEquals(197.5f, sensor.power.first { it > 0f })
+                assertNotSame(old, fixture.listener)
+                assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            } finally {
+                noise.cancelAndJoin()
+            }
+        }
+        assertEquals(listOf("bind passive", "bind installed", "subscribe", "unsubscribe", "release installed",
+            "release passive", "stop Affernet", "bind installed", "subscribe", "unsubscribe", "release installed"),
+            fixture.calls.toList())
     }
 
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 24)
     fun builtInSensorDataRetriesAfterReleasingPassiveAndStoppingOnce() = runBlocking {
+        verifyBuiltInRecovery(startsLive = false)
+    }
+
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 24)
+    fun twoMissedRoundsMidRideHoldReadingsAndStopOnceBeforeRebinding() = runBlocking {
+        verifyBuiltInRecovery(startsLive = true)
+    }
+
+    private suspend fun verifyBuiltInRecovery(startsLive: Boolean) {
         val fixture = Fixture()
         val owner = SupervisorJob()
         var attempts = 0
-        val reader = SensorDataTest.readerUntilStop {
+        val reader = SensorDataTest.readerUntilStop(startsLive) {
             ++attempts
             "stop Affernet" in fixture.calls
         }
         fixture.builtIn = AfferFreeService.LocalBinder(CoroutineScope(owner), reader) { false }
         try {
             testSession(fixture, forced = true, installed = false) { sensor ->
-                assertEquals(219.5f, sensor.power.first())
-                assertEquals(3, attempts)
+                val expected = if (startsLive) listOf(219.5f, 219.5f) else listOf(219.5f)
+                assertEquals(expected, sensor.power.take(expected.size).toList())
+                // Only a proven session retries the first missed round without a rebind.
+                assertEquals(if (startsLive) 2 else 3, attempts)
             }
         } finally {
             owner.cancelAndJoin()
