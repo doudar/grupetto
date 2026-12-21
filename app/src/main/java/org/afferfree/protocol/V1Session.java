@@ -1,6 +1,7 @@
 package org.afferfree.protocol;
 
 import java.io.IOException;
+import java.net.ProtocolException;
 import java.net.SocketTimeoutException;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
@@ -29,7 +30,10 @@ public final class V1Session implements AutoCloseable {
             V1.Query.ADC.decode(adc);
             return V1.sample(rpm, power, adc, reader.query(V1.Query.RESISTANCE));
         } catch (IllegalArgumentException e) {
-            throw new IOException(e.getMessage(), e);
+            // A rejected frame does not imply the SensorData service disconnected.
+            ProtocolException invalid = new ProtocolException(e.getMessage());
+            invalid.initCause(e);
+            throw invalid;
         }
     }
 

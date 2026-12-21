@@ -214,6 +214,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             DisplayPowerSource.Corrected -> "Displayed power: Grupetto calibration"
                                             DisplayPowerSource.Pedals -> "Displayed power: external meter"
                                             DisplayPowerSource.Bike -> "Displayed power: built-in sensors"
+                                            DisplayPowerSource.Unavailable -> "Waiting for power readings"
                                         }, fontSize = 13.sp, color = Color(0xFF9EAEC0))
                                         if (!viewModel.isTread) PowerZoneSettings(viewModel)
                                         TileActionButton("Pair & manage power meters", { dialog = "power" })

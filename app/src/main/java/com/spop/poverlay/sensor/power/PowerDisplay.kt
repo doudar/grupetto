@@ -8,7 +8,9 @@ internal fun calibrationSensorLabel(active: Boolean, recording: Boolean, meterNa
     (if (active) "Using calibrated built-in power" else meterName ?: "Using built-in power") +
         if (meterName != null && recording) " and calibrating built-in power" else ""
 
-enum class DisplayPowerSource(val label: String) { Bike("Power"), Pedals("Pedals"), Corrected("Corrected") }
+enum class DisplayPowerSource(val label: String) {
+    Bike("Power"), Pedals("Pedals"), Corrected("Corrected"), Unavailable("Power")
+}
 
 /** The main overlay number and outgoing telemetry use this same selected value. */
 data class PowerDisplay(val watts: Float, val source: DisplayPowerSource = DisplayPowerSource.Bike,

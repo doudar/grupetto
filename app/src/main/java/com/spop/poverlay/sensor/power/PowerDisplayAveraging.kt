@@ -41,11 +41,18 @@ internal class PowerDisplayBucket {
 
 /** Non-overlapping 900 ms display/telemetry buckets; raw capture and ERG remain unaveraged. */
 internal fun Flow<PowerDisplay>.averagePowerBuckets(): Flow<PowerDisplay> = flow {
-    val bucket = PowerDisplayBucket()
+    var bucket = PowerDisplayBucket()
     val ticks = flow { while (true) { delay(BikeDisplayBucketMillis); emit(PowerBucketEvent.Tick) } }
     merge(this@averagePowerBuckets.map { PowerBucketEvent.Reading(it) }, ticks).collect { event ->
         when (event) {
-            is PowerBucketEvent.Reading -> bucket.add(event.value)
+            is PowerBucketEvent.Reading -> {
+                if (event.value.source == DisplayPowerSource.Unavailable) {
+                    // Disconnects must clear watts with cadence and resistance, without waiting
+                    // for another bucket or mixing the last watts into the next connection.
+                    bucket = PowerDisplayBucket()
+                    emit(event.value)
+                } else bucket.add(event.value)
+            }
             PowerBucketEvent.Tick -> bucket.take()?.let { emit(it) }
         }
     }
