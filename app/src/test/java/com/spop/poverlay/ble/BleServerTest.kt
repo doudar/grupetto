@@ -20,6 +20,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -913,6 +914,366 @@ class BleServerTest {
 
         // Must not crash on the main thread.
         receiver.onReceive(context, badIntent)
+    }
+
+    private fun createLifecycleCccdMock(): android.bluetooth.BluetoothGattDescriptor {
+        val lifecycleChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+        val svc = mockk<android.bluetooth.BluetoothGattService>(relaxed = true)
+        every { svc.uuid } returns HeartRateInputConstants.ServiceUUID
+        every { lifecycleChar.uuid } returns HeartRateInputConstants.RideLifecycleUUID
+        every { lifecycleChar.service } returns svc
+        every { lifecycleChar.properties } returns (
+            android.bluetooth.BluetoothGattCharacteristic.PROPERTY_READ or
+                android.bluetooth.BluetoothGattCharacteristic.PROPERTY_NOTIFY
+            )
+        val cccd = mockk<android.bluetooth.BluetoothGattDescriptor>(relaxed = true)
+        every { cccd.uuid } returns HeartRateInputConstants.ClientCharacteristicConfigUUID
+        every { cccd.characteristic } returns lifecycleChar
+        return cccd
+    }
+
+    private fun createBondedWatchMock(address: String): android.bluetooth.BluetoothDevice {
+        val device = mockk<android.bluetooth.BluetoothDevice>(relaxed = true)
+        every { device.address } returns address
+        every { device.bondState } returns android.bluetooth.BluetoothDevice.BOND_BONDED
+        return device
+    }
+
+    private fun attachGattServerMock() {
+        val gattServer = mockk<BluetoothGattServer>(relaxed = true)
+        BleServer::class.java.getDeclaredField("gattServer").apply {
+            isAccessible = true
+            set(bleServer, gattServer)
+        }
+    }
+
+    private fun triggerBondedSync() {
+        BleServer::class.java.getDeclaredMethod("scheduleBondedRideLifecycleSubscribersSync").apply {
+            isAccessible = true
+            invoke(bleServer)
+        }
+    }
+
+    private fun installControlledSharedPrefs(
+        initialSaved: Set<String>,
+        onLoad: () -> Unit = {},
+        onSaveStart: (writeIndex: Int, snapshot: Set<String>) -> Unit = { _, _ -> },
+        onSaveComplete: (writeIndex: Int, snapshot: Set<String>) -> Unit = { _, _ -> }
+    ): Pair<java.util.concurrent.CopyOnWriteArrayList<Set<String>>, AtomicInteger> {
+        val stored = java.util.concurrent.atomic.AtomicReference(initialSaved.toSet())
+        val writes = java.util.concurrent.CopyOnWriteArrayList<Set<String>>()
+        val inFlightWrites = AtomicInteger(0)
+        val maxConcurrentWrites = AtomicInteger(0)
+        val writeCounter = AtomicInteger(0)
+
+        val prefs = mockk<android.content.SharedPreferences>()
+        every { prefs.getStringSet(any(), any()) } answers {
+            onLoad()
+            stored.get().toSet()
+        }
+        every { prefs.edit() } answers {
+            var pending: Set<String>? = null
+            val editor = mockk<android.content.SharedPreferences.Editor>(relaxed = true)
+            every { editor.putStringSet(any(), any()) } answers {
+                @Suppress("UNCHECKED_CAST")
+                pending = (arg<Set<String>?>(1) ?: emptySet()).toSet()
+                editor
+            }
+            every { editor.apply() } answers {
+                val active = inFlightWrites.incrementAndGet()
+                maxConcurrentWrites.accumulateAndGet(active, ::maxOf)
+                val idx = writeCounter.incrementAndGet()
+                val snapshot = pending ?: emptySet()
+                try {
+                    onSaveStart(idx, snapshot)
+                    stored.set(snapshot)
+                    writes.add(snapshot)
+                } finally {
+                    inFlightWrites.decrementAndGet()
+                }
+                onSaveComplete(idx, snapshot)
+            }
+            editor
+        }
+        every { context.getSharedPreferences(any(), any()) } returns prefs
+        return writes to maxConcurrentWrites
+    }
+
+    @Test
+    fun `bonded lifecycle subscriber saves are serialized when toggled rapidly`() {
+        val firstWriteEntered = CountDownLatch(1)
+        val releaseFirstWrite = CountDownLatch(1)
+        val secondWriteFinished = CountDownLatch(1)
+        val (writes, maxConcurrentWrites) = installControlledSharedPrefs(
+            initialSaved = emptySet(),
+            onSaveStart = { writeIndex, _ ->
+                if (writeIndex == 1) {
+                    firstWriteEntered.countDown()
+                    org.junit.Assert.assertTrue(
+                        "Timed out waiting to release first write",
+                        releaseFirstWrite.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    )
+                }
+            },
+            onSaveComplete = { writeIndex, _ ->
+                if (writeIndex == 2) {
+                    secondWriteFinished.countDown()
+                }
+            }
+        )
+
+        attachGattServerMock()
+        val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:01")
+        val cccd = createLifecycleCccdMock()
+
+        try {
+            // Enable first, wait until the first SharedPreferences save is mid-flight on IO.
+            bleServer.onDescriptorWriteRequest(
+                bondedWatch, 1, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            org.junit.Assert.assertTrue(
+                "First write never started",
+                firstWriteEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+
+            // Disable while the first save is still in flight; the second save must wait for it.
+            bleServer.onDescriptorWriteRequest(
+                bondedWatch, 2, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x00, 0x00)
+            )
+            releaseFirstWrite.countDown()
+            org.junit.Assert.assertTrue(
+                "Second write never finished",
+                secondWriteFinished.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+
+            assertEquals(1, maxConcurrentWrites.get())
+            assertEquals(listOf(setOf("EE:EE:EE:EE:EE:01"), emptySet()), writes.toList())
+        } finally {
+            releaseFirstWrite.countDown()
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
+    fun `early bonded lifecycle unsubscribe before initial load persists reconciled removal`() {
+        val loadEntered = CountDownLatch(1)
+        val releaseLoad = CountDownLatch(1)
+        val writeFinished = CountDownLatch(1)
+        val (writes, _) = installControlledSharedPrefs(
+            initialSaved = setOf("EE:EE:EE:EE:EE:02"),
+            onLoad = {
+                loadEntered.countDown()
+                org.junit.Assert.assertTrue(
+                    "Timed out waiting to release load",
+                    releaseLoad.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                )
+            },
+            onSaveComplete = { _, _ -> writeFinished.countDown() }
+        )
+
+        attachGattServerMock()
+        val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:02")
+        val cccd = createLifecycleCccdMock()
+
+        try {
+            triggerBondedSync()
+            org.junit.Assert.assertTrue(
+                "Initial load never started",
+                loadEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+
+            // Unsubscribe before initial load finishes populating the in-memory set.
+            bleServer.onDescriptorWriteRequest(
+                bondedWatch, 1, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x00, 0x00)
+            )
+            releaseLoad.countDown()
+
+            org.junit.Assert.assertTrue(
+                "Reconciled removal was never persisted",
+                writeFinished.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+            assertEquals(listOf(emptySet<String>()), writes.toList())
+            org.junit.Assert.assertFalse(
+                bleServer.isClientSubscribed(bondedWatch, HeartRateInputConstants.RideLifecycleUUID)
+            )
+        } finally {
+            releaseLoad.countDown()
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
+    fun `early unbond before initial load persists reconciled removal`() {
+        val loadEntered = CountDownLatch(1)
+        val releaseLoad = CountDownLatch(1)
+        val writeFinished = CountDownLatch(1)
+        val (writes, _) = installControlledSharedPrefs(
+            initialSaved = setOf("EE:EE:EE:EE:EE:03"),
+            onLoad = {
+                loadEntered.countDown()
+                org.junit.Assert.assertTrue(
+                    "Timed out waiting to release load",
+                    releaseLoad.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                )
+            },
+            onSaveComplete = { _, _ -> writeFinished.countDown() }
+        )
+
+        val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:03")
+        val receiver = BleServer::class.java.getDeclaredField("bondStateReceiver").apply {
+            isAccessible = true
+        }.get(bleServer) as android.content.BroadcastReceiver
+        val unbondIntent = mockk<android.content.Intent>(relaxed = true)
+        every { unbondIntent.action } returns android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED
+        every {
+            unbondIntent.getIntExtra(
+                android.bluetooth.BluetoothDevice.EXTRA_BOND_STATE,
+                android.bluetooth.BluetoothDevice.BOND_NONE
+            )
+        } returns android.bluetooth.BluetoothDevice.BOND_NONE
+        every {
+            unbondIntent.getIntExtra(
+                android.bluetooth.BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
+                android.bluetooth.BluetoothDevice.BOND_NONE
+            )
+        } returns android.bluetooth.BluetoothDevice.BOND_BONDED
+        @Suppress("DEPRECATION")
+        every {
+            unbondIntent.getParcelableExtra<android.bluetooth.BluetoothDevice>(
+                android.bluetooth.BluetoothDevice.EXTRA_DEVICE
+            )
+        } returns bondedWatch
+
+        try {
+            triggerBondedSync()
+            org.junit.Assert.assertTrue(
+                "Initial load never started",
+                loadEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+
+            receiver.onReceive(context, unbondIntent)
+            releaseLoad.countDown()
+
+            org.junit.Assert.assertTrue(
+                "Reconciled unbond removal was never persisted",
+                writeFinished.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+            assertEquals(listOf(emptySet<String>()), writes.toList())
+        } finally {
+            releaseLoad.countDown()
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
+    fun `early bonded lifecycle subscribe before initial load merges with saved subscribers`() {
+        val loadEntered = CountDownLatch(1)
+        val releaseLoad = CountDownLatch(1)
+        val writeFinished = CountDownLatch(1)
+        val (writes, _) = installControlledSharedPrefs(
+            initialSaved = setOf("EE:EE:EE:EE:EE:04"),
+            onLoad = {
+                loadEntered.countDown()
+                org.junit.Assert.assertTrue(
+                    "Timed out waiting to release load",
+                    releaseLoad.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                )
+            },
+            onSaveComplete = { _, _ -> writeFinished.countDown() }
+        )
+
+        attachGattServerMock()
+        val secondWatch = createBondedWatchMock("EE:EE:EE:EE:EE:05")
+        val cccd = createLifecycleCccdMock()
+
+        try {
+            triggerBondedSync()
+            org.junit.Assert.assertTrue(
+                "Initial load never started",
+                loadEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+
+            // Subscribe a second bonded watch while initial load is still in flight.
+            bleServer.onDescriptorWriteRequest(
+                secondWatch, 1, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            // Must not overwrite saved subscribers before load completes.
+            assertEquals(emptyList<Set<String>>(), writes.toList())
+
+            releaseLoad.countDown()
+            org.junit.Assert.assertTrue(
+                "Merged subscriber set was never persisted",
+                writeFinished.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+            assertEquals(
+                listOf(setOf("EE:EE:EE:EE:EE:04", "EE:EE:EE:EE:EE:05")),
+                writes.toList()
+            )
+        } finally {
+            releaseLoad.countDown()
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
+    fun `cancelling child jobs while bonded save is in flight keeps single writer and persists latest state`() {
+        val firstWriteEntered = CountDownLatch(1)
+        val releaseFirstWrite = CountDownLatch(1)
+        val secondWriteFinished = CountDownLatch(1)
+        val (writes, maxConcurrentWrites) = installControlledSharedPrefs(
+            initialSaved = emptySet(),
+            onSaveStart = { writeIndex, _ ->
+                if (writeIndex == 1) {
+                    firstWriteEntered.countDown()
+                    org.junit.Assert.assertTrue(
+                        "Timed out waiting to release first write",
+                        releaseFirstWrite.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    )
+                }
+            },
+            onSaveComplete = { writeIndex, _ ->
+                if (writeIndex == 2) {
+                    secondWriteFinished.countDown()
+                }
+            }
+        )
+
+        attachGattServerMock()
+        val bondedWatch = createBondedWatchMock("EE:EE:EE:EE:EE:06")
+        val cccd = createLifecycleCccdMock()
+
+        try {
+            bleServer.onDescriptorWriteRequest(
+                bondedWatch, 1, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            org.junit.Assert.assertTrue(
+                "First write never started",
+                firstWriteEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+
+            // Cancel child jobs while the first save is still in flight, then mutate.
+            bleServer.coroutineContext.cancelChildren()
+            bleServer.onDescriptorWriteRequest(
+                bondedWatch, 2, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x00, 0x00)
+            )
+            releaseFirstWrite.countDown()
+
+            org.junit.Assert.assertTrue(
+                "Second write never finished after child cancellation",
+                secondWriteFinished.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            )
+            assertEquals(1, maxConcurrentWrites.get())
+            assertEquals(listOf(setOf("EE:EE:EE:EE:EE:06"), emptySet()), writes.toList())
+        } finally {
+            releaseFirstWrite.countDown()
+            bleServer.coroutineContext.cancel()
+        }
     }
 }
 

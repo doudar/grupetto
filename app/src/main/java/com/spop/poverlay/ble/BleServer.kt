@@ -180,9 +180,14 @@ class BleServer(
     // Track notification subscriptions: Device Address -> Set of Characteristic UUIDs
     private val notificationSubscriptions = mutableMapOf<String, MutableSet<UUID>>()
     // GATT requires CCCD state to persist across reconnects and BLE restarts for bonded clients.
+    // Guarded by notificationSubscriptions; load and save run through one serialized worker so
+    // initial reconciliation always precedes writes and concurrent mutations persist in order.
     private val bondedRideLifecycleSubscribers = mutableSetOf<String>()
     private val removedBondedRideLifecycleSubscribers = mutableSetOf<String>()
     private var bondedSubscribersLoaded = false
+    private var bondedSubscribersRevision = 0L
+    private var persistedBondedSubscribersRevision = 0L
+    private var bondedSubscribersSyncJob: Job? = null
     
     // Watchdog configuration
     companion object {
@@ -223,58 +228,134 @@ class BleServer(
         false
     }
 
-    private fun loadBondedRideLifecycleSubscribersAsync() {
-        launch {
-            val saved = try {
-                val prefs = context.getSharedPreferences(
-                    com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
-                    Context.MODE_PRIVATE
-                )
-                prefs.getStringSet(PREF_BONDED_RIDE_LIFECYCLE_SUBSCRIBERS, emptySet())
-                    ?.toSet()
-                    .orEmpty()
-            } catch (e: RuntimeException) {
-                Timber.w(e, "Failed to load bonded ride lifecycle subscribers")
-                emptySet()
-            }
-            var restoredConnected = false
-            synchronized(this@BleServer) {
-                synchronized(notificationSubscriptions) {
-                    bondedSubscribersLoaded = true
-                    for (address in saved) {
-                        if (address !in removedBondedRideLifecycleSubscribers) {
-                            bondedRideLifecycleSubscribers.add(address)
-                        }
-                    }
-                    for (device in connectedDevices) {
-                        if (isDeviceBonded(device) && device.address in bondedRideLifecycleSubscribers) {
-                            val added = notificationSubscriptions
-                                .getOrPut(device.address) { mutableSetOf() }
-                                .add(HeartRateInputConstants.RideLifecycleUUID)
-                            if (added) restoredConnected = true
-                        }
-                    }
-                }
-            }
-            if (restoredConnected) publishBleClientCount()
+    private fun markBondedRideLifecycleSubscriberAddedLocked(address: String): Boolean {
+        removedBondedRideLifecycleSubscribers.remove(address)
+        return if (bondedRideLifecycleSubscribers.add(address)) {
+            bondedSubscribersRevision++
+            true
+        } else {
+            false
         }
     }
 
-    private fun persistBondedRideLifecycleSubscribersAsync() {
-        val snapshot = synchronized(notificationSubscriptions) {
-            bondedRideLifecycleSubscribers.toSet()
+    private fun markBondedRideLifecycleSubscriberRemovedLocked(address: String): Boolean {
+        var shouldSync = false
+        if (bondedRideLifecycleSubscribers.remove(address)) {
+            bondedSubscribersRevision++
+            shouldSync = true
         }
-        launch {
-            try {
-                val prefs = context.getSharedPreferences(
-                    com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
-                    Context.MODE_PRIVATE
-                )
-                prefs.edit {
-                    putStringSet(PREF_BONDED_RIDE_LIFECYCLE_SUBSCRIBERS, snapshot)
+        if (!bondedSubscribersLoaded && removedBondedRideLifecycleSubscribers.add(address)) {
+            shouldSync = true
+        }
+        return shouldSync
+    }
+
+    private fun scheduleBondedRideLifecycleSubscribersSync() {
+        val jobToStart = synchronized(notificationSubscriptions) {
+            if (bondedSubscribersLoaded &&
+                persistedBondedSubscribersRevision == bondedSubscribersRevision
+            ) {
+                return@synchronized null
+            }
+            val existing = bondedSubscribersSyncJob
+            if (existing != null && !existing.isCompleted) {
+                null
+            } else {
+                launch(start = CoroutineStart.LAZY) {
+                    syncBondedRideLifecycleSubscribersLoop()
+                }.also { job ->
+                    if (!job.isCompleted) {
+                        bondedSubscribersSyncJob = job
+                    }
                 }
-            } catch (e: RuntimeException) {
-                Timber.w(e, "Failed to persist bonded ride lifecycle subscribers")
+            }
+        }
+        jobToStart?.start()
+    }
+
+    private suspend fun syncBondedRideLifecycleSubscribersLoop() {
+        val currentJob = currentCoroutineContext()[Job]
+        try {
+            while (true) {
+                val needsLoad = synchronized(notificationSubscriptions) {
+                    !bondedSubscribersLoaded
+                }
+                if (needsLoad) {
+                    val saved = try {
+                        val prefs = context.getSharedPreferences(
+                            com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                            Context.MODE_PRIVATE
+                        )
+                        prefs.getStringSet(PREF_BONDED_RIDE_LIFECYCLE_SUBSCRIBERS, emptySet())
+                            ?.toSet()
+                            .orEmpty()
+                    } catch (e: RuntimeException) {
+                        Timber.w(e, "Failed to load bonded ride lifecycle subscribers")
+                        return
+                    }
+                    var restoredConnected = false
+                    synchronized(this@BleServer) {
+                        synchronized(notificationSubscriptions) {
+                            bondedSubscribersLoaded = true
+                            var reconciledDiffersFromSaved = false
+                            for (address in saved) {
+                                if (address !in removedBondedRideLifecycleSubscribers) {
+                                    bondedRideLifecycleSubscribers.add(address)
+                                } else {
+                                    reconciledDiffersFromSaved = true
+                                }
+                            }
+                            removedBondedRideLifecycleSubscribers.clear()
+                            if (reconciledDiffersFromSaved) {
+                                bondedSubscribersRevision++
+                            }
+                            for (device in connectedDevices) {
+                                if (isDeviceBonded(device) && device.address in bondedRideLifecycleSubscribers) {
+                                    val added = notificationSubscriptions
+                                        .getOrPut(device.address) { mutableSetOf() }
+                                        .add(HeartRateInputConstants.RideLifecycleUUID)
+                                    if (added) restoredConnected = true
+                                }
+                            }
+                        }
+                    }
+                    if (restoredConnected) publishBleClientCount()
+                }
+
+                val nextSave = synchronized(notificationSubscriptions) {
+                    if (persistedBondedSubscribersRevision >= bondedSubscribersRevision) {
+                        if (bondedSubscribersSyncJob === currentJob) {
+                            bondedSubscribersSyncJob = null
+                        }
+                        null
+                    } else {
+                        bondedSubscribersRevision to bondedRideLifecycleSubscribers.toSet()
+                    }
+                } ?: return
+
+                val (targetRevision, snapshot) = nextSave
+                try {
+                    val prefs = context.getSharedPreferences(
+                        com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                        Context.MODE_PRIVATE
+                    )
+                    prefs.edit {
+                        putStringSet(PREF_BONDED_RIDE_LIFECYCLE_SUBSCRIBERS, snapshot)
+                    }
+                } catch (e: RuntimeException) {
+                    Timber.w(e, "Failed to persist bonded ride lifecycle subscribers")
+                    return
+                }
+                synchronized(notificationSubscriptions) {
+                    persistedBondedSubscribersRevision =
+                        maxOf(persistedBondedSubscribersRevision, targetRevision)
+                }
+            }
+        } finally {
+            synchronized(notificationSubscriptions) {
+                if (bondedSubscribersSyncJob === currentJob) {
+                    bondedSubscribersSyncJob = null
+                }
             }
         }
     }
@@ -357,26 +438,26 @@ class BleServer(
                 Timber.d("Bond state changed: ${device?.address} $name $prev -> $state")
                 val address = device?.address
                 if (address != null) {
-                    var changed = false
+                    var shouldSyncBondedSubscribers = false
                     synchronized(notificationSubscriptions) {
                         when (state) {
                             BluetoothDevice.BOND_NONE -> {
-                                removedBondedRideLifecycleSubscribers.add(address)
-                                changed = bondedRideLifecycleSubscribers.remove(address)
+                                shouldSyncBondedSubscribers =
+                                    markBondedRideLifecycleSubscriberRemovedLocked(address)
                             }
                             BluetoothDevice.BOND_BONDED -> {
                                 if (notificationSubscriptions[address]?.contains(
                                         HeartRateInputConstants.RideLifecycleUUID
                                     ) == true
                                 ) {
-                                    removedBondedRideLifecycleSubscribers.remove(address)
-                                    changed = bondedRideLifecycleSubscribers.add(address)
+                                    shouldSyncBondedSubscribers =
+                                        markBondedRideLifecycleSubscriberAddedLocked(address)
                                 }
                             }
                             else -> Unit
                         }
                     }
-                    if (changed) persistBondedRideLifecycleSubscribersAsync()
+                    if (shouldSyncBondedSubscribers) scheduleBondedRideLifecycleSubscribersSync()
                 }
             }
         }
@@ -643,9 +724,7 @@ class BleServer(
             context.registerReceiver(bondStateReceiver, bondFilter)
 
             // Register companion ride lifecycle receiver (permission-gated cross-app broadcast)
-            if (!bondedSubscribersLoaded) {
-                loadBondedRideLifecycleSubscribersAsync()
-            }
+            scheduleBondedRideLifecycleSubscribersSync()
             startRideLifecycleDispatcher()
             val lifecycleFilter = IntentFilter(HeartRateInputConstants.ACTION_RIDE_LIFECYCLE)
             ContextCompat.registerReceiver(
@@ -1577,7 +1656,7 @@ class BleServer(
                 return
             }
 
-            var bondedSubscribersChanged = false
+            var shouldSyncBondedSubscribers = false
             synchronized(notificationSubscriptions) {
                 val deviceAddress = device.address
                 if (isNotifyValid || isIndicateValid) {
@@ -1586,8 +1665,8 @@ class BleServer(
                     if (descriptor.characteristic.uuid == HeartRateInputConstants.RideLifecycleUUID &&
                         isDeviceBonded(device)
                     ) {
-                        removedBondedRideLifecycleSubscribers.remove(deviceAddress)
-                        bondedSubscribersChanged = bondedRideLifecycleSubscribers.add(deviceAddress)
+                        shouldSyncBondedSubscribers =
+                            markBondedRideLifecycleSubscriberAddedLocked(deviceAddress)
                     }
                     logBleDebug("BLE CCCD enabled ch=${descriptor.characteristic.uuid} dev=$deviceAddress")
                 } else {
@@ -1596,8 +1675,8 @@ class BleServer(
                     }
                     notificationSubscriptions[deviceAddress]?.remove(descriptor.characteristic.uuid)
                     if (descriptor.characteristic.uuid == HeartRateInputConstants.RideLifecycleUUID) {
-                        removedBondedRideLifecycleSubscribers.add(deviceAddress)
-                        bondedSubscribersChanged = bondedRideLifecycleSubscribers.remove(deviceAddress)
+                        shouldSyncBondedSubscribers =
+                            markBondedRideLifecycleSubscriberRemovedLocked(deviceAddress)
                     }
                     if (notificationSubscriptions[deviceAddress]?.isEmpty() == true) {
                         notificationSubscriptions.remove(deviceAddress)
@@ -1605,7 +1684,7 @@ class BleServer(
                     logBleDebug("BLE CCCD disabled ch=${descriptor.characteristic.uuid} dev=$deviceAddress")
                 }
             }
-            if (bondedSubscribersChanged) persistBondedRideLifecycleSubscribersAsync()
+            if (shouldSyncBondedSubscribers) scheduleBondedRideLifecycleSubscribersSync()
             publishBleClientCount()
         }
 
