@@ -3,10 +3,25 @@ package com.spop.poverlay.sensor.power
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.flow.take
 import org.junit.Assert.*
 import org.junit.Test
 
 class PowerDisplayAveragingTest {
+    @Test fun disconnectClearsPowerImmediatelyAndDiscardsThePreviousBucket() = runBlocking {
+        val readings = MutableSharedFlow<PowerDisplay>()
+        val result = readings.averagePowerBuckets().take(2).produceIn(this)
+        withTimeout(1_000) { readings.subscriptionCount.first { it > 0 } }
+        readings.emit(PowerDisplay(250f))
+        val offline = PowerDisplay(0f, DisplayPowerSource.Unavailable)
+        readings.emit(offline)
+        assertEquals(offline, withTimeout(500) { result.receive() })
+        assertEquals(195f, selectPowerDisplay(offline, 195f).watts)
+        readings.emit(PowerDisplay(170f))
+        assertEquals(PowerDisplay(170f), withTimeout(1_500) { result.receive() })
+    }
+
     @Test fun bikeAndCorrectionShareBucketsIncludingZeroWithNoCarryover() {
         val bucket = PowerDisplayBucket()
         bucket.add(PowerDisplay(90f, DisplayPowerSource.Corrected, 100f))

@@ -19,8 +19,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -332,7 +336,85 @@ class BleServerTest {
         val resistance = MutableStateFlow(99f)
         every { sensorInterface.resistance } returns resistance
         every { sensorInterface.speed } returns flowOf(0f)
-        val packets = Channel<ByteArray>(Channel.UNLIMITED)
+        withBikePackets { packets ->
+            for (level in listOf(99, 100, 99, 1, 0, 100)) {
+                resistance.value = level.toFloat()
+                val packet = withTimeout(5_000) { packets.receive() }
+                val transmitted = (packet[6].toInt() and 0xFF) or
+                    ((packet[7].toInt() and 0xFF) shl 8)
+                assertEquals("Latest received resistance $level", level, transmitted)
+            }
+        }
+    }
+
+    @Test
+    fun `shared BLE and DirCon telemetry forwards overlay watts without another average`() = runBlocking {
+        val power = MutableStateFlow(195.5f)
+        every { sensorInterface.power } returns power
+        every { sensorInterface.speed } returns flowOf(0f)
+        withBikePackets { packets ->
+            for (watts in listOf(195.5f, 300f, 50f, 0f)) {
+                power.value = watts
+                val packet = withTimeout(5000) { packets.receive() }
+                val transmitted = (packet[8].toInt() and 255) or ((packet[9].toInt() and 255) shl 8)
+                assertEquals(com.spop.poverlay.sensor.power.telemetryWatts(watts), transmitted)
+            }
+        }
+    }
+
+    @Test
+    fun `BLE and DirCon keep sending the same bike packet only until the sensor deadline`() = runBlocking {
+        val rpm = MutableStateFlow(86f)
+        every { sensorInterface.cadence } returns rpm
+        every { sensorInterface.power } returns flowOf(219.5f)
+        every { sensorInterface.resistance } returns flowOf(31f)
+        every { sensorInterface.speed } returns flowOf(20f)
+        every { sensorInterface.holdReadingsUntilMs } returns 3_000L
+        withBikePackets { packets ->
+            val expected = FitnessMachineData.encode(86f, 219.5f, 20f, 31f)
+            for (ms in listOf(500L, 1_500L, 2_500L)) {
+                timeProvider.currentTime = ms
+                assertArrayEquals(expected, withTimeout(2_500) { packets.receive() })
+            }
+            timeProvider.currentTime = 3_000L
+            assertNull(withTimeoutOrNull(1_300) { packets.receive() })
+            val cranks = bleServer.cscCumulativeCrankRev
+            val wheels = bleServer.cscCumulativeWheelRev
+            timeProvider.currentTime = 8_000L
+            assertNull(withTimeoutOrNull(1_100) { packets.receive() })
+            timeProvider.currentTime = 9_000L
+            every { sensorInterface.holdReadingsUntilMs } returns 12_000L
+            rpm.value = 87f
+            assertArrayEquals(FitnessMachineData.encode(87f, 219.5f, 20f, 31f),
+                withTimeout(2_500) { packets.receive() })
+            // Only a second of riding elapsed after the outage. Do not backfill distance.
+            assertTrue(bleServer.cscCumulativeCrankRev - cranks in 1..2)
+            assertTrue(bleServer.cscCumulativeWheelRev - wheels in 4L..5L)
+        }
+    }
+
+    @Test
+    fun `BLE and DirCon replace held readings on a genuine zero`() = runBlocking {
+        val watts = MutableStateFlow(230f)
+        val rpm = MutableStateFlow(90f)
+        val speed = MutableStateFlow(20f)
+        every { sensorInterface.cadence } returns rpm
+        every { sensorInterface.power } returns watts
+        every { sensorInterface.resistance } returns flowOf(42f)
+        every { sensorInterface.speed } returns speed
+        every { sensorInterface.holdReadingsUntilMs } returns 3_000L
+        withBikePackets { packets ->
+            assertArrayEquals(FitnessMachineData.encode(90f, 230f, 20f, 42f), withTimeout(2_500) { packets.receive() })
+            timeProvider.currentTime = 1_500L
+            watts.value = 0f
+            rpm.value = 0f
+            speed.value = 0f
+            assertArrayEquals(FitnessMachineData.encode(0f, 0f, 0f, 42f), withTimeout(2_500) { packets.receive() })
+        }
+    }
+
+    private suspend fun withBikePackets(check: suspend (Channel<ByteArray>) -> Unit) {
+        val packets = Channel<ByteArray>(4)
         val service = mockk<BaseBleService>(relaxed = true)
         every { service.onSensorDataUpdated(any(), any(), any(), any(), any()) } answers {
             packets.trySend(FitnessMachineData.encode(arg(0), arg(1), arg(2), arg(3)))
@@ -343,48 +425,13 @@ class BleServerTest {
             @Suppress("UNCHECKED_CAST")
             (get(bleServer) as MutableList<BaseBleService>).add(service)
         }
-
         try {
-            BleServer::class.java.getDeclaredMethod("startSensorDataUpdates").apply {
-                isAccessible = true
-                invoke(bleServer)
-            }
-            for (level in listOf(99, 100, 99, 1, 0, 100)) {
-                resistance.value = level.toFloat()
-                val packet = withTimeout(5_000) { packets.receive() }
-                val transmitted = (packet[6].toInt() and 0xFF) or
-                    ((packet[7].toInt() and 0xFF) shl 8)
-                assertEquals("Latest received resistance $level", level, transmitted)
-            }
+            BleServer::class.java.getDeclaredMethod("startSensorDataUpdates").apply { isAccessible = true; invoke(bleServer) }
+            check(packets)
         } finally {
             bleServer.coroutineContext.cancel()
             packets.close()
         }
-    }
-    @Test
-    fun `shared BLE and DirCon telemetry forwards overlay watts without another average`() = runBlocking {
-        val power = MutableStateFlow(195.5f)
-        every { sensorInterface.power } returns power
-        every { sensorInterface.speed } returns flowOf(0f)
-        val packets = Channel<ByteArray>(Channel.UNLIMITED)
-        val service = mockk<BaseBleService>(relaxed = true)
-        every { service.onSensorDataUpdated(any(), any(), any(), any(), any()) } answers {
-            packets.trySend(FitnessMachineData.encode(arg(0), arg(1), arg(2), arg(3))); Unit
-        }
-        BleServer::class.java.getDeclaredField("registeredServices").apply {
-            isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            (get(bleServer) as MutableList<BaseBleService>).add(service)
-        }
-        try {
-            BleServer::class.java.getDeclaredMethod("startSensorDataUpdates").apply { isAccessible = true; invoke(bleServer) }
-            for (watts in listOf(195.5f, 300f, 50f, 0f)) {
-                power.value = watts
-                val packet = withTimeout(5000) { packets.receive() }
-                val transmitted = (packet[8].toInt() and 255) or ((packet[9].toInt() and 255) shl 8)
-                assertEquals(com.spop.poverlay.sensor.power.telemetryWatts(watts), transmitted)
-            }
-        } finally { bleServer.coroutineContext.cancel(); packets.close() }
     }
 
     @Test

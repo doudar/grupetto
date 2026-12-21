@@ -2,6 +2,8 @@ package org.afferfree
 
 import android.os.Build
 import java.io.IOException
+import java.net.ProtocolException
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -22,7 +24,7 @@ import org.afferfree.protocol.V1Status
 
 internal sealed interface EquipmentEvent
 internal data class Waiting(
-    val reason: String, val needsPermission: Boolean = false, val failedSensorRound: Boolean = false,
+    val reason: String, val needsPermission: Boolean = false, val failedSensorRounds: Int = 0,
 ) : EquipmentEvent
 internal data class Reading(
     val watts: Float = 0f, val rpm: Float = 0f, val resistance: Int = 0,
@@ -35,7 +37,7 @@ internal data class Reading(
 
 internal class UsbPermissionRequired : IOException("USB access required")
 
-/** A failed round closes the current session before the next identification attempt. */
+/** A failed session closes its transport before the next identification attempt. */
 internal class AfferFreeReader(
     private val machine: Machine,
     private val sensorData: (() -> SensorDataLink?)? = null,
@@ -65,29 +67,34 @@ internal class AfferFreeReader(
     val events = flow {
         var retryMs = 1_000L
         while (currentCoroutineContext().isActive) {
-            var readingSensorData = false
+            var sensorRounds = 0
             try {
-                readSession(onSensorData = { readingSensorData = true }) { retryMs = 1_000L }
+                readSession(onSensorRound = { sensorRounds++ }) {
+                    sensorRounds = 0
+                    retryMs = 1_000L
+                }
                 break
             } catch (e: SecurityException) {
                 // Only UsbPermissionRequired confirms that Android can offer a grant.
                 emit(Waiting("USB access denied"))
             } catch (e: IOException) {
-                emit(Waiting(e.message ?: "Equipment connection lost", e is UsbPermissionRequired, readingSensorData))
+                emit(Waiting(e.message ?: "Equipment connection lost", e is UsbPermissionRequired, sensorRounds))
             }
             withTimeoutOrNull(retryMs) { permissionResults.receive() }
             retryMs = (retryMs * 2).coerceAtMost(8_000L)
         }
     }
 
-    private suspend fun FlowCollector<EquipmentEvent>.readSession(onSensorData: () -> Unit, connected: () -> Unit) {
+    private suspend fun FlowCollector<EquipmentEvent>.readSession(onSensorRound: () -> Unit, connected: () -> Unit) {
         when (machine) {
             Machine.BIKE -> {
                 if (Build.VERSION.SDK_INT >= 24) {
                     sensorData?.invoke()?.use { link ->
                         runInterruptible { link.connect() }
-                        onSensorData()
-                        readBike(connected, true) { runInterruptible { link.poll() } }
+                        readBike(connected, true) {
+                            onSensorRound()
+                            runInterruptible { link.poll() }
+                        }
                         return
                     }
                 }
@@ -128,8 +135,18 @@ internal class AfferFreeReader(
     private suspend fun FlowCollector<EquipmentEvent>.readBike(
         connected: () -> Unit, viaSensorData: Boolean, poll: suspend () -> V1Status,
     ) {
+        var liveSensorData = false
         while (currentCoroutineContext().isActive) {
-            val sample = poll()
+            val sample = try {
+                poll()
+            } catch (e: IOException) {
+                if (!liveSensorData || (e !is SocketTimeoutException && e !is ProtocolException)) throw e
+                // Retry one complete round on a proven Messenger binding. SensorDataLink
+                // discards partial replies and gives the next round new request IDs.
+                delay(V1.INTERVAL_MS.toLong())
+                poll()
+            }
+            liveSensorData = viaSensorData
             connected()
             emit(Reading(sample.powerRaw / 100f, sample.rpm.toFloat(), sample.resistance,
                 sensorData = viaSensorData, adc = sample.adc.takeIf { it >= 0 }))

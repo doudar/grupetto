@@ -30,20 +30,21 @@ public class SensorDataTest {
     private static final String ADC = "F5,4A,3F,F6";
     private static final String LEVEL = "F5,49,3E,F6";
 
-    private enum Mode {
-        GOOD, COMBINED, REORDERED, LOST_FIELD,
+    enum Mode {
+        GOOD, COMBINED, REORDERED, LOST_FIELD, LOST_ADC, REPEATED_TIMEOUT, OUT_OF_RANGE, LOST_BINDING,
         TIME_OUT, SILENT, WRONG_CHECKSUM, MISMATCH, REJECT, DENIED, WRONG_BINDER, DIED
     }
 
     /** Run the embedded reader through its real Messenger path without touching the tablet. */
-    public static AfferFreeReader readerUntilStop(java.util.function.BooleanSupplier stopped) {
+    public static AfferFreeReader readerUntilStop(boolean startsLive, java.util.function.BooleanSupplier stopped) {
+        Mode beforeStop = startsLive ? Mode.REPEATED_TIMEOUT : Mode.TIME_OUT;
         return new AfferFreeReader(Machine.BIKE,
-                () -> new SensorDataLink(new Fake(stopped.getAsBoolean() ? Mode.GOOD : Mode.TIME_OUT)),
+                () -> new SensorDataLink(new Fake(stopped.getAsBoolean() ? Mode.GOOD : beforeStop)),
                 () -> { throw new AssertionError("Unexpected USB open"); });
     }
 
     /** Simulate Android's binding lifecycle and the real asynchronous Messenger reply contract. */
-    private static final class Fake extends ContextWrapper {
+    static final class Fake extends ContextWrapper {
         final Mode mode;
         final List<String> commands = new ArrayList<>(), ids = new ArrayList<>();
         ServiceConnection connection;
@@ -84,7 +85,7 @@ public class SensorDataTest {
             if (message.what != 12 || message.replyTo == null || id == null || command == null) return true;
             commands.add(command);
             ids.add(id);
-            if (mode == Mode.DIED) {
+            if (mode == Mode.DIED || (mode == Mode.LOST_BINDING && commands.size() == 5)) {
                 connection.onBindingDied(name);
                 return true;
             }
@@ -100,6 +101,19 @@ public class SensorDataTest {
             if (mode == Mode.SILENT) return true;
             if (mode == Mode.COMBINED) hex = "E1 41 06 56 1F 00 DC 00 00 33 F6";
             if (mode == Mode.REORDERED && commands.size() == 5) return true;
+            if (mode == Mode.LOST_ADC) {
+                if (commands.size() == 7) return true;
+                if (commands.size() == 9) {
+                    // The missed ADC arrives during the next round. Only the new ADC is valid.
+                    reply(message.replyTo, 14, ids.get(6), "F1 4A 04 37 35 35 30 10 F6");
+                    hex = "F1 41 03 37 38 30 D4 F6";
+                }
+            }
+            if (mode == Mode.REPEATED_TIMEOUT && commands.size() > 4) hex = "TIME_OUT";
+            if (mode == Mode.OUT_OF_RANGE && commands.size() == 8) {
+                // Valid checksum, but resistance 101 must never reach the console or a subscriber.
+                hex = "F1 49 03 31 30 31 CF F6";
+            }
             if (mode == Mode.LOST_FIELD && commands.size() == 8) {
                 // A delayed duplicate with a valid checksum and the previous round's request ID.
                 reply(message.replyTo, 14, ids.get(3), hex);

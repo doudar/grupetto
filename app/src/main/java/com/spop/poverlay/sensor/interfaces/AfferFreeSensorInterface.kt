@@ -88,9 +88,7 @@ internal class InstalledAfferFree(
         val listener = object : IMetricsListener.Stub() {
             override fun onMetrics(sample: Bundle?) { if (sample != null) trySend(sample) }
             override fun onDisconnected() {
-                // A managed serial reader signals offline on the first dropped round and
-                // retries on this same subscription. Binder death remains terminal.
-                if (managesAffernet) trySend(null) else close(IOException("AfferFree disconnected"))
+                if (machine == Machine.BIKE) trySend(null) else close(IOException("AfferFree disconnected"))
             }
         }
         val death = IBinder.DeathRecipient { close(IOException("AfferFree stopped")) }
@@ -106,8 +104,13 @@ internal class InstalledAfferFree(
     }.buffer(32, BufferOverflow.DROP_OLDEST)
 
     private var lastSequence = -1L
+    private var lastWasSensorData = false
     val events = packets.mapNotNull { sample ->
         if (sample == null) {
+            // Standalone 0.3.0 retries SensorData on this subscription even without
+            // MANAGES_AFFERNET. Starting another reader would race it for the same port.
+            // Decide in callback order, after validating the preceding measurement.
+            if (!managesAffernet && !lastWasSensorData) throw IOException("AfferFree disconnected")
             // Repeated offline notices must not extend the no-reading deadline.
             if (received < 0) return@mapNotNull null
             received = -1L
@@ -117,6 +120,7 @@ internal class InstalledAfferFree(
         if (sequence <= lastSequence) return@mapNotNull null
         equipmentReading(machine, sample)?.also {
             lastSequence = sequence
+            lastWasSensorData = it.sensorData
             received = sample.getLong(AfferFree.RECEIVED_MS)
         }
     }

@@ -1375,13 +1375,16 @@ class BleServer(
                 )
     }
 
-    // Data class to hold four lists of sensor values
     private data class SensorData(
             val cadence: List<Float>,
             val power: List<Float>,
             val speed: List<Float>,
             val resistance: List<Float>,
             val incline: List<Float>
+    )
+
+    private data class TransmittedMetrics(
+        val cadence: Float, val power: Float, val speedMph: Float, val resistance: Float, val incline: Float
     )
 
     private fun startSensorDataUpdates() {
@@ -1425,9 +1428,11 @@ class BleServer(
             }
 
             launch {
+                // This cache belongs to this transmitter session only. Repeating the selected
+                // values keeps both BLE and Direct Connect ticking without feeding the sensor.
+                var held: TransmittedMetrics? = null
+                var previousTickMs = timeProvider.elapsedRealtime()
                 while (isActive) {
-                    // Use a standard interval (~1Hz) to be consistent with typical clients.
-                    // The slight offset (e.g. 1003ms) prevents phase-locking/aliasing with incoming sensor data loops.
                     delay(SENSOR_UPDATE_INTERVAL_MS)
                     
                     val buffers =
@@ -1449,30 +1454,38 @@ class BleServer(
                                                     inclineBuffer.clear()
                                                 }
                             }
-                    buffers?.let { data ->
-                        // Robust outlier filtering per metric, then light exponential smoothing
-                        val rCadence = robustAverage(data.cadence)
-                        val rSpeedMph = robustAverage(data.speed) // mph
-
-                        val sCadence = smoothCadence(rCadence)
+                    val now = timeProvider.elapsedRealtime()
+                    val canHold = sensorInterface.holdReadingsUntilMs > now
+                    // On the first SensorData update or after expiry, count only this interval.
+                    // Applying the recovered cadence to the entire outage invents revolutions.
+                    val starting = canHold && held == null
+                    if (starting) cscLastUpdateMs = previousTickMs
+                    previousTickMs = now
+                    val metrics = if (buffers != null) {
+                        // Never blend a stop into the first measured rate on recovery or vice versa.
+                        val serial = canHold || held != null
+                        val cadence = if (starting || (serial && buffers.cadence.last() == 0f))
+                            smoothCadence(buffers.cadence.last(), 1f)
+                            else smoothCadence(robustAverage(buffers.cadence))
+                        val speed = if (starting || (serial && buffers.speed.last() == 0f))
+                            smoothSpeed(buffers.speed.last(), 1f)
+                            else smoothSpeed(robustAverage(buffers.speed))
                         // Power is already selected/averaged with the overlay. Never filter it a second time.
-                        val sPower = data.power.lastOrNull { it.isFinite() } ?: 0f
-                        val sSpeedMph = smoothSpeed(rSpeedMph)
-                        // Resistance is a discrete setting, already spike-filtered by the
-                        // sensor interface. Averaging/smoothing invents intermediate levels
-                        // (e.g. 99.7 for a received 100) and delays both increases and decreases.
-                        val resistance = data.resistance.lastOrNull { it.isFinite() } ?: 0f
-                        val incline = data.incline.lastOrNull { it.isFinite() } ?: 0f
+                        val power = buffers.power.lastOrNull { it.isFinite() } ?: 0f
+                        // Resistance is a discrete setting, already spike-filtered by the sensor.
+                        val resistance = buffers.resistance.lastOrNull { it.isFinite() } ?: 0f
+                        val incline = buffers.incline.lastOrNull { it.isFinite() } ?: 0f
+                        TransmittedMetrics(cadence, power, speed, resistance, incline)
+                    } else if (canHold) held else null
+                    held = if (canHold) metrics else null
+                    if (metrics == null) continue
 
-                        // Convert mph -> km/h for wheel calculations
-                        val sSpeedKmh = sSpeedMph * 1.60934f
-                        // Update shared CSC counters using km/h for wheel and RPM for crank
-                        updateWheelAndCrankRev(sSpeedKmh, sCadence)
-                        // Speed remains mph; resistance is the latest sensor setting.
-                        synchronized(this@BleServer) {
-                            if (isActive) registeredServices.forEach {
-                                it.onSensorDataUpdated(sCadence, sPower, sSpeedMph, resistance, incline)
-                            }
+                    // CSC estimates use elapsed time once per tick, including a short held interval.
+                    updateWheelAndCrankRev(metrics.speedMph * 1.60934f, metrics.cadence)
+                    synchronized(this@BleServer) {
+                        if (isActive) registeredServices.forEach {
+                            it.onSensorDataUpdated(metrics.cadence, metrics.power, metrics.speedMph,
+                                metrics.resistance, metrics.incline)
                         }
                     }
                 }
