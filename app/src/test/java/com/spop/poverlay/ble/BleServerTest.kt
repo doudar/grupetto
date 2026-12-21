@@ -433,6 +433,55 @@ class BleServerTest {
             packets.close()
         }
     }
+
+    @Test
+    fun `syncTransports preserves active DirCon-only session when BLE remains disabled`() {
+        val dirConOnlyField = BleServer::class.java.getDeclaredField("isDirConOnlyStarted").apply {
+            isAccessible = true
+        }
+        val dirConDelegateField = BleServer::class.java.getDeclaredField("dirConDelegate").apply {
+            isAccessible = true
+        }
+        BleServer::class.java.getDeclaredField("registeredServices").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as MutableList<BaseBleService>).add(mockk(relaxed = true))
+        }
+        val mockDirCon = mockk<com.spop.poverlay.dircon.DirConServer>(relaxed = true)
+        dirConDelegateField.set(bleServer, lazyOf(mockDirCon))
+        dirConOnlyField.setBoolean(bleServer, true)
+
+        bleServer.syncTransports(bleEnabled = false, dirConEnabled = true)
+
+        verify(exactly = 0) { mockDirCon.stop() }
+        org.junit.Assert.assertTrue(dirConOnlyField.getBoolean(bleServer))
+        verify(exactly = 0) { sensorInterface.bikeControl?.disconnectTransport(any()) }
+    }
+
+    @Test
+    fun `syncTransports preserves DirCon-only session when BLE enabled but adapter unavailable`() {
+        every { bluetoothManager.adapter } returns null
+        val dirConOnlyField = BleServer::class.java.getDeclaredField("isDirConOnlyStarted").apply {
+            isAccessible = true
+        }
+        val dirConDelegateField = BleServer::class.java.getDeclaredField("dirConDelegate").apply {
+            isAccessible = true
+        }
+        BleServer::class.java.getDeclaredField("registeredServices").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as MutableList<BaseBleService>).add(mockk(relaxed = true))
+        }
+        val mockDirCon = mockk<com.spop.poverlay.dircon.DirConServer>(relaxed = true)
+        dirConDelegateField.set(bleServer, lazyOf(mockDirCon))
+        dirConOnlyField.setBoolean(bleServer, true)
+
+        bleServer.syncTransports(bleEnabled = true, dirConEnabled = true)
+
+        verify(exactly = 0) { mockDirCon.stop() }
+        verify(atLeast = 1) { mockDirCon.start() }
+        org.junit.Assert.assertTrue(dirConOnlyField.getBoolean(bleServer))
+    }
 }
 
 class FakeTimeProvider : TimeProvider {

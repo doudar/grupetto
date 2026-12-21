@@ -330,6 +330,7 @@ class ConfigurationViewModel(
     fun setBikeResistance(resistance: Int) { bikeControl?.localResistance(resistance) }
     fun stopBikeControl() { bikeControl?.localManual() }
     private var batteryOptimizationPromptShownThisSession = false
+    private var isQuitting = false
 
     init {
         updatePermissionState()
@@ -423,6 +424,7 @@ class ConfigurationViewModel(
         if (isPreview) return
         if (antPlusTxEnabled.value && antPlusSupported) antPlusServer.start()
         else antPlusServer.stop()
+        syncHeadlessTransportService()
     }
     fun onDirConEnabledClicked(isChecked: Boolean) {
         configurationRepository.setDirConEnabled(isChecked)
@@ -448,16 +450,27 @@ class ConfigurationViewModel(
         syncAntPlusTransport()
     }
 
+    private fun hasOutboundBlePermissions(): Boolean =
+        OutboundTransportService.hasOutboundBlePermissions(getApplication())
+
     private fun syncOutboundTransports() {
         if (isPreview) return
-        val shouldRunBle = bleTxEnabled.value && hasBluetoothPermissions()
-        if (shouldRunBle) {
-            bleServer.setDirConTransportEnabled(dirConEnabled.value)
-            bleServer.start()
-        } else {
-            bleServer.stop()
-            bleServer.setDirConTransportEnabled(dirConEnabled.value)
-        }
+        val shouldRunBle = bleTxEnabled.value && hasOutboundBlePermissions()
+        bleServer.syncTransports(bleEnabled = shouldRunBle, dirConEnabled = dirConEnabled.value)
+        syncHeadlessTransportService()
+    }
+
+    private fun syncHeadlessTransportService() {
+        if (isPreview || isQuitting) return
+        OutboundTransportService.sync(
+            context = getApplication(),
+            bleActive = bleTxEnabled.value && hasOutboundBlePermissions(),
+            dirConEnabled = dirConEnabled.value,
+            antActive = antPlusTxEnabled.value && antPlusSupported,
+            overlayRunning = isOverlayRunning.value,
+            isEmulated = emulatedModel != null,
+            isQuitting = isQuitting,
+        )
     }
 
     private fun getRequiredBluetoothPermissions(): Array<String> {
@@ -534,6 +547,7 @@ class ConfigurationViewModel(
     }
 
     fun onQuitClicked() {
+        isQuitting = true
         calibration.setEnabled(false)
         bikeControl?.stop()
         powerMeters.stop()
@@ -585,6 +599,7 @@ class ConfigurationViewModel(
     }
 
     fun onAppResumed() {
+        isQuitting = false
         OverlayService.configurationVisible.value = true
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
@@ -608,11 +623,14 @@ class ConfigurationViewModel(
     fun onAppStopped() {
         boardCalibration.close()
         OverlayService.configurationVisible.value = false
+        if (isQuitting) return
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
                 getApplication(),
                 Intent(getApplication(), OverlayService::class.java)
             )
+        } else {
+            syncHeadlessTransportService()
         }
     }
 
