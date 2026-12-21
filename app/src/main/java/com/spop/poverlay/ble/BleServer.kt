@@ -397,9 +397,6 @@ class BleServer(
             return
         }
         logBleDebug("BLE_DEBUG: App version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-        if (isDirConOnlyStarted) {
-            stopDirConOnly()
-        }
         val bluetoothAdapter = bluetoothManager.adapter
         if (bluetoothAdapter == null) {
             Timber.e("Bluetooth adapter is null")
@@ -459,6 +456,9 @@ class BleServer(
             if (server == null) {
                 Timber.e("Failed to open GATT server (returned null)")
                 return
+            }
+            if (isDirConOnlyStarted) {
+                stopDirConOnly()
             }
             gattServer = server
             isServerStarted = true
@@ -605,6 +605,29 @@ class BleServer(
         }
     }
 
+    val hasActiveTransport: Boolean
+        get() = synchronized(this) { isServerStarted || isDirConOnlyStarted }
+
+    @Synchronized
+    fun syncTransports(bleEnabled: Boolean, dirConEnabled: Boolean) {
+        if (bleEnabled) {
+            if (isServerStarted) {
+                setDirConTransportEnabled(dirConEnabled)
+            } else {
+                this.dirConTransportEnabled = dirConEnabled
+                start()
+                if (!isServerStarted && dirConEnabled) {
+                    startDirConOnly()
+                }
+            }
+        } else {
+            if (isServerStarted) {
+                stop()
+            }
+            setDirConTransportEnabled(dirConEnabled)
+        }
+    }
+
     @Synchronized
     fun setDirConTransportEnabled(enabled: Boolean) {
         dirConTransportEnabled = enabled
@@ -623,7 +646,12 @@ class BleServer(
 
     @Synchronized
     fun startDirConOnly() {
-        if (!dirConTransportEnabled || isServerStarted || isDirConOnlyStarted) {
+        if (!dirConTransportEnabled || isServerStarted) {
+            return
+        }
+        if (isDirConOnlyStarted) {
+            // Retry listener if a previous bind failed; no-op while already listening.
+            startDirCon()
             return
         }
 
@@ -632,6 +660,7 @@ class BleServer(
         registeredServices.addAll(baseServices())
         startDirCon()
         startSensorDataUpdates()
+        startHeartRateServiceWatcher()
         isDirConOnlyStarted = true
         Timber.i("DIRCON-only transport started")
     }
@@ -645,6 +674,7 @@ class BleServer(
 
         stopDirCon()
         stopSensorDataUpdates()
+        stopHeartRateServiceWatcher()
         registeredServices.clear()
         isDirConOnlyStarted = false
         heartRateServiceEnabled = false
@@ -657,10 +687,18 @@ class BleServer(
             HeartRateManager.connectedDevice
                 .collect { connectedDevice ->
                     val shouldEnable = connectedDevice != null
-                    if (!isServerStarted || shouldEnable == heartRateServiceEnabled) {
+                    if (shouldEnable == heartRateServiceEnabled) {
                         return@collect
                     }
-                    updateHeartRateServiceRegistration(shouldEnable)
+                    if (isServerStarted) {
+                        updateHeartRateServiceRegistration(shouldEnable)
+                    } else if (isDirConOnlyStarted) {
+                        synchronized(this@BleServer) {
+                            if (isDirConOnlyStarted) {
+                                heartRateServiceEnabled = shouldEnable
+                            }
+                        }
+                    }
                 }
         }
     }
