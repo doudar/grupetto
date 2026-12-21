@@ -4,6 +4,8 @@
     <string name="afferfree_read_description">Read live Bike, Bike+ and Tread measurements through Grupetto.</string>
     <string name="afferfree_control_label">Change Bike+ resistance</string>
     <string name="afferfree_control_description">Request changes to Bike+ resistance through Grupetto during a ride.</string>
+    <string name="ride_lifecycle_permission_label">Publish ride lifecycle events</string>
+    <string name="ride_lifecycle_permission_description">Send ride start, pause, and finish updates to Grupetto for connected BLE watches.</string>
     <string name="coffee_link_label">Buy me a coffee (opens browser)</string>
     <string name="coffee_browser_unavailable">Could not open a browser</string>
     <string name="coffee_copy_link">Copy link</string>

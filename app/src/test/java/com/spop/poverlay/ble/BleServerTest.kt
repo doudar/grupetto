@@ -435,6 +435,485 @@ class BleServerTest {
         verify(atLeast = 1) { mockDirCon.start() }
         org.junit.Assert.assertTrue(dirConOnlyField.getBoolean(bleServer))
     }
+
+    @Test
+    fun `start registers ride lifecycle receiver with Grupetto publish permission`() {
+        every { context.packageName } returns "com.spop.poverlay"
+        mockkStatic(ContextCompat::class)
+        io.mockk.mockkConstructor(android.content.IntentFilter::class)
+        every { ContextCompat.checkSelfPermission(context, any()) } returns PackageManager.PERMISSION_GRANTED
+        every {
+            ContextCompat.registerReceiver(any(), any(), any(), any(), any(), any())
+        } returns null
+        val adapter = mockk<BluetoothAdapter>(relaxed = true)
+        val gattServer = mockk<BluetoothGattServer>(relaxed = true)
+        every { bluetoothManager.adapter } returns adapter
+        every { adapter.state } returns BluetoothAdapter.STATE_ON
+        every { adapter.name } returns "Grupetto"
+        every { adapter.bluetoothLeAdvertiser } returns mockk(relaxed = true)
+        every { bluetoothManager.openGattServer(context, any()) } returns gattServer
+        every { gattServer.addService(any()) } returns false
+
+        try {
+            bleServer.start()
+
+            verify(exactly = 1) {
+                ContextCompat.registerReceiver(
+                    context,
+                    any(),
+                    any(),
+                    "com.spop.poverlay.permission.PUBLISH_RIDE_LIFECYCLE",
+                    null,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+            }
+        } finally {
+            bleServer.stop()
+            bleServer.coroutineContext.cancel()
+            io.mockk.unmockkConstructor(android.content.IntentFilter::class)
+            unmockkStatic(ContextCompat::class)
+            RideLifecycleSnapshotStore.resetForTest()
+        }
+    }
+
+    @Test
+    fun `onServiceAdded refreshes HeartRateInputService lifecycle payload recorded before registration`() {
+        RideLifecycleSnapshotStore.resetForTest()
+        val gattService = mockk<android.bluetooth.BluetoothGattService>()
+        every { gattService.uuid } returns HeartRateInputConstants.ServiceUUID
+        val hrInputService = mockk<HeartRateInputService>(relaxed = true)
+        every { hrInputService.service } returns gattService
+        val nextService = mockk<BaseBleService>(relaxed = true)
+        val gattServer = mockk<BluetoothGattServer>(relaxed = true)
+        every { gattServer.addService(any()) } returns true
+        BleServer::class.java.getDeclaredField("gattServer").apply {
+            isAccessible = true
+            set(bleServer, gattServer)
+        }
+        BleServer::class.java.getDeclaredField("currentlyRegisteringService").apply {
+            isAccessible = true
+            set(bleServer, hrInputService)
+        }
+        BleServer::class.java.getDeclaredField("servicesToRegister").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as java.util.LinkedList<BaseBleService>).add(nextService)
+        }
+
+        try {
+            // Event arrives while HeartRateInputService is still registering (not yet in registeredServices).
+            BleServer::class.java.getDeclaredField("isServerStarted").apply {
+                isAccessible = true
+                setBoolean(bleServer, true)
+            }
+            bleServer.handleRideLifecycleEvent(RideLifecycleState.ACTIVE, 777)
+            val expected = RideLifecycleSnapshotStore.currentPayload()
+            verify(exactly = 0) { hrInputService.publishRideLifecyclePayload(any()) }
+
+            bleServer.onServiceAdded(android.bluetooth.BluetoothGatt.GATT_SUCCESS, gattService)
+
+            verify(exactly = 1) {
+                hrInputService.syncRideLifecyclePayload(match { it.contentEquals(expected) })
+            }
+        } finally {
+            bleServer.coroutineContext.cancel()
+            RideLifecycleSnapshotStore.resetForTest()
+        }
+    }
+
+    @Test
+    fun `stop invalidates ride lifecycle snapshot and ignores late events while GATT restart preserves active state`() {
+        RideLifecycleSnapshotStore.resetForTest()
+        BleServer::class.java.getDeclaredField("isServerStarted").apply {
+            isAccessible = true
+            setBoolean(bleServer, true)
+        }
+        try {
+            bleServer.handleRideLifecycleEvent(RideLifecycleState.ACTIVE, 5150)
+            val activeSnapshot = RideLifecycleSnapshotStore.currentPayload()
+            assertEquals(RideLifecycleState.ACTIVE.code, activeSnapshot[1])
+
+            // GATT-only restart keeps the lifecycle receiver registered and must preserve state.
+            BleServer::class.java.getDeclaredMethod("restartGattAndAdvertising", String::class.java).apply {
+                isAccessible = true
+                invoke(bleServer, "test restart")
+            }
+            org.junit.Assert.assertArrayEquals(activeSnapshot, RideLifecycleSnapshotStore.currentPayload())
+
+            // Full stop unregisters the receiver and must invalidate any cached ACTIVE state.
+            bleServer.stop()
+            val afterStop = RideLifecycleSnapshotStore.currentPayload()
+            assertEquals(RideLifecycleState.IDLE.code, afterStop[1])
+            assertEquals(0, afterStop[2].toInt() or afterStop[3].toInt() or afterStop[4].toInt() or afterStop[5].toInt())
+
+            // A late broadcast arriving after stop() must not overwrite the invalidated IDLE snapshot.
+            bleServer.handleRideLifecycleEvent(RideLifecycleState.ACTIVE, 9999)
+            org.junit.Assert.assertArrayEquals(afterStop, RideLifecycleSnapshotStore.currentPayload())
+
+            // Even after a new BLE session starts, a stale event from a previous generation is rejected.
+            val staleGeneration = BleServer::class.java.getDeclaredField("rideLifecycleGeneration").apply {
+                isAccessible = true
+            }.getLong(bleServer) - 1L
+            BleServer::class.java.getDeclaredField("isServerStarted").apply {
+                isAccessible = true
+                setBoolean(bleServer, true)
+            }
+            bleServer.handleRideLifecycleEvent(
+                RideLifecycleState.ACTIVE,
+                8888,
+                expectedGeneration = staleGeneration
+            )
+            org.junit.Assert.assertArrayEquals(afterStop, RideLifecycleSnapshotStore.currentPayload())
+        } finally {
+            bleServer.coroutineContext.cancel()
+            RideLifecycleSnapshotStore.resetForTest()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `characteristic read honors nonzero offset and rejects out-of-bounds offset`() {
+        val gattServer = mockk<BluetoothGattServer>(relaxed = true)
+        BleServer::class.java.getDeclaredField("gattServer").apply {
+            isAccessible = true
+            set(bleServer, gattServer)
+        }
+        val device = mockk<android.bluetooth.BluetoothDevice>(relaxed = true)
+        val payload = byteArrayOf(0x01, 0x03, 0x78, 0x56, 0x34, 0x12, 0x2A, 0x00)
+        val ch = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+        val svc = mockk<android.bluetooth.BluetoothGattService>(relaxed = true)
+        every { svc.uuid } returns HeartRateInputConstants.ServiceUUID
+        every { ch.uuid } returns HeartRateInputConstants.RideLifecycleUUID
+        every { ch.service } returns svc
+        every { ch.value } returns payload
+        val registeredSvc = mockk<BaseBleService>(relaxed = true)
+        every { registeredSvc.service } returns svc
+        BleServer::class.java.getDeclaredField("registeredServices").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as MutableList<BaseBleService>).add(registeredSvc)
+        }
+
+        bleServer.onCharacteristicReadRequest(device, 1, 2, ch)
+        bleServer.onCharacteristicReadRequest(device, 2, 9, ch)
+
+        verify(exactly = 1) {
+            gattServer.sendResponse(
+                device, 1, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 2,
+                match { it.contentEquals(byteArrayOf(0x78, 0x56, 0x34, 0x12, 0x2A, 0x00)) }
+            )
+            gattServer.sendResponse(
+                device, 2, android.bluetooth.BluetoothGatt.GATT_INVALID_OFFSET, 9, null
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `ride lifecycle CCCD validates write mode and returns per-device subscription state`() {
+        io.mockk.mockkConstructor(
+            android.bluetooth.BluetoothGattCharacteristic::class,
+            android.bluetooth.BluetoothGattDescriptor::class,
+            android.bluetooth.BluetoothGattService::class
+        )
+        every { anyConstructed<android.bluetooth.BluetoothGattCharacteristic>().addDescriptor(any()) } returns true
+        every { anyConstructed<android.bluetooth.BluetoothGattCharacteristic>().setValue(any<ByteArray>()) } returns true
+        every { anyConstructed<android.bluetooth.BluetoothGattDescriptor>().setValue(any<ByteArray>()) } returns true
+        every { anyConstructed<android.bluetooth.BluetoothGattService>().addCharacteristic(any()) } returns true
+
+        val gattServer = mockk<BluetoothGattServer>(relaxed = true)
+        BleServer::class.java.getDeclaredField("gattServer").apply {
+            isAccessible = true
+            set(bleServer, gattServer)
+        }
+        val watchA = mockk<android.bluetooth.BluetoothDevice>(relaxed = true)
+        val watchB = mockk<android.bluetooth.BluetoothDevice>(relaxed = true)
+        every { watchA.address } returns "AA:AA:AA:AA:AA:01"
+        every { watchB.address } returns "BB:BB:BB:BB:BB:02"
+
+        val lifecycleChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+        val svc = mockk<android.bluetooth.BluetoothGattService>(relaxed = true)
+        every { svc.uuid } returns HeartRateInputConstants.ServiceUUID
+        every { lifecycleChar.uuid } returns HeartRateInputConstants.RideLifecycleUUID
+        every { lifecycleChar.service } returns svc
+        every { lifecycleChar.properties } returns (
+            android.bluetooth.BluetoothGattCharacteristic.PROPERTY_READ or
+                android.bluetooth.BluetoothGattCharacteristic.PROPERTY_NOTIFY
+            )
+        val cccd = mockk<android.bluetooth.BluetoothGattDescriptor>(relaxed = true)
+        every { cccd.uuid } returns HeartRateInputConstants.ClientCharacteristicConfigUUID
+        every { cccd.characteristic } returns lifecycleChar
+
+        try {
+            val hrInput = HeartRateInputService(bleServer)
+            every { hrInput.service.uuid } returns HeartRateInputConstants.ServiceUUID
+            BleServer::class.java.getDeclaredField("registeredServices").apply {
+                isAccessible = true
+                @Suppress("UNCHECKED_CAST")
+                (get(bleServer) as MutableList<BaseBleService>).add(hrInput)
+            }
+
+            // Invalid writes (indication on notify-only, prepared write, nonzero offset, malformed length)
+            // must be rejected before mutating subscriptions.
+            bleServer.onDescriptorWriteRequest(
+                watchA, 10, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x02, 0x00)
+            )
+            bleServer.onDescriptorWriteRequest(
+                watchA, 11, cccd, preparedWrite = true, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            bleServer.onDescriptorWriteRequest(
+                watchA, 12, cccd, preparedWrite = false, responseNeeded = true, offset = 1,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            bleServer.onDescriptorWriteRequest(
+                watchA, 13, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01)
+            )
+            verify(exactly = 1) {
+                gattServer.sendResponse(watchA, 10, android.bluetooth.BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
+                gattServer.sendResponse(watchA, 11, android.bluetooth.BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
+                gattServer.sendResponse(watchA, 12, android.bluetooth.BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 1, null)
+                gattServer.sendResponse(watchA, 13, android.bluetooth.BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, 0, null)
+            }
+            org.junit.Assert.assertFalse(bleServer.isClientSubscribed(watchA, HeartRateInputConstants.RideLifecycleUUID))
+
+            // Valid notify subscription for Watch A succeeds without mutating shared descriptor.value.
+            bleServer.onDescriptorWriteRequest(
+                watchA, 1, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            verify(exactly = 0) { cccd.setValue(any()) }
+
+            // Watch A reads ENABLED, Watch B reads DISABLED.
+            bleServer.onDescriptorReadRequest(watchA, 2, 0, cccd)
+            bleServer.onDescriptorReadRequest(watchB, 3, 0, cccd)
+            verify(exactly = 1) {
+                gattServer.sendResponse(
+                    watchA, 2, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0,
+                    match { it.contentEquals(byteArrayOf(0x01, 0x00)) }
+                )
+            }
+            verify(exactly = 1) {
+                gattServer.sendResponse(
+                    watchB, 3, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0,
+                    match { it.contentEquals(byteArrayOf(0x00, 0x00)) }
+                )
+            }
+
+            // After Watch A disconnects, a subsequent read sees DISABLED.
+            bleServer.onConnectionStateChange(
+                watchA, android.bluetooth.BluetoothGatt.GATT_SUCCESS, android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
+            )
+            bleServer.onDescriptorReadRequest(watchA, 4, 0, cccd)
+            verify(exactly = 1) {
+                gattServer.sendResponse(
+                    watchA, 4, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0,
+                    match { it.contentEquals(byteArrayOf(0x00, 0x00)) }
+                )
+            }
+
+            // Indication-capable characteristics (e.g. FTMS Control Point) still allow 0x0002.
+            val indicateChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+            every { indicateChar.uuid } returns FitnessMachineConstants.ControlPointUUID
+            every { indicateChar.properties } returns (
+                android.bluetooth.BluetoothGattCharacteristic.PROPERTY_WRITE or
+                    android.bluetooth.BluetoothGattCharacteristic.PROPERTY_INDICATE
+                )
+            val indicateCccd = mockk<android.bluetooth.BluetoothGattDescriptor>(relaxed = true)
+            every { indicateCccd.uuid } returns HeartRateInputConstants.ClientCharacteristicConfigUUID
+            every { indicateCccd.characteristic } returns indicateChar
+            bleServer.onDescriptorWriteRequest(
+                watchB, 20, indicateCccd, preparedWrite = false, responseNeeded = false, offset = 0,
+                value = byteArrayOf(0x02, 0x00)
+            )
+            org.junit.Assert.assertTrue(bleServer.isClientSubscribed(watchB, FitnessMachineConstants.ControlPointUUID))
+        } finally {
+            bleServer.coroutineContext.cancel()
+            io.mockk.unmockkConstructor(
+                android.bluetooth.BluetoothGattCharacteristic::class,
+                android.bluetooth.BluetoothGattDescriptor::class,
+                android.bluetooth.BluetoothGattService::class
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `dirConBridge hides HeartRateInputService characteristics from reads and writes`() {
+        val lifecycleChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+        every { lifecycleChar.uuid } returns HeartRateInputConstants.RideLifecycleUUID
+        every { lifecycleChar.value } returns byteArrayOf(0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00)
+        every { lifecycleChar.properties } returns (
+            android.bluetooth.BluetoothGattCharacteristic.PROPERTY_READ or
+                android.bluetooth.BluetoothGattCharacteristic.PROPERTY_WRITE
+            )
+        val hiddenSvc = mockk<BaseBleService>(relaxed = true)
+        every { hiddenSvc.service.uuid } returns HeartRateInputConstants.ServiceUUID
+        every { hiddenSvc.service.characteristics } returns listOf(lifecycleChar)
+
+        val ftmsChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+        every { ftmsChar.uuid } returns FitnessMachineConstants.FeatureUUID
+        every { ftmsChar.value } returns byteArrayOf(0x02, 0x00)
+        val ftmsSvc = mockk<BaseBleService>(relaxed = true)
+        every { ftmsSvc.service.uuid } returns FitnessMachineConstants.ServiceUUID
+        every { ftmsSvc.service.characteristics } returns listOf(ftmsChar)
+
+        BleServer::class.java.getDeclaredField("registeredServices").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val list = get(bleServer) as MutableList<BaseBleService>
+            list.add(hiddenSvc)
+            list.add(ftmsSvc)
+        }
+
+        val bridge = BleServer::class.java.getDeclaredField("dirConBridge").apply {
+            isAccessible = true
+        }.get(bleServer) as com.spop.poverlay.dircon.DirConGattBridge
+
+        org.junit.Assert.assertNull(bridge.readCharacteristic(HeartRateInputConstants.RideLifecycleUUID))
+        org.junit.Assert.assertFalse(bridge.writeCharacteristic(HeartRateInputConstants.RideLifecycleUUID, byteArrayOf(1)))
+        org.junit.Assert.assertArrayEquals(byteArrayOf(0x02, 0x00), bridge.readCharacteristic(FitnessMachineConstants.FeatureUUID))
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `bonded watch retains lifecycle CCCD across reconnect and counts as connected client`() {
+        io.mockk.mockkConstructor(
+            android.bluetooth.BluetoothGattCharacteristic::class,
+            android.bluetooth.BluetoothGattDescriptor::class,
+            android.bluetooth.BluetoothGattService::class
+        )
+        every { anyConstructed<android.bluetooth.BluetoothGattCharacteristic>().addDescriptor(any()) } returns true
+        every { anyConstructed<android.bluetooth.BluetoothGattCharacteristic>().setValue(any<ByteArray>()) } returns true
+        every { anyConstructed<android.bluetooth.BluetoothGattDescriptor>().setValue(any<ByteArray>()) } returns true
+        every { anyConstructed<android.bluetooth.BluetoothGattService>().addCharacteristic(any()) } returns true
+
+        val gattServer = mockk<BluetoothGattServer>(relaxed = true)
+        BleServer::class.java.getDeclaredField("gattServer").apply {
+            isAccessible = true
+            set(bleServer, gattServer)
+        }
+        val bondedWatch = mockk<android.bluetooth.BluetoothDevice>(relaxed = true)
+        every { bondedWatch.address } returns "CC:CC:CC:CC:CC:03"
+        every { bondedWatch.bondState } returns android.bluetooth.BluetoothDevice.BOND_BONDED
+        val unbondedWatch = mockk<android.bluetooth.BluetoothDevice>(relaxed = true)
+        every { unbondedWatch.address } returns "DD:DD:DD:DD:DD:04"
+        every { unbondedWatch.bondState } returns android.bluetooth.BluetoothDevice.BOND_NONE
+
+        val lifecycleChar = mockk<android.bluetooth.BluetoothGattCharacteristic>(relaxed = true)
+        val svc = mockk<android.bluetooth.BluetoothGattService>(relaxed = true)
+        every { svc.uuid } returns HeartRateInputConstants.ServiceUUID
+        every { lifecycleChar.uuid } returns HeartRateInputConstants.RideLifecycleUUID
+        every { lifecycleChar.service } returns svc
+        every { lifecycleChar.properties } returns (
+            android.bluetooth.BluetoothGattCharacteristic.PROPERTY_READ or
+                android.bluetooth.BluetoothGattCharacteristic.PROPERTY_NOTIFY
+            )
+        val cccd = mockk<android.bluetooth.BluetoothGattDescriptor>(relaxed = true)
+        every { cccd.uuid } returns HeartRateInputConstants.ClientCharacteristicConfigUUID
+        every { cccd.characteristic } returns lifecycleChar
+
+        try {
+            val hrInput = HeartRateInputService(bleServer)
+            every { hrInput.service.uuid } returns HeartRateInputConstants.ServiceUUID
+            BleServer::class.java.getDeclaredField("registeredServices").apply {
+                isAccessible = true
+                @Suppress("UNCHECKED_CAST")
+                (get(bleServer) as MutableList<BaseBleService>).add(hrInput)
+            }
+
+            // Both watches subscribe to 7A4C0003 only (no FTMS telemetry).
+            bleServer.onDescriptorWriteRequest(
+                bondedWatch, 1, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            bleServer.onDescriptorWriteRequest(
+                unbondedWatch, 2, cccd, preparedWrite = false, responseNeeded = true, offset = 0,
+                value = byteArrayOf(0x01, 0x00)
+            )
+            @Suppress("UNCHECKED_CAST")
+            val bleCountFlow = BleServer::class.java.getDeclaredField("mutableBleClientCount").apply {
+                isAccessible = true
+            }.get(bleServer) as MutableStateFlow<Int>
+            assertEquals(2, bleCountFlow.value)
+
+            // Both disconnect, then reconnect without rewriting CCCD.
+            bleServer.onConnectionStateChange(
+                bondedWatch, android.bluetooth.BluetoothGatt.GATT_SUCCESS, android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
+            )
+            bleServer.onConnectionStateChange(
+                unbondedWatch, android.bluetooth.BluetoothGatt.GATT_SUCCESS, android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
+            )
+            assertEquals(0, bleCountFlow.value)
+
+            bleServer.onConnectionStateChange(
+                bondedWatch, android.bluetooth.BluetoothGatt.GATT_SUCCESS, android.bluetooth.BluetoothProfile.STATE_CONNECTED
+            )
+            bleServer.onConnectionStateChange(
+                unbondedWatch, android.bluetooth.BluetoothGatt.GATT_SUCCESS, android.bluetooth.BluetoothProfile.STATE_CONNECTED
+            )
+
+            // Bonded watch is restored (ENABLED + counted); unbonded watch stays DISABLED.
+            assertEquals(1, bleCountFlow.value)
+            bleServer.onDescriptorReadRequest(bondedWatch, 3, 0, cccd)
+            bleServer.onDescriptorReadRequest(unbondedWatch, 4, 0, cccd)
+            verify(exactly = 1) {
+                gattServer.sendResponse(
+                    bondedWatch, 3, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0,
+                    match { it.contentEquals(byteArrayOf(0x01, 0x00)) }
+                )
+                gattServer.sendResponse(
+                    unbondedWatch, 4, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0,
+                    match { it.contentEquals(byteArrayOf(0x00, 0x00)) }
+                )
+            }
+
+            // Full BLE stop() must preserve bonded watch subscription across restart.
+            bleServer.stop()
+            BleServer::class.java.getDeclaredField("gattServer").apply {
+                isAccessible = true
+                set(bleServer, gattServer)
+            }
+            BleServer::class.java.getDeclaredField("registeredServices").apply {
+                isAccessible = true
+                @Suppress("UNCHECKED_CAST")
+                (get(bleServer) as MutableList<BaseBleService>).add(hrInput)
+            }
+            bleServer.onConnectionStateChange(
+                bondedWatch, android.bluetooth.BluetoothGatt.GATT_SUCCESS, android.bluetooth.BluetoothProfile.STATE_CONNECTED
+            )
+            bleServer.onDescriptorReadRequest(bondedWatch, 5, 0, cccd)
+            verify(exactly = 1) {
+                gattServer.sendResponse(
+                    bondedWatch, 5, android.bluetooth.BluetoothGatt.GATT_SUCCESS, 0,
+                    match { it.contentEquals(byteArrayOf(0x01, 0x00)) }
+                )
+            }
+        } finally {
+            bleServer.coroutineContext.cancel()
+            io.mockk.unmockkConstructor(
+                android.bluetooth.BluetoothGattCharacteristic::class,
+                android.bluetooth.BluetoothGattDescriptor::class,
+                android.bluetooth.BluetoothGattService::class
+            )
+        }
+    }
+
+    @Test
+    fun `malformed ride lifecycle broadcast extras are ignored without throwing`() {
+        val receiver = BleServer::class.java.getDeclaredField("rideLifecycleReceiver").apply {
+            isAccessible = true
+        }.get(bleServer) as android.content.BroadcastReceiver
+        val badIntent = mockk<android.content.Intent>()
+        every { badIntent.action } returns HeartRateInputConstants.ACTION_RIDE_LIFECYCLE
+        every { badIntent.getStringExtra(HeartRateInputConstants.EXTRA_STATE) } throws
+            android.os.BadParcelableException("Unknown class")
+
+        // Must not crash on the main thread.
+        receiver.onReceive(context, badIntent)
+    }
 }
 
 class FakeTimeProvider : TimeProvider {
