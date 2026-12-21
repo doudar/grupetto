@@ -71,6 +71,16 @@ class OutboundTransportServiceTest {
                 isEmulated = true,
             )
         )
+        assertFalse(
+            OutboundTransportService.shouldRun(
+                bleActive = true,
+                dirConEnabled = true,
+                antActive = true,
+                overlayRunning = false,
+                isEmulated = false,
+                isQuitting = true,
+            )
+        )
     }
 
     @Test

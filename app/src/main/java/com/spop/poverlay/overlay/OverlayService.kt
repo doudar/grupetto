@@ -461,13 +461,7 @@ class OverlayService : LifecycleEnabledService() {
         val dirConEnabled = isDirConEnabled()
         val shouldRunBle = bleEnabled && hasBleRuntimePermissions()
 
-        if (shouldRunBle) {
-            bleServer.setDirConTransportEnabled(dirConEnabled)
-            bleServer.start()
-        } else {
-            bleServer.stop()
-            bleServer.setDirConTransportEnabled(dirConEnabled)
-        }
+        bleServer.syncTransports(bleEnabled = shouldRunBle, dirConEnabled = dirConEnabled)
 
         val antEnabled = antPlusServer.isSupported && getSharedPreferences(
             ConfigurationRepository.SharedPrefsName, MODE_PRIVATE
@@ -501,36 +495,8 @@ class OverlayService : LifecycleEnabledService() {
         return prefs.getBoolean(ConfigurationRepository.Preferences.DirConEnabled.key, true)
     }
 
-    private fun hasBleRuntimePermissions(): Boolean {
-        val hasBaseBluetooth = ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.BLUETOOTH
-        ) == PackageManager.PERMISSION_GRANTED
-
-        val hasBluetoothAdmin = ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.BLUETOOTH_ADMIN
-        ) == PackageManager.PERMISSION_GRANTED
-
-        val hasFineLocation = ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val hasAdvertise = ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.BLUETOOTH_ADVERTISE
-            ) == PackageManager.PERMISSION_GRANTED
-            val hasConnect = ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.BLUETOOTH_CONNECT
-            ) == PackageManager.PERMISSION_GRANTED
-            return hasBaseBluetooth && hasBluetoothAdmin && hasFineLocation && hasAdvertise && hasConnect
-        }
-
-        return hasBaseBluetooth && hasBluetoothAdmin && hasFineLocation
-    }
+    private fun hasBleRuntimePermissions(): Boolean =
+        com.spop.poverlay.OutboundTransportService.hasOutboundBlePermissions(this)
 
     private fun removeOverlayViews() {
         shifterWindows?.close()

@@ -330,6 +330,7 @@ class ConfigurationViewModel(
     fun setBikeResistance(resistance: Int) { bikeControl?.localResistance(resistance) }
     fun stopBikeControl() { bikeControl?.localManual() }
     private var batteryOptimizationPromptShownThisSession = false
+    private var isQuitting = false
 
     init {
         updatePermissionState()
@@ -449,28 +450,26 @@ class ConfigurationViewModel(
         syncAntPlusTransport()
     }
 
+    private fun hasOutboundBlePermissions(): Boolean =
+        OutboundTransportService.hasOutboundBlePermissions(getApplication())
+
     private fun syncOutboundTransports() {
         if (isPreview) return
-        val shouldRunBle = bleTxEnabled.value && hasBluetoothPermissions()
-        if (shouldRunBle) {
-            bleServer.setDirConTransportEnabled(dirConEnabled.value)
-            bleServer.start()
-        } else {
-            bleServer.stop()
-            bleServer.setDirConTransportEnabled(dirConEnabled.value)
-        }
+        val shouldRunBle = bleTxEnabled.value && hasOutboundBlePermissions()
+        bleServer.syncTransports(bleEnabled = shouldRunBle, dirConEnabled = dirConEnabled.value)
         syncHeadlessTransportService()
     }
 
     private fun syncHeadlessTransportService() {
-        if (isPreview) return
+        if (isPreview || isQuitting) return
         OutboundTransportService.sync(
             context = getApplication(),
-            bleActive = bleTxEnabled.value && hasBluetoothPermissions(),
+            bleActive = bleTxEnabled.value && hasOutboundBlePermissions(),
             dirConEnabled = dirConEnabled.value,
             antActive = antPlusTxEnabled.value && antPlusSupported,
             overlayRunning = isOverlayRunning.value,
             isEmulated = emulatedModel != null,
+            isQuitting = isQuitting,
         )
     }
 
@@ -548,6 +547,7 @@ class ConfigurationViewModel(
     }
 
     fun onQuitClicked() {
+        isQuitting = true
         calibration.setEnabled(false)
         bikeControl?.stop()
         powerMeters.stop()
@@ -599,6 +599,7 @@ class ConfigurationViewModel(
     }
 
     fun onAppResumed() {
+        isQuitting = false
         OverlayService.configurationVisible.value = true
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
@@ -622,6 +623,7 @@ class ConfigurationViewModel(
     fun onAppStopped() {
         boardCalibration.close()
         OverlayService.configurationVisible.value = false
+        if (isQuitting) return
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
                 getApplication(),

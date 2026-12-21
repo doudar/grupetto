@@ -15,6 +15,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.spop.poverlay.overlay.OverlayService
+import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,7 +54,8 @@ class OutboundTransportService : Service() {
             antActive: Boolean,
             overlayRunning: Boolean,
             isEmulated: Boolean,
-        ): Boolean = !isEmulated && !overlayRunning && (bleActive || dirConEnabled || antActive)
+            isQuitting: Boolean = false,
+        ): Boolean = !isQuitting && !isEmulated && !overlayRunning && (bleActive || dirConEnabled || antActive)
 
         internal fun notificationText(
             bleActive: Boolean,
@@ -72,6 +74,34 @@ class OutboundTransportService : Service() {
             }
         }
 
+        /** Permissions needed to advertise/serve outbound BLE GATT (does not require scan). */
+        fun hasOutboundBlePermissions(context: Context): Boolean {
+            val hasBaseBluetooth = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.BLUETOOTH
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasBluetoothAdmin = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.BLUETOOTH_ADMIN
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasFineLocation = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val hasAdvertise = ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.BLUETOOTH_ADVERTISE
+                ) == PackageManager.PERMISSION_GRANTED
+                val hasConnect = ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.BLUETOOTH_CONNECT
+                ) == PackageManager.PERMISSION_GRANTED
+                return hasBaseBluetooth && hasBluetoothAdmin && hasFineLocation && hasAdvertise && hasConnect
+            }
+            return hasBaseBluetooth && hasBluetoothAdmin && hasFineLocation
+        }
+
         fun sync(
             context: Context,
             bleActive: Boolean,
@@ -79,10 +109,11 @@ class OutboundTransportService : Service() {
             antActive: Boolean,
             overlayRunning: Boolean = OverlayService.isRunning.value,
             isEmulated: Boolean = (context.applicationContext as? GrupettoApplication)?.emulatedModel != null,
+            isQuitting: Boolean = false,
         ) {
             val appContext = context.applicationContext
             val serviceIntent = Intent(appContext, OutboundTransportService::class.java)
-            if (shouldRun(bleActive, dirConEnabled, antActive, overlayRunning, isEmulated)) {
+            if (shouldRun(bleActive, dirConEnabled, antActive, overlayRunning, isEmulated, isQuitting)) {
                 try {
                     ContextCompat.startForegroundService(appContext, serviceIntent)
                 } catch (e: IllegalStateException) {
@@ -113,17 +144,15 @@ class OutboundTransportService : Service() {
             )
         }
         val state = readDesiredTransportState()
-        val notification = buildNotification(
+        postForegroundNotification(
             notificationText(state.bleActive, state.dirConEnabled, state.antActive)
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NotificationId,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(NotificationId, notification)
+        val app = application as GrupettoApplication
+        if (app.emulatedModel == null) {
+            // Ensure inbound BLE HR straps and external power meters reconnect if Android
+            // restarts this START_STICKY service in a fresh process without MainActivity/OverlayService.
+            HeartRateManager.start(this)
+            app.powerMeterManager.start()
         }
         acquireWakeLock()
     }
@@ -143,22 +172,34 @@ class OutboundTransportService : Service() {
             return START_NOT_STICKY
         }
 
-        // Keep transports active if Android restarts this service via START_STICKY.
-        if (state.bleActive) {
-            app.bleServer.setDirConTransportEnabled(state.dirConEnabled)
-            app.bleServer.start()
-        } else {
-            app.bleServer.stop()
-            app.bleServer.setDirConTransportEnabled(state.dirConEnabled)
-        }
+        // Keep transports active if Android restarts this service via START_STICKY without
+        // tearing down live DirCon clients when BLE is off or unavailable.
+        app.bleServer.syncTransports(bleEnabled = state.bleActive, dirConEnabled = state.dirConEnabled)
         if (state.antActive) app.antPlusServer.start() else app.antPlusServer.stop()
 
-        val notifications = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        notifications.notify(
-            NotificationId,
-            buildNotification(notificationText(state.bleActive, state.dirConEnabled, state.antActive))
+        // Don't hold a foreground service or wake lock if Bluetooth/ANT+ could not actually start.
+        if (!app.bleServer.hasActiveTransport && !state.antActive) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        postForegroundNotification(
+            notificationText(state.bleActive, state.dirConEnabled, state.antActive)
         )
         return START_STICKY
+    }
+
+    private fun postForegroundNotification(text: String) {
+        val notification = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NotificationId,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+        } else {
+            startForeground(NotificationId, notification)
+        }
     }
 
     override fun onDestroy() {
@@ -183,37 +224,10 @@ class OutboundTransportService : Service() {
         val antEnabled = app.antPlusServer.isSupported &&
             prefs.getBoolean(ConfigurationRepository.Preferences.AntPlusTxEnabled.key, false)
         return DesiredTransportState(
-            bleActive = bleEnabled && hasBleRuntimePermissions(),
+            bleActive = bleEnabled && hasOutboundBlePermissions(this),
             dirConEnabled = dirConEnabled,
             antActive = antEnabled,
         )
-    }
-
-    private fun hasBleRuntimePermissions(): Boolean {
-        val hasBaseBluetooth = ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.BLUETOOTH
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasBluetoothAdmin = ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.BLUETOOTH_ADMIN
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasFineLocation = ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val hasAdvertise = ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.BLUETOOTH_ADVERTISE
-            ) == PackageManager.PERMISSION_GRANTED
-            val hasConnect = ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.BLUETOOTH_CONNECT
-            ) == PackageManager.PERMISSION_GRANTED
-            return hasBaseBluetooth && hasBluetoothAdmin && hasFineLocation && hasAdvertise && hasConnect
-        }
-        return hasBaseBluetooth && hasBluetoothAdmin && hasFineLocation
     }
 
     private fun acquireWakeLock() {
