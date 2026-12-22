@@ -6,12 +6,12 @@ import android.os.IBinder
 import android.os.Parcel
 import com.spop.poverlay.sensor.discovery.BikeTelemetrySample
 import com.spop.poverlay.sensor.interfaces.EquipmentReader
-import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
 import com.spop.poverlay.sensor.interfaces.bikeFrame
 import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.map
+import org.afferfree.client.AfferFree
 
 private const val CALLBACK = "com.onepeloton.workoutservices.metrics.IMetricsServiceCallback"
 
@@ -64,7 +64,7 @@ internal class MetricsSensor : EquipmentReader() {
         }
         samples.tryEmit(sample)
         publishFrame {
-            bikeFrame(NATIVE_SOURCE, sample.watts, sample.rpm.roundToInt(), sample.resistance.roundToInt())
+            bikeFrame(AfferFree.METRICS_SERVICE, sample.watts, sample.rpm.roundToInt(), sample.resistance.roundToInt())
         }
     }
 

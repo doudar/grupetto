@@ -109,6 +109,7 @@ class EquipmentFallbackTest {
         var passive = Passive.Available
         val passiveConnected = CompletableDeferred<Unit>()
         var managesAffernet = false
+        var anotherSensorData = false
         var installedBindFails = false
         var silentUntilStop = false
         var singlePlusSample = false
@@ -262,8 +263,11 @@ class EquipmentFallbackTest {
                 native = if (forced) null else if (plus) SensorSelection.BikePlus else SensorSelection.BikeV1,
                 discover = {
                     check(!forced)
-                    listOf(candidate(V1BikeService.SensorData, "DiscoveryFixtureService"),
-                        candidate(V1BikeService.Affernet, "InterfaceProbeFixtureService"))
+                    buildList {
+                        add(candidate(V1BikeService.SensorData, "DiscoveryFixtureService"))
+                        add(candidate(V1BikeService.Affernet, "InterfaceProbeFixtureService"))
+                        if (anotherSensorData) add(candidate(V1BikeService.SensorData, "OtherSensorService"))
+                    }
                 },
                 installed = { if (installed) AfferFreeEndpoint(AfferFree.intent(), managesAffernet) else null },
                 metricsAvailable = ::metricsAvailable,
@@ -371,10 +375,11 @@ class EquipmentFallbackTest {
         assertEquals(listOf("bind Affernet", "release Affernet"), fixture.calls.toList())
     }
 
-    @Test fun wrongV1InterfaceFallsBackToSharedMetricsBeforeManagedAfferFree() = runBlocking {
-        // The service advertises V1 but returns a different Binder. All collectors share one callback.
-        val fixture = Fixture("vendor.cycle.PLUS").apply {
+    @Test fun managedStandaloneAllowsOneSilentSensorDataAttemptBeforeSharedMetrics() = runBlocking {
+        val fixture = Fixture("vendor.cycle.PLUS", legacy = true).apply {
             managesAffernet = true
+            silentUntilStop = true
+            anotherSensorData = true
             metrics = Metrics.OneSample
         }
         testSession(fixture) { sensor ->
@@ -392,8 +397,8 @@ class EquipmentFallbackTest {
         }
         assertNull(fixture.metricsCallback)
         assertEquals(1, fixture.metricsLookups)
-        assertEquals(listOf("bind Affernet", "release Affernet", "bind Metrics", "register Metrics",
-            "unregister Metrics", "release Metrics"), fixture.calls.toList())
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind silent SensorData", "release silent SensorData",
+            "bind Metrics", "register Metrics", "unregister Metrics", "release Metrics"), fixture.calls.toList())
     }
 
     @Test fun unusableMetricsReleasesBeforeManagedAfferFree() = runBlocking {
@@ -411,7 +416,8 @@ class EquipmentFallbackTest {
             }
             val registration = if (response == Metrics.Silent) listOf("register Metrics", "unregister Metrics")
                 else emptyList()
-            assertEquals(listOf("bind Affernet", "release Affernet", "bind Metrics") + registration +
+            assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData",
+                "bind Metrics") + registration +
                 listOf("release Metrics", "bind installed", "subscribe", "unsubscribe", "release installed"),
                 fixture.calls.toList())
         }
@@ -515,7 +521,7 @@ class EquipmentFallbackTest {
         assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
     }
 
-    @Test fun unconfirmedG700AcceptsOnlySensorDataFromStandaloneAndRestoresDiscovery() = runBlocking {
+    @Test fun unconfirmedG700AcceptsOnlyInternalBikeReadingsFromStandaloneAndRestoresDiscovery() = runBlocking {
         val fixture = Fixture()
         testSession({ fixture.g700(it, standalone = true) }) { sensor ->
             assertEquals(197.5f, sensor.power.first())
@@ -523,8 +529,15 @@ class EquipmentFallbackTest {
             assertFalse(sensor.status.value.calibrationAvailable)
             assertFalse(checkNotNull(sensor.bikeControl).state.value.connected)
             checkNotNull(fixture.listener).onMetrics(sample().apply {
-                putString(AfferFree.SOURCE, AfferFree.USB)
+                putString(AfferFree.SOURCE, AfferFree.METRICS_SERVICE)
                 putLong(AfferFree.SEQUENCE, 2L)
+            })
+            sensor.status.first { it.connected && it.message.endsWith("MetricsService") }
+            assertFalse(sensor.status.value.calibrationAvailable)
+            assertFalse(checkNotNull(sensor.bikeControl).state.value.connected)
+            checkNotNull(fixture.listener).onMetrics(sample().apply {
+                putString(AfferFree.SOURCE, AfferFree.USB)
+                putLong(AfferFree.SEQUENCE, 3L)
             })
             sensor.status.first { it.message.startsWith("Native service unavailable") }
             assertNull(fixture.listener)
@@ -598,20 +611,60 @@ class EquipmentFallbackTest {
                 assertTrue(installedAfferFree(fixture)?.managesAffernet == true)
             }
             testSession(fixture, forced = forced) { assertEquals(197.5f, it.power.first()) }
-            val native = if (forced) emptyList() else listOf("bind Affernet", "release Affernet")
+            val native = if (forced) emptyList() else listOf("bind Affernet", "release Affernet",
+                "bind SensorData", "release SensorData")
             assertEquals(native + listOf("bind installed", "subscribe", "unsubscribe", "release installed"),
                 fixture.calls.toList())
         }
     }
 
-    @Test fun unavailableManagedStandaloneFallsBackToProtectedSensorData() = runBlocking {
-        val fixture = Fixture(legacy = true).apply { managesAffernet = true; installedBindFails = true }
+    @Test fun nativeSensorDataWinsOverMetricsAndManagedStandalone() = runBlocking {
+        val fixture = Fixture(legacy = true).apply { managesAffernet = true; metrics = Metrics.OneSample }
         testSession(fixture) { sensor ->
             assertEquals(250.5f, sensor.power.first())
             assertEquals(EquipmentProvider.SensorData, sensor.status.value.provider)
         }
-        assertEquals(listOf("bind Affernet", "release Affernet", "bind installed", "release installed",
-            "bind passive", "bind SensorData", "release SensorData", "release passive"), fixture.calls.toList())
+        assertEquals(0, fixture.metricsLookups)
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData"),
+            fixture.calls.toList())
+    }
+
+    @Test fun failedManagedStandaloneMovesStraightToBuiltInAfterAllNativeReaders() = runBlocking {
+        val fixture = Fixture().apply {
+            managesAffernet = true
+            metrics = Metrics.Denied
+            installedBindFails = true
+        }
+        testSession(fixture) { sensor ->
+            sensor.status.first { it.provider == EquipmentProvider.BuiltIn && it.message.contains("unavailable") }
+        }
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind SensorData", "release SensorData",
+            "bind Metrics", "release Metrics", "bind installed", "release installed",
+            "bind passive", "bind built-in", "release built-in", "release passive"), fixture.calls.toList())
+    }
+
+    @Test fun standaloneMetricsReplacesHeldSensorDataWithoutEnablingCalibration() = runBlocking {
+        val fixture = Fixture().apply { managesAffernet = true }
+        testSession(fixture, forced = true) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            assertTrue(sensor.status.value.calibrationAvailable)
+            val listener = checkNotNull(fixture.listener)
+            listener.onDisconnected()
+            listener.onMetrics(sample().apply {
+                putString(AfferFree.SOURCE, AfferFree.METRICS_SERVICE)
+                putDouble(AfferFree.WATTS, 121.75)
+                putLong(AfferFree.SEQUENCE, 2L)
+            })
+            sensor.power.first { it == 121.75f }
+            assertTrue(sensor.status.value.message.endsWith("MetricsService"))
+            assertFalse(sensor.status.value.calibrationAvailable)
+            assertEquals(0L, sensor.holdReadingsUntilMs)
+            assertEquals("Not tried", sensor.metricsResult)
+            listener.onMetrics(sample().apply { putLong(AfferFree.SEQUENCE, 3L) })
+            sensor.power.first { it == 197.5f }
+            assertTrue(sensor.status.value.calibrationAvailable)
+            assertSame(listener, fixture.listener)
+        }
     }
 
     @Test fun standaloneSensorDataRecoversOnTheSameSubscriptionAfterADroppedRound() = runBlocking {
@@ -990,7 +1043,7 @@ class EquipmentFallbackTest {
     }
 
     @Test fun originalBikeDisplaysAndSharesCorrectedWattsWhilePreservingRawPower() = runBlocking {
-        val reading = Reading(197.5f, 70f, 41, sensorData = true, adc = 675)
+        val reading = Reading(197.5f, 70f, 41, source = AfferFree.SENSOR_DATA, adc = 675)
         for (share in listOf(false, true)) {
             val sensor = AfferFreeSensorInterface(Machine.BIKE, share)
             val outgoing = async(start = CoroutineStart.UNDISPATCHED) { sensor.frames.first() }
@@ -1036,9 +1089,24 @@ class EquipmentFallbackTest {
         assertEquals(PowerDisplay(0f), tread.displayPower.first())
     }
 
+    @Test fun workoutMetricsKeepTheirSourceAndTimestampWithoutRawSensorFields() {
+        val received = SystemClock.elapsedRealtime() - 1500
+        val packet = sample().apply {
+            putString(AfferFree.SOURCE, AfferFree.METRICS_SERVICE)
+            putLong(AfferFree.RECEIVED_MS, received)
+            putInt(AfferFree.ADC, 675)
+        }
+        assertEquals(Reading(197.5f, 70f, 41, source = AfferFree.METRICS_SERVICE, receivedMs = received),
+            equipmentReading(Machine.BIKE, packet))
+        assertNull(equipmentReading(Machine.PLUS, packet))
+        assertNull(equipmentReading(Machine.TREAD, packet))
+        packet.putLong(AfferFree.RECEIVED_MS, SystemClock.elapsedRealtime() - AfferFree.METRICS_MAX_AGE_MS - 1)
+        assertNull(equipmentReading(Machine.BIKE, packet))
+    }
+
     @Test fun standaloneSamplesRequireFreshMatchingCompleteTelemetry() {
         val packet = sample()
-        assertEquals(Reading(197.5f, 70f, 41, sensorData = true, receivedMs = packet.getLong(AfferFree.RECEIVED_MS)),
+        assertEquals(Reading(197.5f, 70f, 41, source = AfferFree.SENSOR_DATA, receivedMs = packet.getLong(AfferFree.RECEIVED_MS)),
             equipmentReading(Machine.BIKE, packet))
         assertNull(equipmentReading(Machine.PLUS, packet))
         assertNull(equipmentReading(Machine.NONE, packet))

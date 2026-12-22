@@ -220,11 +220,12 @@ diagnostic app remains installed but is not running a capture.
 Grupetto discovers enabled services advertising the Affernet V1 or SensorData
 intent contracts across packages. Intent-based Android package visibility queries
 allow renamed implementations to be found without adding their package names.
-Affernet V1 has priority; SensorData is considered only when no enabled Affernet V1
-provider is discovered. An inaccessible Affernet provider still prevents a legacy
-serial takeover. Accessible system implementations are preferred, followed by other
-implementations in deterministic component-name order. This selection only applies
-to the original Bike; Bike+ and Tread keep their existing interfaces.
+Automatic selection tries accessible Affernet V1 services before SensorData,
+then MetricsService, installed AfferFree and built-in AfferFree. Within each
+native V1 protocol, system implementations come first, followed by other
+implementations in component-name order. See the
+[connection guide](bike-service-discovery.md) for the SensorData retry rules
+and how Grupetto handles an installed app that manages Affernet.
 
 The fallback binds explicitly to the discovered component (on the tested bike,
 `com.peloton.sensor.SensorService`) with the
@@ -240,16 +241,16 @@ in tenths of a watt; cadence and resistance are whole units. The Binder bundle's
 packet itself. Nonzero scaling is covered by synthetic packets, not a live ride.
 
 The returned Binder descriptor must match the advertised protocol before telemetry
-requests are sent. Binding has a five-second timeout, followed by up to six seconds
-to receive all three metrics. An unsuccessful attempt is unbound before another
-provider of the selected protocol is tried. No providers are bound concurrently.
+requests are sent. Binding has a four-second timeout. Once the interface is
+verified, Grupetto allows five seconds for all three metrics and six seconds
+between readings. Each unsuccessful reader is released before the next one starts.
 Unknown Binder interfaces are logged and rejected; a new wire protocol still needs
 an adapter even if developer permissions reveal the service hosting it.
 
 The three flows share one connection and poller. Stopping the interface cancels
 polling, closes the response handler, and unbinds. There are no service-side
-repeating commands to leave running. Affernet binding failures or missing
-callbacks do not trigger a serial takeover; Grupetto never force-stops Affernet.
+repeating commands to leave running. On some Bikes, Grupetto keeps a passive
+Affernet connection open or requests a stop after a SensorData timeout.
 This is telemetry support only and adds no calibration-write capability. Existing
 external power-meter selection still wraps this native telemetry interface.
 

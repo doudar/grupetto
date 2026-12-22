@@ -25,11 +25,10 @@ The Tread connection reads telemetry only; it does not control belt speed or inc
 
 **Automatic sensor connections**
 
-On an original Bike, Grupetto tries Affernet first. If that fails, it tries
-SensorData, installed AfferFree and finally built-in AfferFree. When the
-installed app manages Affernet itself, Grupetto tries it before opening
-SensorData directly. Both AfferFree readers can use the Bike’s internal
-sensors without an FTDI adapter.
+On an original Bike, Grupetto tries Affernet, SensorData, MetricsService,
+installed AfferFree and built-in AfferFree in that order. It stays with
+the first reader that delivers live readings. Both AfferFree readers can
+use the Bike’s internal sensors without an FTDI adapter.
 
 On Bike+, leave automatic selection on. If built-in AfferFree needs USB
 access, Android asks you to allow Grupetto to use the Bike+ controller.
@@ -40,8 +39,8 @@ Open **Advanced settings → Diagnostics** to see the current service and
 connection status. **Use AfferFree** switches to an open-source alternative
 to Affernet, Peloton’s service for bike data. On the original Bike, the reader
 keeps Affernet connected without requesting data and can ask Android to stop
-it if readings fail. Diagnostics pauses service scans while SensorData or
-AfferFree is in use. **Export report** opens Android’s file picker. See
+it if readings fail. Diagnostics pauses service scans while SensorData,
+MetricsService or AfferFree is in use. **Export report** opens Android’s file picker. See
 [connection details and troubleshooting](docs/bike-service-discovery.md#built-in-afferfree).
 
 When standalone AfferFree is unavailable, other Android apps can

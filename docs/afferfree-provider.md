@@ -53,6 +53,7 @@ Binding shares Grupetto's [current sensor selection](bike-service-discovery.md),
 | --- | --- | --- |
 | `usb` | Built-in AfferFree using direct USB | 500 ms |
 | `sensor_data` | Original Bike SensorData, including the built-in serial path | 1,000 ms |
+| `metrics_service` | Original Bike workout metrics without raw sensor or control data | 2,500 ms |
 | `grupetto_native` | Grupetto's native Affernet connection | 500 ms |
 
 Each update represents one complete reading. Bike metrics include watts, cadence and actual resistance. Bike+ also reports target resistance. Fresh external power takes priority over bike watts. Tread speed is in mph and grade is a percentage. Check for optional fields before using them. A zero measurement can be valid.
