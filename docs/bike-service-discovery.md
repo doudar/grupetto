@@ -33,6 +33,30 @@ Start the overlay again when ready. If you had a manually selected service,
 saved service and the AfferFree preference. Exit model emulation before
 changing services.
 
+## G700 and PLTN-ATR tablets
+
+The same tablet can run on an original Bike or a Bike+. Leave service
+selection on **Automatic**. Grupetto checks the Android `peloton_platform`
+setting once at startup to choose the native reader.
+
+- **`v1`** selects the original Bike readers, including built-in SensorData.
+- **`titan`** selects Bike+. With no platform setting, a Titan USB controller
+  (`317e:a005`) also identifies a Bike+ before you grant USB access.
+- **Blank platform and no recognized USB controller** keeps Bike+ first.
+  If that reader never produces a complete sample, Grupetto releases it
+  and tries original Bike services. It accepts a connection only after
+  receiving valid power, cadence and resistance. A failed USB scan or
+  multiple selected controllers do not qualify for this fallback.
+
+The fallback reads telemetry only. It does not stop Affernet, change
+resistance or enable calibration. A Bike+ that loses readings during a ride
+stays on the Bike+ path. If you prefer AfferFree, Grupetto skips the native
+readers and checks for original Bike SensorData under the same conditions.
+
+If detection fails, **Export report** in Diagnostics includes the platform
+and service results. To check the platform directly, run
+`adb shell settings get global peloton_platform`.
+
 ## Built-in AfferFree
 
 The settings header shows the selected reader and connection status. Both
@@ -41,7 +65,7 @@ Grupetto needs no ADB serial permission for this path.
 
 | Equipment | Connection | Readings |
 | --- | --- | --- |
-| Original Bike (RB1VO or RB1VQ) | Built-in Android SensorData on supported, unlocked tablets, or a dedicated FTDI adapter (`0403:6001` or `0403:6015`, 19,200 baud) | Cadence, power and manual resistance |
+| Original Bike (RB1VO, RB1VQ, or a shared G700/PLTN-ATR tablet) | Built-in Android SensorData on supported, unlocked tablets, or a dedicated FTDI adapter (`0403:6001` or `0403:6015`, 19,200 baud) | Cadence, power and manual resistance |
 | Bike+ | Titan USB `317e:a005` | Cadence, power and target resistance. Trainer control requires a verified Bike+ and fresh readings. |
 | Tread | Prism USB `317e:a004` | Current speed and incline, read-only |
 

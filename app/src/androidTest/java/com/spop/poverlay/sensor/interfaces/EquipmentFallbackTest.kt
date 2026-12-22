@@ -87,6 +87,7 @@ class EquipmentFallbackTest {
         var managesAffernet = false
         var installedBindFails = false
         var silentUntilStop = false
+        var singlePlusSample = false
         var stopDenied = false
         private val silent get() = silentUntilStop && "stop Affernet" !in calls
         private val stock = object : Binder() {
@@ -152,8 +153,9 @@ class EquipmentFallbackTest {
                     true
                 }
                 "SensorData" -> legacy && super.bindService(intent, connection, flags)
-                "Bike+" -> plus && super.bindService(Intent("vendor.cycle.PLUS").setClassName(
-                    "com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService"),
+                "Bike+" -> plus && super.bindService(Intent("vendor.cycle.PLUS")
+                    .putExtra("singleSample", singlePlusSample)
+                    .setClassName("com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService"),
                     connection, flags)
                 "Tread" -> false
                 "installed" -> {
@@ -201,12 +203,30 @@ class EquipmentFallbackTest {
                 },
                 installed = { if (installed) AfferFreeEndpoint(AfferFree.intent(), managesAffernet) else null },
                 internalBike = { !plus })
+
+        fun g700(owner: Job, allowV1Fallback: Boolean = true, standalone: Boolean = false, forced: Boolean = false) =
+            EquipmentSensorInterface(this, CoroutineScope(owner), Machine.NONE, controlSupported = true,
+                native = if (forced) null else SensorSelection.BikePlus, allowV1Fallback = allowV1Fallback,
+                discover = {
+                    calls += "discover V1"
+                    buildList {
+                        if (legacy) add(candidate(V1BikeService.SensorData, "DiscoveryFixtureService"))
+                        if (v1 != null) add(candidate(V1BikeService.Affernet, "InterfaceProbeFixtureService"))
+                    }
+                },
+                installed = { if (standalone) AfferFreeEndpoint(AfferFree.intent(), true) else null },
+                internalBike = { builtIn != null },
+                pauseScans = { calls += if (it) "pause scans" else "resume scans" })
     }
 
     private suspend fun testSession(fixture: Fixture, forced: Boolean = false, installed: Boolean = true,
+        check: suspend (EquipmentSensorInterface) -> Unit) =
+        testSession({ fixture.sensor(it, forced, installed) }, check)
+
+    private suspend fun testSession(create: (Job) -> EquipmentSensorInterface,
         check: suspend (EquipmentSensorInterface) -> Unit) = coroutineScope {
         val owner = SupervisorJob()
-        val sensor = fixture.sensor(owner, forced, installed)
+        val sensor = create(owner)
         val power = launch { sensor.power.collect() }
         val cadence = launch { sensor.cadence.collect() }
         try {
@@ -297,6 +317,106 @@ class EquipmentFallbackTest {
             assertFalse(status.calibrationAvailable)
         }
         assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
+    }
+
+    private fun assertReadOnly(sensor: EquipmentSensorInterface, protocol: BikeProtocol) {
+        val status = sensor.status.value
+        assertTrue(status.connected)
+        assertEquals(protocol, status.profile?.protocol)
+        assertFalse(status.calibrationAvailable)
+        val control = checkNotNull(sensor.bikeControl)
+        assertFalse(control.state.value.connected)
+        assertFalse(control.localResistance(42))
+    }
+
+    @Test fun g700ReleasesFailedBikePlusBeforeSharingReadOnlyV1() = runBlocking {
+        val fixture = Fixture("vendor.cycle.V1", legacy = true)
+        testSession({ fixture.g700(it) }) { sensor ->
+            assertEquals(1234.5f, sensor.power.first())
+            assertEquals(0f, sensor.cadence.first())
+            assertReadOnly(sensor, BikeProtocol.AffernetV1)
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+", "discover V1", "bind Affernet", "release Affernet"),
+            fixture.calls.toList())
+    }
+
+    @Test fun g700SensorDataProbePausesScansWithoutStoppingAffernet() = runBlocking {
+        val fixture = Fixture(legacy = true)
+        testSession({ fixture.g700(it) }) { sensor ->
+            assertEquals(250.5f, sensor.power.first())
+            assertReadOnly(sensor, BikeProtocol.SensorData)
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+", "discover V1", "pause scans",
+            "bind SensorData", "release SensorData", "resume scans"), fixture.calls.toList())
+    }
+
+    @Test fun g700RejectsWrongDescriptorAndReleasesTheProbe() = runBlocking {
+        val fixture = Fixture("vendor.cycle.PLUS")
+        testSession({ fixture.g700(it) }) { sensor ->
+            sensor.status.first { it.message.startsWith("Native service unavailable") }
+            assertFalse(sensor.status.value.connected)
+            assertFalse(checkNotNull(sensor.bikeControl).state.value.connected)
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+", "discover V1", "bind Affernet", "release Affernet"),
+            fixture.calls.toList())
+    }
+
+    @Test fun verifiedG700BikePlusNeverSwitchesToV1EvenWhenTelemetryStops() = runBlocking {
+        val fixture = Fixture("vendor.cycle.V1", plus = true).apply { singlePlusSample = true }
+        testSession({ fixture.g700(it) }) { sensor ->
+            assertEquals(1234.5f, sensor.power.first())
+            assertEquals(BikeProtocol.AffernetBikePlus, sensor.status.value.profile?.protocol)
+            assertEquals(0f, sensor.power.first { it == 0f })
+            sensor.status.first { it.message.startsWith("Native service unavailable") }
+            assertFalse(checkNotNull(sensor.bikeControl).state.value.connected)
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
+    }
+
+    @Test fun missingControllerAloneDoesNotEnableV1Fallback() = runBlocking {
+        val fixture = Fixture("vendor.cycle.V1", legacy = true)
+        testSession({ fixture.g700(it, allowV1Fallback = false) }) { sensor ->
+            sensor.status.first { it.message.startsWith("Native service unavailable") }
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
+    }
+
+    @Test fun unconfirmedG700AcceptsOnlySensorDataFromStandaloneAndRestoresDiscovery() = runBlocking {
+        val fixture = Fixture()
+        testSession({ fixture.g700(it, standalone = true) }) { sensor ->
+            assertEquals(197.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertFalse(sensor.status.value.calibrationAvailable)
+            assertFalse(checkNotNull(sensor.bikeControl).state.value.connected)
+            checkNotNull(fixture.listener).onMetrics(sample().apply {
+                putString(AfferFree.SOURCE, AfferFree.USB)
+                putLong(AfferFree.SEQUENCE, 2L)
+            })
+            sensor.status.first { it.message.startsWith("Native service unavailable") }
+            assertNull(fixture.listener)
+            assertEquals("resume scans", fixture.calls.last())
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+", "discover V1", "pause scans",
+            "bind installed", "subscribe", "unsubscribe", "release installed", "resume scans"), fixture.calls.toList())
+    }
+
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 24)
+    fun g700CanPreferBuiltInWithoutTakingOverAffernet() = runBlocking {
+        val fixture = Fixture()
+        val owner = SupervisorJob()
+        val reader = SensorDataTest.readerUntilStop(false) { true }
+        fixture.builtIn = AfferFreeService.LocalBinder(CoroutineScope(owner), reader) { false }
+        try {
+            testSession({ fixture.g700(it, forced = true) }) { sensor ->
+                assertEquals(219.5f, sensor.power.first())
+                assertEquals(EquipmentProvider.BuiltIn, sensor.status.value.provider)
+                assertFalse(sensor.status.value.calibrationAvailable)
+                assertNull(sensor.bikeControl)
+            }
+        } finally {
+            owner.cancelAndJoin()
+        }
+        assertEquals(listOf("pause scans", "bind built-in", "release built-in", "resume scans"), fixture.calls.toList())
     }
 
     @Test fun preferringAfferFreeKeepsOnePassiveBindingUntilTheLastReaderLeaves() = runBlocking {
@@ -623,7 +743,9 @@ class EquipmentFallbackTest {
             val fixture = Fixture()
             val owner = SupervisorJob()
             val sensor = EquipmentSensorInterface(fixture, CoroutineScope(owner), machine, false,
-                native = native, discover = { error("Unexpected V1 probe") }, installed = { null })
+                native = native, allowV1Fallback = true,
+                discover = { fixture.calls += "discover V1"; emptyList() },
+                installed = { null }, internalBike = { false })
             val power = launch { sensor.power.collect() }
             try {
                 withTimeout(5_000) { while ("release built-in" !in fixture.calls) delay(10) }

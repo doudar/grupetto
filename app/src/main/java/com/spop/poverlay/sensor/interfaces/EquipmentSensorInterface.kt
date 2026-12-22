@@ -24,6 +24,7 @@ import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
 import com.spop.poverlay.sensor.v1new.discoverV1BikeServices
 import com.spop.poverlay.sensor.v1new.selectV1BikeServices
 import com.spop.poverlay.sensor.withBikeService
+import com.spop.poverlay.util.IsG700CrossTrainer
 import com.spop.poverlay.util.windowed
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
@@ -37,6 +38,7 @@ import org.afferfree.EquipmentEvent
 import org.afferfree.Machine
 import org.afferfree.Reading
 import org.afferfree.Waiting
+import org.afferfree.canProbeSensorData
 import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
 import org.afferfree.usesInternalBikeSensor
@@ -77,15 +79,22 @@ internal class EquipmentSensorInterface(
     private val machine: Machine,
     controlSupported: Boolean,
     private val native: SensorSelection? = null, // null when AfferFree is preferred
+    allowV1Fallback: Boolean = false,
     private val discover: () -> List<V1ServiceCandidate> = {
         discoverV1BikeServices(context).filterNot { it.packageName == "${context.packageName}.test" }
     },
     private val installed: () -> AfferFreeEndpoint? = { installedAfferFree(context) },
-    private val internalBike: () -> Boolean = { usesInternalBikeSensor(context) },
+    private val internalBike: () -> Boolean = {
+        if (machine == Machine.NONE && allowV1Fallback) canProbeSensorData(context) else usesInternalBikeSensor(context)
+    },
     private val powerCalibration: GrupettoCalibrationManager? = null,
     private val pauseScans: suspend (Boolean) -> Unit = {},
     private val onCalibrationLost: suspend () -> Unit = {},
 ) : LiveEquipment {
+    private val probeV1 = allowV1Fallback && machine == Machine.NONE &&
+        (native == SensorSelection.BikePlus || native == null)
+    private val readerMachine = if (probeV1) Machine.BIKE else machine
+    private val nativeCalibration = native == SensorSelection.BikeV1 && !IsG700CrossTrainer
     override val deviceType = if (machine == Machine.TREAD || native == SensorSelection.Tread)
         DeviceType.Tread else DeviceType.Bike
     private val diagnostics = BikeServiceDiagnostics(context)
@@ -136,6 +145,7 @@ internal class EquipmentSensorInterface(
         private var passive: BoundBikeService? = null
         private var passiveUnavailable = false
         private var requestedStop = false
+        private var verifiedBikePlus = false
 
         private suspend fun pauseDiscovery() {
             if (scansPaused) return
@@ -211,10 +221,11 @@ internal class EquipmentSensorInterface(
             val endpoint = BikeServiceEndpoint(candidate.packageName, candidate.className, candidate.protocol.action)
             attempt(provider, candidate.component) {
                 val read = suspend {
-                    withOriginalBike(context, candidate) { sensor ->
+                    withOriginalBike(context, candidate, nativeCalibration) { sensor ->
                         expectReadings { monitor(provider, sensor, BikeServiceProfile(endpoint, protocol)) }
                     }
                 }
+                if (probeV1 && isSensorData) pauseDiscovery()
                 if (machine == Machine.BIKE && isSensorData) readSerial(read) else read()
             }
         }
@@ -225,7 +236,7 @@ internal class EquipmentSensorInterface(
                 val read = suspend {
                     withBikeService(context, { endpoint.intent }) { binder ->
                         check(readBikeDescriptor(binder) == IAfferFree.DESCRIPTOR) { "Unexpected AfferFree interface" }
-                        val client = InstalledAfferFree(machine, binder, managed)
+                        val client = InstalledAfferFree(readerMachine, binder, managed)
                         // Standalone may be in its 8 s backoff or trying its own stop fallback.
                         val timeout = if (managed) 15.seconds else 10.seconds
                         expectReadings {
@@ -234,7 +245,7 @@ internal class EquipmentSensorInterface(
                     }
                 }
                 when {
-                    managed -> read()
+                    managed || probeV1 -> read()
                     machine == Machine.BIKE && endpoint.intent.action == AfferFree.ACTION_EQUIPMENT && internalBike() ->
                         readSerial(read)
                     else -> {
@@ -246,27 +257,16 @@ internal class EquipmentSensorInterface(
             }
         }
 
+        private suspend fun noController() {
+            if (scansPaused) {
+                pauseScans(false)
+                scansPaused = false
+            }
+            mutableStatus.value = EquipmentStatus("Native service unavailable. No supported AfferFree controller detected.")
+        }
+
         suspend fun connect() {
-            var sensorData = emptyList<V1ServiceCandidate>()
             when (native) {
-                SensorSelection.BikeV1 -> {
-                    val candidates = try {
-                        val discovered = discover()
-                        discovered.forEach {
-                            diagnostics.record("Discovered ${it.protocol}: ${it.component} process=${it.processName} " +
-                                "uid=${it.uid} permission=${it.permission ?: "none"} accessible=${it.accessible} system=${it.systemApp}")
-                        }
-                        selectV1BikeServices(discovered)
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        reportFailure("Bike service discovery failed: ${e.message}")
-                        emptyList()
-                    }
-                    if (candidates.isEmpty()) reportFailure("No accessible original Bike services")
-                    val (affernet, serial) = candidates.partition { it.protocol == V1BikeService.Affernet }
-                    for (candidate in affernet) tryOriginal(candidate)
-                    sensorData = serial
-                }
                 SensorSelection.BikePlus -> attempt(EquipmentProvider.Affernet) {
                     withBikePlus(context, { bikeControl?.acceptSample(it) }) { sensor, endpoint ->
                         monitor(EquipmentProvider.Affernet, sensor,
@@ -278,24 +278,43 @@ internal class EquipmentSensorInterface(
                 }
                 else -> Unit
             }
+            // A dropout on an established Bike+ is not evidence of a different machine.
+            if (probeV1 && verifiedBikePlus) return noController()
+            var sensorData = emptyList<V1ServiceCandidate>()
+            if (native == SensorSelection.BikeV1 || (probeV1 && native == SensorSelection.BikePlus)) {
+                val candidates = try {
+                    val discovered = discover()
+                    discovered.forEach {
+                        diagnostics.record("Discovered ${it.protocol}: ${it.component} process=${it.processName} " +
+                            "uid=${it.uid} permission=${it.permission ?: "none"} accessible=${it.accessible} system=${it.systemApp}")
+                    }
+                    selectV1BikeServices(discovered)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    reportFailure("Bike service discovery failed: ${e.message}")
+                    emptyList()
+                }
+                if (candidates.isEmpty()) reportFailure("No accessible original Bike services")
+                val (affernet, serial) = candidates.partition { it.protocol == V1BikeService.Affernet }
+                for (candidate in affernet) tryOriginal(candidate)
+                sensorData = serial
+            }
             // A standalone reader started at boot may already own the port. Subscribe
             // before opening SensorData ourselves if it manages the stock binding.
-            val standalone = if (machine == Machine.NONE) null else try {
-                installed()
+            val standalone = if (readerMachine == Machine.NONE) null else try {
+                installed()?.takeIf { !probeV1 || it.intent.action == AfferFree.ACTION_EQUIPMENT }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 diagnostics.record("AfferFree discovery failed: ${e.message}")
                 null
             }
-            val managed = machine == Machine.BIKE && standalone?.managesAffernet == true
+            val managed = readerMachine == Machine.BIKE && standalone?.managesAffernet == true
             if (standalone != null && managed) tryInstalled(standalone, managed = true)
             for (candidate in sensorData) tryOriginal(candidate)
             if (standalone != null && !managed) tryInstalled(standalone, managed = false)
-            if (machine == Machine.NONE && native != null) {
-                mutableStatus.value = EquipmentStatus("Native service unavailable. No supported AfferFree controller detected.")
-                return
-            }
-            if (machine != Machine.NONE) pauseDiscovery()
+            if (readerMachine == Machine.NONE && native != null) return noController()
+            if (probeV1 && !internalBike()) return noController()
+            if (readerMachine != Machine.NONE) pauseDiscovery()
             attempt(EquipmentProvider.BuiltIn) {
                 if (machine == Machine.BIKE && internalBike()) prepareSerial()
                 else if (machine != Machine.NONE) {
@@ -303,7 +322,8 @@ internal class EquipmentSensorInterface(
                     stopAffernet()
                 }
                 withBikeService(context, {
-                    Intent(context, AfferFreeService::class.java).putExtra("machine", machine.name)
+                    Intent(context, AfferFreeService::class.java).putExtra("machine", readerMachine.name)
+                        .putExtra("probeSensorData", probeV1)
                 }) { binder ->
                     val service = binder as AfferFreeService.LocalBinder
                     local = service
@@ -314,6 +334,7 @@ internal class EquipmentSensorInterface(
                     }
                 }
             }
+            if (probeV1) noController()
         }
 
         private suspend fun attempt(provider: EquipmentProvider, name: String = provider.label, run: suspend () -> Unit) {
@@ -337,18 +358,21 @@ internal class EquipmentSensorInterface(
         private suspend fun monitor(provider: EquipmentProvider, sensor: SensorInterface,
             profile: BikeServiceProfile? = null, write: ((Int) -> Boolean)? = null) {
             firstBikeSample(sensor)
+            if (native == SensorSelection.BikePlus && write != null) verifiedBikePlus = true
             val endpoint = profile?.endpoint
             val name = endpoint?.component ?: provider.label
             diagnostics.record("Telemetry verified from $name")
-            select(provider, sensor, write, profile = profile, calibration = native == SensorSelection.BikeV1 &&
+            select(provider, sensor, write, profile = profile, calibration = nativeCalibration &&
                 endpoint?.packageName == AFFERNET && provider == EquipmentProvider.Affernet)
             monitorBikeFrames(sensor)
         }
 
         private suspend fun readDirect(provider: EquipmentProvider, events: Flow<EquipmentEvent>,
             write: (Int) -> Boolean) = coroutineScope {
-            val sensor = AfferFreeSensorInterface(machine, share = provider == EquipmentProvider.BuiltIn)
-            val originalBike = machine == Machine.BIKE
+            val sensor = AfferFreeSensorInterface(readerMachine, share = provider == EquipmentProvider.BuiltIn)
+            val originalBike = readerMachine == Machine.BIKE
+            val canCalibrate = originalBike && !probeV1 && !IsG700CrossTrainer
+            var verified = false
             var failedRounds = 0
             val lock = Mutex()
             var expiry: Job? = null
@@ -391,6 +415,8 @@ internal class EquipmentSensorInterface(
             suspend fun handle(event: EquipmentEvent) {
                 when (event) {
                     is Waiting -> {
+                        // Do not strand diagnostics in an unverified reader's retry loop.
+                        if (probeV1 && !verified) error(event.reason)
                         val lostConnection = mutableStatus.value.connected
                         if (expiry != null && !event.needsPermission) pending = event
                         else {
@@ -398,27 +424,32 @@ internal class EquipmentSensorInterface(
                             showWaiting(event)
                         }
                         // The built-in reader can retry a live SensorData round before rebinding.
-                        if (originalBike && event.failedSensorRounds > 0) {
+                        if (originalBike && !probeV1 && event.failedSensorRounds > 0) {
                             failedRounds += event.failedSensorRounds
                             if (failedRounds == 2) stopForSerial()
                         } else if (lostConnection && !originalBike) stopAffernet()
                     }
                     is Reading -> {
+                        check(!probeV1 || event.sensorData) { "Expected Bike SensorData during G700 detection" }
+                        verified = true
                         failedRounds = 0
                         if (passive != null && !event.sensorData) releasePassive()
                         val corrected = if (originalBike) {
                             val received = event.receivedMs ?: SystemClock.elapsedRealtime()
                             if (event.sensorData) holdSensorData(received) else releaseHold()
-                            powerCalibration?.afferFreePower(received, event.watts.toDouble(),
+                            powerCalibration?.takeIf { canCalibrate }?.afferFreePower(received, event.watts.toDouble(),
                                 event.rpm.toDouble(), event.resistance, event.adc)
                         } else null
                         sensor.publish(event, corrected)
                         if (!mutableStatus.value.connected) {
                             val source = if (event.sensorData) "SensorData" else "USB"
-                            select(provider, sensor, write, " · $source", calibration = originalBike)
+                            select(provider, sensor, write.takeIf { readerMachine == Machine.PLUS }, " · $source",
+                                calibration = canCalibrate)
                         }
-                        bikeControl?.acceptSample(BikeSample(event.watts, event.rpm, event.resistance,
-                            SystemClock.elapsedRealtime()))
+                        if (readerMachine == Machine.PLUS) {
+                            bikeControl?.acceptSample(BikeSample(event.watts, event.rpm, event.resistance,
+                                SystemClock.elapsedRealtime()))
+                        }
                     }
                 }
             }
@@ -434,7 +465,7 @@ internal class EquipmentSensorInterface(
         private suspend fun select(provider: EquipmentProvider, sensor: SensorInterface,
             write: ((Int) -> Boolean)?, detail: String = "", calibration: Boolean = false, profile: BikeServiceProfile? = null) {
             writer = write
-            if (bikeControl != null) ticks = output.launch { bikeControl.runTicks() }
+            if (bikeControl != null && write != null) ticks = output.launch { bikeControl.runTicks() }
             mutableStatus.value = EquipmentStatus("${provider.label} connected$detail", connected = true,
                 provider = provider, calibrationAvailable = calibration, profile = profile)
             output.send(sensor)
