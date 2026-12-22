@@ -17,6 +17,7 @@ import com.spop.poverlay.releases.Release
 import com.spop.poverlay.releases.ReleaseChecker
 import com.spop.poverlay.sensor.averageCadenceBuckets
 import com.spop.poverlay.sensor.discovery.BikeServiceChoice
+import com.spop.poverlay.sensor.discovery.generateBikeReport
 import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +94,8 @@ class ConfigurationViewModel(
         }
     }
     fun cancelBikeDiscovery() = serviceDiscovery.cancel()
+    internal suspend fun generateBikeReport(readings: String) =
+        getApplication<GrupettoApplication>().generateBikeReport(equipmentStatus.value, readings)
     fun requestBikeDiscoveryReport() { requestDiscoveryReportExport.value = Unit }
     fun exportBikeDiscoveryReport(uri: android.net.Uri) {
         viewModelScope.launch {

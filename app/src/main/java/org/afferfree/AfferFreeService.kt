@@ -68,6 +68,10 @@ internal fun canProbeSensorData(context: Context) = try {
     false
 }
 
+/** Use the reader's exact component and filter checks without binding or opening a port. */
+internal fun sensorDataAvailable(context: Context, probe: Boolean): Boolean? =
+    if (Build.VERSION.SDK_INT >= 24) SensorDataLink.available(context, probe) else null
+
 private class EquipmentSource(private val context: Context, private val machine: Machine, private val probe: Boolean) {
     private val manager by lazy { context.usb() ?: throw IOException("USB host unavailable") }
 
@@ -84,14 +88,14 @@ private class EquipmentSource(private val context: Context, private val machine:
     fun sensorData(): SensorDataLink? {
         if (Build.VERSION.SDK_INT < 24) return null
         if (probe) {
-            if (!canProbeSensorData(context)) throw IOException("Bike SensorData unavailable")
+            if (!canProbeSensorData(context)) throw IOException("Bike SensorData unavailable (probe)")
         } else if (!usesInternalBikeSensor(context)) return null
         if (!context.getSystemService(UserManager::class.java).isUserUnlocked) {
             throw IOException("Unlock the tablet to use Bike SensorData")
         }
         if (!probe && !SensorDataLink.available(context, false)) {
             if (context.usb()?.controller() != null) throw UsbPermissionRequired()
-            throw IOException("Bike SensorData unavailable")
+            throw IOException("Bike SensorData unavailable (component)")
         }
         return SensorDataLink(context.applicationContext)
     }

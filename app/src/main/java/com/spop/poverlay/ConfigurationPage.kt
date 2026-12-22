@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.spop.poverlay.sensor.heartrate.HeartRateDevice
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.discovery.BikeDiscoveryPanel
+import com.spop.poverlay.sensor.discovery.GenerateReportButton
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
@@ -196,7 +197,15 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                 }
                             }
                         }
-                        SettingsTile(current.second, Modifier.weight(1f).fillMaxHeight(), Color(0xFFFBBF24)) {
+                        SettingsTile(current.second, Modifier.weight(1f).fillMaxHeight(), Color(0xFFFBBF24),
+                            action = {
+                                if (current.first == "diagnostics") GenerateReportButton {
+                                    val readings = if (viewModel.isTread)
+                                        "${displayMetric(speed, 1)} mph · ${displayMetric(incline, 1)}% incline"
+                                    else "${displayMetric(displayedPower.nativeWatts)} W · ${displayMetric(cadence)} rpm · ${displayMetric(resistance)}%"
+                                    viewModel.generateBikeReport(readings)
+                                }
+                            }) {
                             val scroll = key(current.first) { rememberScrollState() }
                             Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 when (current.first) {
@@ -407,11 +416,15 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
 }
 
 @Composable
-private fun SettingsTile(title: String, modifier: Modifier, accent: Color = Color(0xFF34D399), content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsTile(title: String, modifier: Modifier, accent: Color = Color(0xFF34D399),
+    action: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Card(modifier, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
         backgroundColor = Color(0xFF19232F), border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = .25f)), elevation = 0.dp) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(title, fontSize = 17.sp, lineHeight = 22.sp, color = accent, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), fontSize = 17.sp, lineHeight = 22.sp, color = accent, fontWeight = FontWeight.SemiBold)
+                action()
+            }
             Spacer(Modifier.height(6.dp))
             content()
         }

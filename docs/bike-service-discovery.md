@@ -53,9 +53,24 @@ resistance or enable calibration. A Bike+ that loses readings during a ride
 stays on the Bike+ path. If you prefer AfferFree, Grupetto skips the native
 readers and checks for original Bike SensorData under the same conditions.
 
-If detection fails, **Export report** in Diagnostics includes the platform
-and service results. To check the platform directly, run
-`adb shell settings get global peloton_platform`.
+## Photograph a diagnostic report
+
+While the problem is happening, open **Advanced settings → Diagnostics** and
+tap **Generate Report** at the top. Wait for the report, then photograph the
+whole screen. Leave the current reader selected. The button works even when
+AfferFree or SensorData has paused service scans. No restart is needed.
+
+The report freezes the tablet and build information, platform, reader selection,
+USB IDs and access, service checks and recent connection events from this run.
+The component check looks for the specific exported SensorData service. The
+BIKE filter check also requires its advertised action and category. A null
+binding means Android found the service but returned no binder. These checks
+do not start a new connection or ask for USB access.
+
+**Copy details** puts a text version on the clipboard, including additional
+service rows and older events that did not fit in the photo. Nothing is sent
+automatically. Close the report and generate another to refresh it.
+**Export report** still saves the last service scan as JSON when available.
 
 ## Built-in AfferFree
 

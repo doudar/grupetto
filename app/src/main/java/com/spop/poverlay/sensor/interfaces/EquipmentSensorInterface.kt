@@ -10,6 +10,7 @@ import com.spop.poverlay.control.BikeSample
 import com.spop.poverlay.sensor.BikeServiceDiagnostics
 import com.spop.poverlay.sensor.BoundBikeService
 import com.spop.poverlay.sensor.SensorSelection
+import com.spop.poverlay.sensor.bikeConnectionHistory
 import com.spop.poverlay.sensor.bindBikeService
 import com.spop.poverlay.sensor.discovery.BikeProtocol
 import com.spop.poverlay.sensor.discovery.BikeServiceEndpoint
@@ -91,7 +92,7 @@ internal class EquipmentSensorInterface(
     private val pauseScans: suspend (Boolean) -> Unit = {},
     private val onCalibrationLost: suspend () -> Unit = {},
 ) : LiveEquipment {
-    private val probeV1 = allowV1Fallback && machine == Machine.NONE &&
+    internal val probeV1 = allowV1Fallback && machine == Machine.NONE &&
         (native == SensorSelection.BikePlus || native == null)
     private val readerMachine = if (probeV1) Machine.BIKE else machine
     private val nativeCalibration = native == SensorSelection.BikeV1 && !IsG700CrossTrainer
@@ -172,9 +173,11 @@ internal class EquipmentSensorInterface(
                 currentCoroutineContext().ensureActive()
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
                 passiveUnavailable = true
+                bikeConnectionHistory.passive(held = false)
                 diagnostics.record("Passive Affernet binding unavailable: ${e.message}")
                 return
             }
+            bikeConnectionHistory.passive(held = true)
             diagnostics.record("Holding Affernet without a callback for Bike SensorData")
             delay(2_000) // Let the initial probe finish before issuing the first serial request.
         }
@@ -198,6 +201,7 @@ internal class EquipmentSensorInterface(
                 if (requestedStop) throw e
                 val provider = mutableStatus.value.provider
                 clear()
+                bikeConnectionHistory.retrying()
                 mutableStatus.value = EquipmentStatus("Retrying without Affernet…", provider = provider)
                 stopForSerial()
                 read()
@@ -219,7 +223,7 @@ internal class EquipmentSensorInterface(
             val provider = if (isSensorData) EquipmentProvider.SensorData else EquipmentProvider.Affernet
             val protocol = if (isSensorData) BikeProtocol.SensorData else BikeProtocol.AffernetV1
             val endpoint = BikeServiceEndpoint(candidate.packageName, candidate.className, candidate.protocol.action)
-            attempt(provider, candidate.component) {
+            attempt(provider, candidate.component, protocol) {
                 val read = suspend {
                     withOriginalBike(context, candidate, nativeCalibration) { sensor ->
                         expectReadings { monitor(provider, sensor, BikeServiceProfile(endpoint, protocol)) }
@@ -262,12 +266,13 @@ internal class EquipmentSensorInterface(
                 pauseScans(false)
                 scansPaused = false
             }
+            bikeConnectionHistory.noController()
             mutableStatus.value = EquipmentStatus("Native service unavailable. No supported AfferFree controller detected.")
         }
 
         suspend fun connect() {
             when (native) {
-                SensorSelection.BikePlus -> attempt(EquipmentProvider.Affernet) {
+                SensorSelection.BikePlus -> attempt(EquipmentProvider.Affernet, protocol = BikeProtocol.AffernetBikePlus) {
                     withBikePlus(context, { bikeControl?.acceptSample(it) }) { sensor, endpoint ->
                         monitor(EquipmentProvider.Affernet, sensor,
                             endpoint?.let { BikeServiceProfile(it, BikeProtocol.AffernetBikePlus) }, sensor::setResistance)
@@ -294,7 +299,10 @@ internal class EquipmentSensorInterface(
                     reportFailure("Bike service discovery failed: ${e.message}")
                     emptyList()
                 }
-                if (candidates.isEmpty()) reportFailure("No accessible original Bike services")
+                if (candidates.isEmpty()) {
+                    bikeConnectionHistory.noServices()
+                    reportFailure("No accessible original Bike services")
+                }
                 val (affernet, serial) = candidates.partition { it.protocol == V1BikeService.Affernet }
                 for (candidate in affernet) tryOriginal(candidate)
                 sensorData = serial
@@ -337,7 +345,8 @@ internal class EquipmentSensorInterface(
             if (probeV1) noController()
         }
 
-        private suspend fun attempt(provider: EquipmentProvider, name: String = provider.label, run: suspend () -> Unit) {
+        private suspend fun attempt(provider: EquipmentProvider, name: String = provider.label,
+            protocol: BikeProtocol? = null, run: suspend () -> Unit) {
             currentCoroutineContext().ensureActive()
             mutableStatus.value = EquipmentStatus("Connecting to ${provider.label}…", provider = provider)
             var failure: EquipmentStatus? = null
@@ -347,6 +356,7 @@ internal class EquipmentSensorInterface(
                 currentCoroutineContext().ensureActive()
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
                 val reason = if (e is TimeoutCancellationException) "telemetry timed out" else e.message ?: e.javaClass.simpleName
+                bikeConnectionHistory.problem(provider, if (e is SecurityException) "access denied" else reason, protocol)
                 reportFailure("$name unavailable: $reason")
                 failure = EquipmentStatus("${provider.label} unavailable · $reason", provider = provider)
             } finally {
@@ -380,6 +390,7 @@ internal class EquipmentSensorInterface(
 
             suspend fun showWaiting(event: Waiting) {
                 clear()
+                bikeConnectionHistory.problem(provider, event.reason, waiting = true)
                 mutableStatus.value = EquipmentStatus("${provider.label} · ${event.reason}",
                     usbPermissionFor = machine.takeIf { event.needsPermission }, provider = provider)
             }
@@ -466,6 +477,7 @@ internal class EquipmentSensorInterface(
             write: ((Int) -> Boolean)?, detail: String = "", calibration: Boolean = false, profile: BikeServiceProfile? = null) {
             writer = write
             if (bikeControl != null && write != null) ticks = output.launch { bikeControl.runTicks() }
+            bikeConnectionHistory.connected(provider, profile?.protocol, detail)
             mutableStatus.value = EquipmentStatus("${provider.label} connected$detail", connected = true,
                 provider = provider, calibrationAvailable = calibration, profile = profile)
             output.send(sensor)
@@ -494,6 +506,7 @@ internal class EquipmentSensorInterface(
     private suspend fun stopAffernet() {
         try {
             if (!context.stopService(stockAffernet())) return
+            bikeConnectionHistory.stopRequested(denied = false)
             diagnostics.record("Requested Affernet stop for equipment readings")
             if (Build.VERSION.SDK_INT < 34) {
                 // Allow onDestroy to return the UART before clearing the cached process.
@@ -502,6 +515,7 @@ internal class EquipmentSensorInterface(
                 manager.killBackgroundProcesses(AFFERNET)
             }
         } catch (e: SecurityException) {
+            bikeConnectionHistory.stopRequested(denied = true)
             diagnostics.record("Android denied stopping Affernet: ${e.message}")
         }
     }
