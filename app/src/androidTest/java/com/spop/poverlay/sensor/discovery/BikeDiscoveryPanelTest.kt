@@ -109,6 +109,22 @@ class BikeDiscoveryPanelTest {
         assertEquals(0, scans)
     }
 
+    @Test fun metricsServicePausesScansAndHidesPreviousServiceChoices() {
+        state.value = BikeDiscoveryState(results = listOf(native), reportAvailable = true)
+        status.value = EquipmentStatus("Connecting to MetricsService…", provider = EquipmentProvider.Metrics)
+        showPanel()
+        compose.onNodeWithText("MetricsService").assertIsDisplayed()
+        compose.onNodeWithText("Service scans are paused while MetricsService is in use.").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { status.value = EquipmentStatus("MetricsService connected", connected = true,
+            provider = EquipmentProvider.Metrics) }
+        compose.onNodeWithText("Use service").assertDoesNotExist()
+        compose.onNodeWithText("Export last report").performScrollTo().performClick()
+        assertEquals(1, exports)
+        assertEquals(0, scans)
+        compose.runOnIdle { status.value = EquipmentStatus("Waiting for equipment") }
+        compose.runOnIdle { assertEquals(1, scans) }
+    }
+
     @Test fun automaticFallbackPausesProbesAndCanRequestUsbOrRetry() {
         status.value = EquipmentStatus("Built-in AfferFree · USB access required", usbPermissionFor = Machine.PLUS,
             provider = EquipmentProvider.BuiltIn)

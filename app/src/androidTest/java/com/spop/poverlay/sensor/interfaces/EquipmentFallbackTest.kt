@@ -49,6 +49,10 @@ import org.afferfree.client.IMetricsListener
 import org.junit.Assert.*
 import org.junit.Test
 
+private const val METRICS_PACKAGE = "com.onepeloton.workoutservices.app"
+private const val METRICS_ACTION = "com.onepeloton.workoutservices.metrics.IMetricsServiceInterface"
+private const val METRICS_CALLBACK = "com.onepeloton.workoutservices.metrics.IMetricsServiceCallback"
+
 class EquipmentFallbackTest {
     private abstract class FixtureApi : IAfferFree.Stub() {
         override fun getConnectionError(): String? = null
@@ -73,6 +77,26 @@ class EquipmentFallbackTest {
     }
 
     private enum class Passive { Available, Denied, Missing }
+    private enum class Metrics { Missing, OneSample, Silent, Denied, Mismatch }
+
+    private fun sendMetrics(callback: IBinder, watts: Double) {
+        val event = Parcel.obtain()
+        try {
+            event.writeInterfaceToken(METRICS_CALLBACK)
+            event.writeInt(1)
+            Bundle().apply {
+                putString("metrics_callback_type_name", "METRICS")
+                putSerializable("metrics_bike_map", hashMapOf(
+                    "power" to hashMapOf("current" to watts),
+                    "cadence" to hashMapOf("current" to 87.0),
+                    "resistance" to hashMapOf("current" to 45.0),
+                ))
+            }.writeToParcel(event, 0)
+            callback.transact(1, event, null, IBinder.FLAG_ONEWAY)
+        } finally {
+            event.recycle()
+        }
+    }
 
     /** Only the test APK can receive real binds. Intercept the stock component even on a real Bike. */
     private inner class Fixture(val v1: String? = null, val legacy: Boolean = false, val plus: Boolean = false) :
@@ -89,6 +113,37 @@ class EquipmentFallbackTest {
         var silentUntilStop = false
         var singlePlusSample = false
         var stopDenied = false
+        var metrics = Metrics.Missing
+        var metricsLookups = 0
+        @Volatile var metricsCallback: IBinder? = null
+        fun metricsAvailable(): Boolean {
+            metricsLookups++
+            return metrics != Metrics.Missing
+        }
+        private val metricsBinder = object : Binder() {
+            init { attachInterface(null, METRICS_ACTION) }
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                if (code != 3 && code != 4) {
+                    calls += "unexpected Metrics transaction $code"
+                    return false
+                }
+                data.enforceInterface(METRICS_ACTION)
+                val callback = checkNotNull(data.readStrongBinder())
+                assertEquals(0, data.dataAvail())
+                if (code == 3) {
+                    calls += "register Metrics"
+                    assertNull(metricsCallback)
+                    metricsCallback = callback
+                    if (metrics == Metrics.OneSample) sendMetrics(callback, 216.5)
+                } else {
+                    calls += "unregister Metrics"
+                    assertSame(metricsCallback, callback)
+                    metricsCallback = null
+                }
+                checkNotNull(reply).writeNoException()
+                return true
+            }
+        }
         private val silent get() = silentUntilStop && "stop Affernet" !in calls
         private val stock = object : Binder() {
             init { attachInterface(null, V1BikeService.Affernet.descriptor) }
@@ -126,6 +181,7 @@ class EquipmentFallbackTest {
                 V1BikeService.SensorData.action -> if (legacy && silent) "silent SensorData" else "SensorData"
                 com.spop.poverlay.sensor.v2.SERVICE_ACTION -> "Bike+"
                 com.spop.poverlay.sensor.tread.SERVICE_ACTION -> "Tread"
+                METRICS_ACTION -> "Metrics"
                 AfferFree.ACTION_EQUIPMENT -> "installed"
                 null -> "built-in"
                 else -> error("Unexpected action ${intent.action}")
@@ -158,6 +214,14 @@ class EquipmentFallbackTest {
                     .setClassName("com.spop.poverlay.test", "com.spop.poverlay.sensor.discovery.InterfaceProbeFixtureService"),
                     connection, flags)
                 "Tread" -> false
+                "Metrics" -> {
+                    assertEquals(METRICS_PACKAGE, intent.`package`)
+                    if (metrics == Metrics.Denied) throw SecurityException("test restriction")
+                    connection.onServiceConnected(ComponentName(METRICS_PACKAGE,
+                        "com.onepeloton.workoutservices.metrics.MetricsService"),
+                        if (metrics == Metrics.Mismatch) stock else metricsBinder)
+                    true
+                }
                 "installed" -> {
                     assertEquals("org.afferfree", intent.`package`)
                     if (installedBindFails) return false
@@ -202,6 +266,7 @@ class EquipmentFallbackTest {
                         candidate(V1BikeService.Affernet, "InterfaceProbeFixtureService"))
                 },
                 installed = { if (installed) AfferFreeEndpoint(AfferFree.intent(), managesAffernet) else null },
+                metricsAvailable = ::metricsAvailable,
                 internalBike = { !plus })
 
         fun g700(owner: Job, allowV1Fallback: Boolean = true, standalone: Boolean = false, forced: Boolean = false) =
@@ -215,6 +280,7 @@ class EquipmentFallbackTest {
                     }
                 },
                 installed = { if (standalone) AfferFreeEndpoint(AfferFree.intent(), true) else null },
+                metricsAvailable = ::metricsAvailable,
                 internalBike = { builtIn != null },
                 pauseScans = { calls += if (it) "pause scans" else "resume scans" })
     }
@@ -238,13 +304,14 @@ class EquipmentFallbackTest {
         }
     }
 
-    @Test fun allFourStepsReleaseBeforeHandoffAndShareOneSubscription() = runBlocking {
+    @Test fun withoutMetricsAllFourReadersReleaseBeforeHandoffAndShareOneSubscription() = runBlocking {
         val fixture = Fixture()
         testSession(fixture) { sensor ->
             assertEquals(197.5f, sensor.power.first())
             assertEquals(70f, sensor.cadence.first())
             assertEquals(41f, sensor.resistance.first())
             assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertEquals("Unavailable", sensor.metricsResult)
             assertTrue(sensor.status.value.calibrationAvailable)
             checkNotNull(fixture.installedDeath).binderDied()
             while ("release built-in" !in fixture.calls) delay(10)
@@ -256,7 +323,7 @@ class EquipmentFallbackTest {
     }
 
     @Test fun silentAffernetFallsBackToSensorDataWithoutStoppingIt() = runBlocking {
-        val fixture = Fixture("vendor.cycle.SILENT", legacy = true)
+        val fixture = Fixture("vendor.cycle.SILENT", legacy = true).apply { metrics = Metrics.OneSample }
         testSession(fixture) { sensor ->
             assertEquals(250.5f, sensor.power.first())
             assertEquals(V1BikeService.SensorData.action, sensor.status.value.profile?.endpoint?.action)
@@ -299,9 +366,76 @@ class EquipmentFallbackTest {
     }
 
     @Test fun cancellingHealthyNativeSessionNeverStopsAffernet() = runBlocking {
-        val fixture = Fixture("vendor.cycle.V1", legacy = true)
+        val fixture = Fixture("vendor.cycle.V1", legacy = true).apply { metrics = Metrics.OneSample }
         testSession(fixture) { assertEquals(1234.5f, it.power.first()) }
         assertEquals(listOf("bind Affernet", "release Affernet"), fixture.calls.toList())
+    }
+
+    @Test fun wrongV1InterfaceFallsBackToSharedMetricsBeforeManagedAfferFree() = runBlocking {
+        // The service advertises V1 but returns a different Binder. All collectors share one callback.
+        val fixture = Fixture("vendor.cycle.PLUS").apply {
+            managesAffernet = true
+            metrics = Metrics.OneSample
+        }
+        testSession(fixture) { sensor ->
+            assertEquals(216.5f, sensor.power.first())
+            assertEquals(87f, sensor.cadence.first())
+            assertEquals(EquipmentProvider.Metrics, sensor.status.value.provider)
+            assertEquals("Live", sensor.metricsResult)
+            assertFalse(sensor.status.value.calibrationAvailable)
+            assertNull(sensor.bikeControl)
+            val callback = checkNotNull(fixture.metricsCallback)
+            assertEquals(45f, sensor.resistance.first())
+            sendMetrics(callback, 225.0)
+            assertEquals(225f, sensor.nativePower.first())
+            assertNull(fixture.listener)
+        }
+        assertNull(fixture.metricsCallback)
+        assertEquals(1, fixture.metricsLookups)
+        assertEquals(listOf("bind Affernet", "release Affernet", "bind Metrics", "register Metrics",
+            "unregister Metrics", "release Metrics"), fixture.calls.toList())
+    }
+
+    @Test fun unusableMetricsReleasesBeforeManagedAfferFree() = runBlocking {
+        for ((response, result) in listOf(Metrics.Silent to "No callbacks", Metrics.Denied to "Access denied",
+            Metrics.Mismatch to "Wrong interface")) {
+            val fixture = Fixture("vendor.cycle.PLUS").apply {
+                managesAffernet = true
+                metrics = response
+            }
+            testSession(fixture) { sensor ->
+                assertEquals(197.5f, sensor.power.first())
+                assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+                assertEquals(result, sensor.metricsResult)
+                assertNull(fixture.metricsCallback)
+            }
+            val registration = if (response == Metrics.Silent) listOf("register Metrics", "unregister Metrics")
+                else emptyList()
+            assertEquals(listOf("bind Affernet", "release Affernet", "bind Metrics") + registration +
+                listOf("release Metrics", "bind installed", "subscribe", "unsubscribe", "release installed"),
+                fixture.calls.toList())
+        }
+    }
+
+    @Test fun g700StalledMetricsCannotReplaceTheNextReaderWithALateCallback() = runBlocking {
+        val fixture = Fixture("vendor.cycle.PLUS").apply { metrics = Metrics.OneSample }
+        testSession({ fixture.g700(it, standalone = true) }) { sensor ->
+            assertEquals(216.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.Metrics, sensor.status.value.provider)
+            assertFalse(checkNotNull(sensor.bikeControl).state.value.connected)
+            assertFalse(sensor.status.value.calibrationAvailable)
+            val old = checkNotNull(fixture.metricsCallback)
+            sensor.power.first { it == 197.5f }
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertNull(fixture.metricsCallback)
+            assertEquals("Stream stalled", sensor.metricsResult)
+            sendMetrics(old, 450.0)
+            assertEquals(197.5f, sensor.power.first())
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+", "discover V1", "bind Affernet", "release Affernet",
+            "pause scans", "bind Metrics", "register Metrics", "unregister Metrics", "release Metrics",
+            "bind installed", "subscribe", "unsubscribe", "release installed", "resume scans"),
+            fixture.calls.toList())
     }
 
     @Test fun bikePlusIdentifiesTheBoundComponentWithoutEnablingOriginalBikeCalibration() = runBlocking {
@@ -420,11 +554,12 @@ class EquipmentFallbackTest {
     }
 
     @Test fun preferringAfferFreeKeepsOnePassiveBindingUntilTheLastReaderLeaves() = runBlocking {
-        val fixture = Fixture()
+        val fixture = Fixture().apply { metrics = Metrics.OneSample }
         testSession(fixture, forced = true) {
             assertEquals(197.5f, it.power.first())
             assertTrue(it.status.value.calibrationAvailable)
         }
+        assertEquals(0, fixture.metricsLookups)
         assertEquals(listOf("bind passive", "bind installed", "subscribe", "unsubscribe", "release installed",
             "release passive"), fixture.calls.toList())
     }
@@ -679,6 +814,7 @@ class EquipmentFallbackTest {
         lateinit var capture: BikeCalibrationManager
         val sensor = EquipmentSensorInterface(fixture, CoroutineScope(owner), Machine.BIKE, false,
             installed = { AfferFreeEndpoint(AfferFree.intent()) }, internalBike = { true }, powerCalibration = model,
+            metricsAvailable = { false },
             onCalibrationLost = { withContext(Dispatchers.Main) { capture.stopIfCollecting() } })
         capture = BikeCalibrationManager(context, pedals, false, model) { sensor }
         val point = CalibrationSample(675.0, 70.0, 200.0, 220.0, 1)
@@ -745,6 +881,7 @@ class EquipmentFallbackTest {
             val sensor = EquipmentSensorInterface(fixture, CoroutineScope(owner), machine, false,
                 native = native, allowV1Fallback = true,
                 discover = { fixture.calls += "discover V1"; emptyList() },
+                metricsAvailable = { fixture.calls += "check Metrics"; true },
                 installed = { null }, internalBike = { false })
             val power = launch { sensor.power.collect() }
             try {
@@ -767,7 +904,7 @@ class EquipmentFallbackTest {
             AfferFreeReader(Machine.PLUS) { throw UsbPermissionRequired() }) { requests++; true }
         fixture.builtIn = service
         val sensor = EquipmentSensorInterface(fixture, scope, Machine.PLUS, false,
-            native = SensorSelection.BikePlus, installed = { null })
+            native = SensorSelection.BikePlus, installed = { null }, metricsAvailable = { false })
         try {
             scope.launch { sensor.power.collect() }
             withTimeout(5_000) { sensor.status.first { it.needsBikePlusUsb } }

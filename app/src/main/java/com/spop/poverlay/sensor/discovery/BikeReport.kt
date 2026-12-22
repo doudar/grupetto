@@ -10,6 +10,7 @@ import com.spop.poverlay.BuildConfig
 import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.interfaces.installedAfferFree
+import com.spop.poverlay.sensor.metrics.WorkoutMetrics
 import com.spop.poverlay.sensor.recentBikeMessages
 import com.spop.poverlay.sensor.safeBikeReason
 import com.spop.poverlay.sensor.v1new.V1BikeService
@@ -65,6 +66,9 @@ private fun InstalledBikeService.contracts() = BikeProtocol.entries.filter { pro
     actions.any { it.name == protocol.action }
 }
 
+private fun InstalledBikeService.isWorkoutMetrics() = packageName == WorkoutMetrics.PACKAGE_NAME &&
+    (actions.any { it.name == WorkoutMetrics.ACTION } || className == "com.onepeloton.workoutservices.metrics.MetricsService")
+
 internal fun reportServices(inventory: BikeServiceInventory, state: BikeDiscoveryState): List<InstalledBikeService> {
     val probed = state.results.filter { it.protocol != null }.map { it.endpoint.component }.toSet()
     return inventory.services.filter { service ->
@@ -74,7 +78,8 @@ internal fun reportServices(inventory: BikeServiceInventory, state: BikeDiscover
                 (bikeNames.containsMatchIn(service.component) || service.actions.any { bikeNames.containsMatchIn(it.name) })
     }.sortedWith(compareBy<InstalledBikeService> {
         when {
-            it.packageName == SENSOR_PACKAGE && it.className == "com.peloton.sensor.SensorService" -> 0
+            it.packageName == SENSOR_PACKAGE && it.className == "com.peloton.sensor.SensorService" -> -1
+            it.isWorkoutMetrics() -> 0
             it.component == state.selected?.endpoint?.component || it.component in probed -> 1
             it.contracts().isNotEmpty() || it.packageName == AFFERNET_PACKAGE -> 2
             it.packageName == STANDALONE || bikeNames.containsMatchIn(it.className) -> 3
@@ -160,6 +165,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
 ): BikeReport {
     val state = bikeServiceDiscovery.state.value
     val paused = bikeServiceDiscovery.scansPaused
+    val metricsResult = equipment?.metricsResult ?: "Not tried"
     val now = Date()
     return withContext(Dispatchers.IO) {
         val messages = recentBikeMessages()
@@ -230,6 +236,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         val checks = listOf(
             "SensorData" to "${version(SENSOR_PACKAGE)} · component ${lookup(false)} · BIKE filter ${lookup(true)}",
             "Affernet" to "${version(AFFERNET_PACKAGE)} · eligible readers $candidates",
+            "MetricsService" to "$metricsResult · grant ${grant(WorkoutMetrics.PERMISSION)} · ${version(WorkoutMetrics.PACKAGE_NAME)}",
             "AfferFree app" to "${version(STANDALONE)} · $standalone",
             "Inventory" to if (inventory == null) "Unavailable ($failure)" else
                 "${services.size} related / ${inventory.services.size} ${if (limited) "limited" else "total"} · " +

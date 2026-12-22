@@ -6,14 +6,21 @@ selection, the original Bike normally tries these sources in order.
 
 1. **Affernet** uses the Bike callback interface.
 2. **SensorData** requests cadence, power and resistance from the Bike’s Android sensor service.
-3. **Installed AfferFree** subscribes to the standalone app’s equipment API.
-4. **Built-in AfferFree** runs inside Grupetto and needs no additional APK.
+3. **MetricsService** listens for power, cadence and manual resistance from Peloton’s workout service.
+4. **Installed AfferFree** subscribes to the standalone app’s equipment API.
+5. **Built-in AfferFree** runs inside Grupetto and needs no additional APK.
 
 An installed AfferFree service that advertises `org.afferfree.MANAGES_AFFERNET`
-can already be reading the port after boot. In that case, Grupetto swaps
-steps 2 and 3 and lets the installed service manage Affernet while subscribed.
-If it fails, Grupetto can still try SensorData and the built-in reader.
-Bike+ and Tread skip the original Bike’s SensorData step.
+can already be reading the port after boot. In that case, Grupetto tries
+MetricsService after Affernet and defers SensorData until after the installed
+reader. Bike+ and Tread skip both original Bike readers in steps 2 and 3.
+
+MetricsService is read-only. Grupetto waits up to five seconds for a complete
+Bike update and moves on if updates stop for six seconds. It never starts or
+ends a Peloton workout, controls resistance or calibrates through this service.
+If **Generate Report** shows **No callbacks**, try starting a Peloton ride
+first. If Grupetto has moved on to AfferFree, choose **Retry automatic**
+in Diagnostics while pedaling.
 
 Each reader must deliver live telemetry. Zero watts and zero cadence are valid.
 Grupetto advances if a provider is missing, denies access, has an incompatible
@@ -58,14 +65,17 @@ readers and checks for original Bike SensorData under the same conditions.
 While the problem is happening, open **Advanced settings → Diagnostics** and
 tap **Generate Report** at the top. Wait for the report, then photograph the
 whole screen. Leave the current reader selected. The button works even when
-AfferFree or SensorData has paused service scans. No restart is needed.
+AfferFree, MetricsService or SensorData has paused service scans. No restart is needed.
 
 The report freezes the tablet and build information, platform, reader selection,
 USB IDs and access, service checks and recent connection events from this run.
 The component check looks for the specific exported SensorData service. The
 BIKE filter check also requires its advertised action and category. A null
-binding means Android found the service but returned no binder. These checks
-do not start a new connection or ask for USB access.
+binding means Android found the service but returned no binder. The MetricsService
+row shows the last connection result, permission grant and workout service version,
+even after a fallback. **No bike data** means the service sent callbacks without
+a Bike update. **Invalid bike data** means a reading was incomplete or out of range.
+Generating a report does not start a new connection or ask for USB access.
 
 **Copy details** puts a text version on the clipboard, including additional
 service rows and older events that did not fit in the photo. Nothing is sent
@@ -129,7 +139,7 @@ out, close other apps using the Bike and retry. An administrator can also use
 `adb shell am force-stop com.onepeloton.affernetservice` while the Bike is idle.
 
 Automatic selection leaves a working Affernet or SensorData connection alone.
-Grupetto pauses service scans while using SensorData or AfferFree. On an original Bike,
+Grupetto pauses service scans while using SensorData, MetricsService or AfferFree. On an original Bike,
 both AfferFree readers keep the flywheel estimate and
 [Grupetto power calibration](grupetto-power-calibration.md#using-afferfree)
 available. Experimental board setup still requires native Affernet.

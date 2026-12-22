@@ -71,7 +71,8 @@ private fun ReportPage(report: BikeReport, close: () -> Unit) {
         val stacked = maxHeight > maxWidth
         // Reserve a line for each key check even on tablets using a large system font.
         val logRows = report.messages.size.coerceIn(3, 6)
-        val serviceRows = 12 - logRows
+        val serviceRows = (16 - report.checks.size - logRows).coerceAtLeast(0)
+        val serviceWeight = 1f + report.checks.size + serviceRows
         val font = with(LocalDensity.current) {
             minOf(maxWidth / (if (stacked) 38 else 65),
                 (maxHeight - 60.dp) / (if (stacked) 54 else 34)).toSp()
@@ -95,9 +96,9 @@ private fun ReportPage(report: BikeReport, close: () -> Unit) {
                 weight = FontWeight.Bold)
             if (stacked) {
                 DevicePanel(report, font, Modifier.weight(11f).fillMaxWidth())
-                ServicePanel(report, serviceRows, font, Modifier.weight(5f + serviceRows).fillMaxWidth())
+                ServicePanel(report, serviceRows, font, Modifier.weight(serviceWeight).fillMaxWidth())
             } else {
-                Row(Modifier.weight(5f + serviceRows).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(serviceWeight).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DevicePanel(report, font, Modifier.weight(.44f).fillMaxHeight())
                     ServicePanel(report, serviceRows, font, Modifier.weight(.56f).fillMaxHeight())
                 }

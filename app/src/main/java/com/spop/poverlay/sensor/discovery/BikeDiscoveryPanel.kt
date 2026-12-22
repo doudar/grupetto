@@ -41,7 +41,10 @@ internal fun BikeDiscoveryPanel(
     val status by equipment
     val enabled = !preview && !changing && !state.scanning
     val afferFree = state.useAfferFree || status?.provider?.afferFree == true
-    val sensorData = status?.provider == EquipmentProvider.SensorData
+    val pausedFor = if (afferFree) "AfferFree" else status?.provider?.takeIf {
+        it == EquipmentProvider.SensorData || it == EquipmentProvider.Metrics
+    }?.label
+    val scansPaused = preview || pausedFor != null
     var pending by remember(enabled, afferFree) { mutableStateOf<BikeServiceChoice?>(null) }
     var details by remember(state.scanning) { mutableStateOf(false) }
     val verified = remember(state.results) { state.results.filter { it.profile != null } }
@@ -49,7 +52,7 @@ internal fun BikeDiscoveryPanel(
     // Scan once per visit, including when a previous visit is still finishing cancellation.
     // Resuming from the document picker and updating live telemetry are not new visits.
     var requested by remember { mutableStateOf(false) }
-    SensorPickerScanEffect(!preview && !changing && !afferFree && !sensorData && (requested || !state.scanning)) { visible ->
+    SensorPickerScanEffect(!scansPaused && !changing && (requested || !state.scanning)) { visible ->
         if (visible && !requested) {
             requested = true
             onScan()
@@ -84,8 +87,7 @@ internal fun BikeDiscoveryPanel(
 
         val summary = when {
             preview -> "Exit model emulation to change services or scan."
-            afferFree -> "Service scans are paused while AfferFree is in use."
-            sensorData -> "Service scans are paused while SensorData is in use."
+            pausedFor != null -> "Service scans are paused while $pausedFor is in use."
             else -> state.message.ifBlank { "Checking installed services…" }
         }
         ServiceRow("Bike services", summary) {
@@ -93,12 +95,12 @@ internal fun BikeDiscoveryPanel(
                 OutlinedButton(onCancel, actionSize) { Text("Cancel scan") }
             } else if (state.reportAvailable) {
                 OutlinedButton(onExport, actionSize, enabled = !changing) {
-                    Text(if (preview || afferFree || sensorData) "Export last report" else "Export report")
+                    Text(if (scansPaused) "Export last report" else "Export report")
                 }
             }
         }
         if (state.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (!preview && !afferFree && !sensorData && verified.isNotEmpty()) {
+        if (!scansPaused && verified.isNotEmpty()) {
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = inset) {
                 Column(Modifier.padding(vertical = 4.dp)) {
                     verified.forEachIndexed { index, result ->
