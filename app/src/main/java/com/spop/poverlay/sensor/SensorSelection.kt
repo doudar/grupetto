@@ -1,11 +1,10 @@
 package com.spop.poverlay.sensor
 
-import android.content.Context
 import com.spop.poverlay.util.IsRunningOnPeloton
 import com.spop.poverlay.util.isBikePlusModel
 import com.spop.poverlay.util.isG700CrossTrainerModel
+import com.spop.poverlay.util.isG700OriginalBike
 import com.spop.poverlay.util.isTreadPlatform
-import com.spop.poverlay.util.readPelotonPlatform
 import android.os.Build
 
 /** The sensor interface implementation chosen for the current device. */
@@ -42,12 +41,13 @@ fun selectSensorForDevice(
 ): SensorSelection = selectSensor(
     isRunningOnPeloton = isRunningOnPeloton,
     isTread = isTreadPlatform(platform),
-    isBikePlusOrG700 = isG700CrossTrainerModel(model) || isBikePlusModel(model)
+    isBikePlusOrG700 = !isG700OriginalBike(model, platform) &&
+        (isG700CrossTrainerModel(model) || isBikePlusModel(model))
 )
 
-/** Reads the platform from [context] and applies [selectSensorForDevice]. */
-fun selectSensorForCurrentDevice(context: Context): SensorSelection = selectSensorForDevice(
+/** Share the same platform snapshot with USB selection and control detection. */
+fun selectSensorForCurrentDevice(platform: String?): SensorSelection = selectSensorForDevice(
     isRunningOnPeloton = IsRunningOnPeloton,
     model = Build.MODEL,
-    platform = readPelotonPlatform(context)
+    platform = platform
 )

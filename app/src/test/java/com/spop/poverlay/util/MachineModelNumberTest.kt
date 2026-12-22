@@ -37,6 +37,8 @@ class MachineModelNumberTest {
     fun `cross trainer is recognised by its model`() {
         assertEquals("Peloton Cross Trainer", name("PLTN-ATR01", null))
         assertEquals("Peloton Cross Trainer", name("G700", "titan"))
+        assertEquals("Peloton Bike", name("g700", "v1"))
+        assertEquals("Peloton Bike", name("PLTN-ATR01", " V1 "))
     }
 
     @Test

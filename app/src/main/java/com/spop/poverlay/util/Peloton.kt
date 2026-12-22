@@ -11,16 +11,16 @@ private const val PelotonBrand = "Peloton"
 
 val IsRunningOnPeloton by lazy { Build.BRAND == PelotonBrand }
 
-/**
- * Check if the device is a G700 CrossTrainer bike.
- * The G700 uses a different sensor interface than the regular Bike+.
- */
-/** G700 model strings include either legacy "G700" or newer "PLTN-ATR" prefixes. */
+/** A G700 or PLTN-ATR tablet alone does not distinguish an original Bike from a Bike+. */
 internal fun isG700CrossTrainerModel(model: String): Boolean {
     return model.contains("G700", ignoreCase = true) || model.startsWith("PLTN-ATR", ignoreCase = true)
 }
 
 val IsG700CrossTrainer by lazy { isG700CrossTrainerModel(Build.MODEL) }
+
+/** Only an explicit V1 platform identifies an original Bike on a shared G700 tablet. */
+internal fun isG700OriginalBike(model: String, platform: String?): Boolean =
+    platform?.trim().equals("v1", ignoreCase = true) && isG700CrossTrainerModel(model)
 
 /**
  * Check whether the device runs the "Topaz" tablet (`PLTN-TTR01` / `PLTN-TTR01-2`).
@@ -90,14 +90,14 @@ const val GenericModelNumber = "Grupetto FTMS"
  *
  * Only machines we can identify for certain get a name; anything else keeps
  * [GenericModelNumber], so clients fall back to their generic behaviour:
- * - G700 is recognised by its model string.
+ * - A G700 running on a V1 board is an original Bike.
  * - Otherwise `peloton_platform` decides, because Bike+, Tread and Row share one tablet.
  * - With no platform, a non-Topaz Peloton tablet is the Gen 1 Bike (the same rule
  *   [com.spop.poverlay.sensor.selectSensor] uses); a Topaz tablet stays unknown.
  */
 fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: String?): String {
     if (!isRunningOnPeloton) return GenericModelNumber
-    if (isG700CrossTrainerModel(model)) return "Peloton Cross Trainer"
+    if (isG700CrossTrainerModel(model) && !isG700OriginalBike(model, platform)) return "Peloton Cross Trainer"
     val machine = platform?.trim()?.lowercase()
     return when {
         machine == "titan" -> "Peloton Bike+"

@@ -12,10 +12,24 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.afferfree.AfferFreeService
 import org.afferfree.Machine
+import org.afferfree.isOriginalBike
 import org.junit.Assert.*
 import org.junit.Test
 
 class AfferFreeTest {
+    @Test fun sharedTabletsRequireAnExplicitOriginalBikePlatformForNormalSensorData() {
+        val supported = android.os.Build.VERSION.SDK_INT >= 24
+        for (model in listOf("g700", "PLTN-ATR01")) {
+            assertEquals(supported, isOriginalBike(model, "v1"))
+            assertEquals(supported, isOriginalBike(model, " V1 "))
+            for (platform in listOf(null, "", "titan", "prism", "caesar", "aurora", "unknown")) {
+                assertFalse(isOriginalBike(model, platform))
+            }
+        }
+        assertEquals(supported, isOriginalBike("PLTN-RB1VQ"))
+        assertFalse(isOriginalBike("PLTN-TTR01", "v1"))
+    }
+
     @Test fun multipleConsumersBindOnePrivateServiceAndReleaseItOnStop() = runBlocking {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val component = ComponentName(target, AfferFreeService::class.java)

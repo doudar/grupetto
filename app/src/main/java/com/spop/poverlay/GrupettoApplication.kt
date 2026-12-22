@@ -13,12 +13,14 @@ import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.interfaces.DummySensorInterface
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import com.spop.poverlay.sensor.selectSensorForCurrentDevice
+import com.spop.poverlay.util.IsG700CrossTrainer
 import com.spop.poverlay.util.readPelotonPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.afferfree.Machine
+import org.afferfree.canProbeG700Bike
 import timber.log.Timber
 
 class GrupettoApplication : Application() {
@@ -40,7 +42,8 @@ class GrupettoApplication : Application() {
         getSharedPreferences("developer", MODE_PRIVATE).edit().putString("emulatedModel", model?.name).commit()
     }
     // Use one detection result for both Bluetooth and every overlay instance.
-    val sensorSelection by lazy { selectSensorForCurrentDevice(this) }
+    private val platform by lazy { readPelotonPlatform(this) }
+    val sensorSelection by lazy { selectSensorForCurrentDevice(platform) }
     val bikeServiceDiscovery by lazy { com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this) }
     internal var liveEquipment: LiveEquipment? = null
         private set
@@ -60,9 +63,7 @@ class GrupettoApplication : Application() {
     }
 
     // Titan and G700 share a native control interface. Only Bike+ supports these external controls.
-    internal val bikePlusTrainer get() = equipment?.bikeControl?.takeUnless {
-        com.spop.poverlay.util.isG700CrossTrainerModel(Build.MODEL)
-    }
+    internal val bikePlusTrainer get() = equipment?.bikeControl?.takeUnless { IsG700CrossTrainer }
     lateinit var sensorInterface: SensorInterface
         private set
 
@@ -97,9 +98,10 @@ class GrupettoApplication : Application() {
 
         val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         powerMeterManager = com.spop.poverlay.sensor.power.PowerMeterManager(this)
+        // G700 tablets can report V1 telemetry, but their board calibration is unverified.
         bikeCalibration = com.spop.poverlay.calibration.BikeCalibrationManager(this, powerMeterManager.reading,
             emulatedModel == null && bikeServiceDiscovery.selectedProfile() == null &&
-                sensorSelection == SensorSelection.BikeV1 && readPelotonPlatform(this) == "v1", grupettoCalibration) {
+                !IsG700CrossTrainer && sensorSelection == SensorSelection.BikeV1 && platform == "v1", grupettoCalibration) {
             equipment
         }
         val bike = createSensorInterface()
@@ -130,18 +132,18 @@ class GrupettoApplication : Application() {
         // overlay, and so a bug report from an unknown machine identifies itself.
         Timber.i(
             "Device detection: model=%s platform=%s -> %s",
-            Build.MODEL, readPelotonPlatform(this), selection
+            Build.MODEL, platform, selection
         )
         val forced = bikeServiceDiscovery.useAfferFree
         if (!forced && selection == SensorSelection.Dummy) return DummySensorInterface()
-        val platform = readPelotonPlatform(this)
         val machine = directMachine(platform) {
             if (org.afferfree.isOriginalBike(Build.MODEL)) Machine.BIKE else org.afferfree.attachedMachine(this)
         }
-        return EquipmentSensorInterface(this, sensorScope, machine,
+        return EquipmentSensorInterface(this, sensorScope, machine ?: Machine.NONE,
             com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL,
                 titanAttached = machine == Machine.PLUS),
             native = selection.takeUnless { forced },
+            allowV1Fallback = selection == SensorSelection.BikePlus && canProbeG700Bike(Build.MODEL, platform, machine),
             powerCalibration = grupettoCalibration,
             pauseScans = bikeServiceDiscovery::pauseScans,
             onCalibrationLost = {

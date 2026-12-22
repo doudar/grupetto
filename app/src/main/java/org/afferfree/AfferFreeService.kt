@@ -13,6 +13,10 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.UserManager
 import androidx.core.content.ContextCompat
+import com.spop.poverlay.util.IsG700CrossTrainer
+import com.spop.poverlay.util.isG700CrossTrainerModel
+import com.spop.poverlay.util.isG700OriginalBike
+import com.spop.poverlay.util.readPelotonPlatform
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -31,31 +35,44 @@ private fun UsbDevice.machine() = Machine.usb(vendorId, productId)
 private fun UsbManager.controller() = UsbPort.find(this) ?:
     deviceList.values.singleOrNull { it.machine() == Machine.BIKE }
 
-/** Used only when the tablet doesn't identify its platform. FTMS needs the type before advertising. */
-internal fun attachedMachine(context: Context): Machine = try {
-    context.usb()?.controller()?.machine() ?: Machine.NONE
+/** NONE means no recognized controller. A failed or ambiguous scan cannot rule out Titan. */
+internal fun attachedMachine(context: Context): Machine? = try {
+    context.usb()?.let { it.controller()?.machine() ?: Machine.NONE }
 } catch (_: SecurityException) {
-    Machine.NONE
+    null
 } catch (_: IOException) {
-    Machine.NONE
+    null
 }
 
-internal fun isOriginalBike(model: String) =
-    Build.VERSION.SDK_INT >= 24 && SensorDataLink.supports(model)
+internal fun isOriginalBike(model: String, platform: String? = null) =
+    Build.VERSION.SDK_INT >= 24 && (SensorDataLink.supports(model) || isG700OriginalBike(model, platform))
 
 /** A permitted FTDI adapter takes priority over the internal port. */
 internal fun usesInternalBikeSensor(context: Context): Boolean = try {
-    isOriginalBike(Build.MODEL) && context.usb()?.let { UsbPort.find(it) } == null
+    val platform = if (IsG700CrossTrainer) readPelotonPlatform(context) else null
+    isOriginalBike(Build.MODEL, platform) && context.usb()?.let { UsbPort.find(it) } == null
 } catch (_: SecurityException) {
     false
 } catch (_: IOException) {
     false
 }
 
-private class EquipmentSource(private val context: Context, private val machine: Machine) {
+internal fun canProbeG700Bike(model: String, platform: String?, attached: Machine?) =
+    platform.isNullOrBlank() && attached == Machine.NONE && isG700CrossTrainerModel(model)
+
+/** Check again on reconnect, as a controller may have appeared since the initial scan. */
+internal fun canProbeSensorData(context: Context) = try {
+    Build.VERSION.SDK_INT >= 24 && SensorDataLink.available(context, true) &&
+        canProbeG700Bike(Build.MODEL, readPelotonPlatform(context), attachedMachine(context))
+} catch (_: SecurityException) {
+    false
+}
+
+private class EquipmentSource(private val context: Context, private val machine: Machine, private val probe: Boolean) {
     private val manager by lazy { context.usb() ?: throw IOException("USB host unavailable") }
 
     private fun controller(): UsbDevice {
+        if (probe) throw IOException("Restart Grupetto to identify the USB controller.")
         val device = manager.controller() ?: throw IOException(when (machine) {
             Machine.BIKE -> "No Bike USB adapter or supported built-in Bike sensor found."
             else -> "No ${machine.label} USB controller found."
@@ -65,11 +82,14 @@ private class EquipmentSource(private val context: Context, private val machine:
     }
 
     fun sensorData(): SensorDataLink? {
-        if (Build.VERSION.SDK_INT < 24 || !usesInternalBikeSensor(context)) return null
+        if (Build.VERSION.SDK_INT < 24) return null
+        if (probe) {
+            if (!canProbeSensorData(context)) throw IOException("Bike SensorData unavailable")
+        } else if (!usesInternalBikeSensor(context)) return null
         if (!context.getSystemService(UserManager::class.java).isUserUnlocked) {
             throw IOException("Unlock the tablet to use Bike SensorData")
         }
-        if (!SensorDataLink.available(context)) {
+        if (!probe && !SensorDataLink.available(context, false)) {
             if (context.usb()?.controller() != null) throw UsbPermissionRequired()
             throw IOException("Bike SensorData unavailable")
         }
@@ -147,7 +167,7 @@ class AfferFreeService : Service() {
         val machine = Machine.entries.firstOrNull { it.name == intent.getStringExtra("machine") }
             ?: return null
         connection?.let { return it }
-        val source = EquipmentSource(this, machine)
+        val source = EquipmentSource(this, machine, intent.getBooleanExtra("probeSensorData", false))
         val reader = AfferFreeReader(machine, source::sensorData, source::open)
         return LocalBinder(scope, reader, source::requestAccess).also { connection = it }
     }

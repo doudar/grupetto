@@ -143,6 +143,24 @@ class AfferFreeReaderTest {
         assertEquals(1, port.closes)
     }
 
+    @Test fun missingPlatformOnlyAllowsAProbeOnASharedTabletAfterSuccessfulUsbEnumeration() {
+        for (model in listOf("g700", "PLTN-ATR01")) {
+            for (platform in listOf(null, "", "  ")) {
+                assertTrue(canProbeG700Bike(model, platform, directMachine(platform) { Machine.NONE }))
+                assertFalse(canProbeG700Bike(model, platform, directMachine(platform) { null }))
+                for (device in listOf(Machine.usb(0x317e, 0xa005), Machine.TREAD, Machine.BIKE)) {
+                    assertFalse(canProbeG700Bike(model, platform, directMachine(platform) { device }))
+                }
+            }
+            for (platform in listOf("v1", "titan", "prism", "caesar", "aurora", "unknown")) {
+                assertFalse(canProbeG700Bike(model, platform, Machine.NONE))
+            }
+        }
+        for (model in listOf("PLTN-TTR01", "RB1VQ", "Pixel", "")) {
+            assertFalse(canProbeG700Bike(model, null, Machine.NONE))
+        }
+    }
+
     @Test fun onlyRecognizedPlatformsOrIdentifiedControllersSelectAProtocol() {
         assertEquals(Machine.BIKE, directMachine("v1") { error("unexpected scan") })
         assertEquals(Machine.PLUS, directMachine("titan") { error("unexpected scan") })

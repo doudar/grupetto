@@ -28,10 +28,12 @@ public class InterfaceProbeFixtureService extends Service {
 
     @Override public IBinder onBind(Intent intent) {
         String action = intent.getAction();
+        boolean singleSample = intent.getBooleanExtra("singleSample", false);
         String descriptor = ("vendor.cycle.V1".equals(action) || "vendor.cycle.SILENT".equals(action)) ? V1 :
             "vendor.cycle.PLUS".equals(action) ? PLUS :
             "vendor.cycle.MESSENGER".equals(action) ? "android.os.IMessenger" : "vendor.cycle.UnknownInterface";
         return new Binder() {
+            private final AtomicInteger plusReads = new AtomicInteger();
             { attachInterface(null, descriptor); }
             @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
                 if (code == INTERFACE_TRANSACTION) return super.onTransact(code, data, reply, flags);
@@ -55,7 +57,8 @@ public class InterfaceProbeFixtureService extends Service {
                 if (PLUS.equals(descriptor) && code == 14) {
                     data.enforceInterface(PLUS);
                     reply.writeNoException();
-                    writeSample(reply);
+                    if (singleSample && plusReads.getAndIncrement() > 0) reply.writeInt(0);
+                    else writeSample(reply);
                     return true;
                 }
                 unknownTransactions.incrementAndGet();

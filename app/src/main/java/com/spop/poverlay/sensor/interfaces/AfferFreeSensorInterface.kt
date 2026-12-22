@@ -29,7 +29,7 @@ import org.afferfree.client.IAfferFree
 import org.afferfree.client.IMetricsListener
 
 /** A shared tablet model alone cannot distinguish a Bike+ from a Tread or Row. */
-internal fun directMachine(platform: String?, attached: () -> Machine): Machine {
+internal fun directMachine(platform: String?, attached: () -> Machine?): Machine? {
     val value = platform?.trim()?.lowercase()
     return when {
         value == "v1" -> Machine.BIKE

@@ -60,9 +60,14 @@ final class SensorDataLink implements ServiceConnection, AutoCloseable {
                 .addCategory("com.peloton.sensor.category.BIKE").setComponent(SERVICE);
     }
 
-    static boolean available(Context context) {
-        ResolveInfo resolved = context.getPackageManager().resolveService(intent(), 0);
-        return resolved != null && resolved.serviceInfo != null && resolved.serviceInfo.exported;
+    static boolean available(Context context, boolean probe) {
+        // Explicit intents bypass filter matching. Require the advertised BIKE action/category
+        // when the tablet alone cannot identify the machine. The bind stays explicit.
+        Intent request = intent();
+        if (probe) request.setComponent(null).setPackage(PACKAGE);
+        ResolveInfo resolved = context.getPackageManager().resolveService(request, 0);
+        return resolved != null && resolved.serviceInfo != null && resolved.serviceInfo.exported
+                && PACKAGE.equals(resolved.serviceInfo.packageName) && SERVICE.getClassName().equals(resolved.serviceInfo.name);
     }
 
     void connect() throws IOException {

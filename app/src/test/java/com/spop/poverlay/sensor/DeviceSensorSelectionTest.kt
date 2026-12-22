@@ -29,6 +29,18 @@ class DeviceSensorSelectionTest {
     )
 
     @Test
+    fun `g700 on the original bike uses the v1 readers only with an explicit v1 platform`() {
+        for (model in listOf("g700", "G700", "PLTN-ATR01")) {
+            assertEquals(model, SensorSelection.BikeV1, selectSensorForDevice(true, model, "v1"))
+            assertEquals(model, SensorSelection.BikeV1, selectSensorForDevice(true, model, " V1 "))
+            assertEquals(model, SensorSelection.BikePlus, selectSensorForDevice(true, model, "titan"))
+            assertEquals(model, SensorSelection.BikePlus, selectSensorForDevice(true, model, null))
+            assertEquals(model, SensorSelection.Tread, selectSensorForDevice(true, model, "prism"))
+            assertEquals(model, SensorSelection.Dummy, selectSensorForDevice(false, model, "v1"))
+        }
+    }
+
+    @Test
     fun `bike plus on the shared topaz tablet selects bike plus not tread`() {
         assertEquals(
             SensorSelection.BikePlus,

@@ -21,11 +21,13 @@ import kotlinx.coroutines.launch
 internal suspend fun withOriginalBike(
     context: Context,
     candidate: V1ServiceCandidate,
+    allowCalibration: Boolean,
     consume: suspend (SensorInterface) -> Unit,
 ) = withBikeService(context, candidate::createIntent) { binder ->
     validateV1ServiceDescriptor(candidate.protocol, readBikeDescriptor(binder))
-    if (candidate.protocol == V1BikeService.SensorData) {
-        return@withBikeService withKnownBikeTelemetry(binder, BikeProtocol.SensorData, "Grupetto", consume)
+    if (candidate.protocol == V1BikeService.SensorData || !allowCalibration) {
+        val protocol = if (candidate.protocol == V1BikeService.SensorData) BikeProtocol.SensorData else BikeProtocol.AffernetV1
+        return@withBikeService withKnownBikeTelemetry(binder, protocol, "Grupetto", consume)
     }
     @Suppress("DEPRECATION")
     val calibration = if (candidate.packageName == "com.onepeloton.affernetservice" &&
