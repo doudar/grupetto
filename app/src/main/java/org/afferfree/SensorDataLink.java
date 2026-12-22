@@ -96,7 +96,7 @@ final class SensorDataLink implements ServiceConnection, AutoCloseable {
 
     @Override public void onServiceDisconnected(ComponentName name) { fail("Bike SensorData disconnected"); }
     @Override public void onBindingDied(ComponentName name) { fail("Bike SensorData binding lost"); }
-    @Override public void onNullBinding(ComponentName name) { fail("Bike SensorData unavailable"); }
+    @Override public void onNullBinding(ComponentName name) { fail("Bike SensorData unavailable (null binding)"); }
 
     // Service teardown can interrupt a bind or a read without waiting on the Android main thread.
     void cancel() { fail("Bike SensorData closed"); }

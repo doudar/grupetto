@@ -80,6 +80,7 @@ class OverlayService : LifecycleEnabledService() {
         private val mutableIsRunning = MutableStateFlow(false)
         val isRunning = mutableIsRunning.asStateFlow()
         internal val configurationVisible = MutableStateFlow(false)
+        internal val reportVisible = MutableStateFlow(false)
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -314,9 +315,11 @@ class OverlayService : LifecycleEnabledService() {
                     dialogViewModel.dialogOrigin,
                     dialogViewModel.windowLayout,
                     dialogViewModel.partialOverlayFlags,
-                    dialogViewModel.touchTargetHeight,
+                    combine(dialogViewModel.touchTargetHeight, reportVisible) { height, hidden ->
+                        height to hidden
+                    },
                     dialogViewModel.minimizedDialogSizeParams
-                ) { origin, layout, overlayFlags, touchTargetHeight, (mWidth, mHeight) ->
+                ) { origin, layout, overlayFlags, (touchTargetHeight, hidden), (mWidth, mHeight) ->
                     if (layout.location != dialogViewModel.dialogLocation.value) return@combine
                     val gravity = layout.location.gravity
                     overlayParams.x = origin.x.roundToInt()
@@ -335,7 +338,8 @@ class OverlayService : LifecycleEnabledService() {
                         Timber.d("Overlay views cleared before update; skipping layout application")
                         return@combine
                     }
-                    currentTouchTarget.visibility = if (touchTargetHeight > 0f){
+                    currentOverlay.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+                    currentTouchTarget.visibility = if (!hidden && touchTargetHeight > 0f){
                         View.VISIBLE
                     }else{
                         View.GONE

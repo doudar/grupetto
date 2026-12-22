@@ -42,7 +42,7 @@ class GrupettoApplication : Application() {
         getSharedPreferences("developer", MODE_PRIVATE).edit().putString("emulatedModel", model?.name).commit()
     }
     // Use one detection result for both Bluetooth and every overlay instance.
-    private val platform by lazy { readPelotonPlatform(this) }
+    internal val platform by lazy { readPelotonPlatform(this) }
     val sensorSelection by lazy { selectSensorForCurrentDevice(platform) }
     val bikeServiceDiscovery by lazy { com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this) }
     internal var liveEquipment: LiveEquipment? = null

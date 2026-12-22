@@ -2,6 +2,7 @@ package com.spop.poverlay.sensor.discovery
 
 import android.content.Context
 import android.net.Uri
+import com.spop.poverlay.sensor.bikeConnectionHistory
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import com.spop.poverlay.util.readPelotonPlatform
@@ -35,6 +36,7 @@ class BikeServiceDiscovery internal constructor(
     fun setAfferFree(enabled: Boolean) = !state.value.scanning && store.setAfferFree(enabled)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var scanJob: Job? = null
+    @Volatile private var scanInventory: CompletableDeferred<BikeServiceInventory?>? = null
     private val mutableState = MutableStateFlow(BikeDiscoveryState(
         reportAvailable = store.reportFile.isFile,
         saved = store.selected()?.takeUnless {
@@ -48,6 +50,9 @@ class BikeServiceDiscovery internal constructor(
     private val mutableConnection = MutableStateFlow("Using automatic device selection")
     val connection = mutableConnection.asStateFlow()
     internal fun connectionStatus(status: EquipmentStatus) {
+        if (!status.message.startsWith("Connecting to ")) {
+            state.value.selected?.let { bikeConnectionHistory.selectedService(it.protocol, status.connected, status.message) }
+        }
         mutableStatus.value = status
         mutableConnection.value = status.message
     }
@@ -58,7 +63,8 @@ class BikeServiceDiscovery internal constructor(
 
     // A probe can start the service that just released the serial port. Finish unbinding
     // before SensorData or either AfferFree reader takes over, even in automatic mode.
-    private var scansPaused = false
+    internal var scansPaused = false
+        private set
     internal suspend fun pauseScans(active: Boolean) = withContext(Dispatchers.Main.immediate) {
         scansPaused = active
         if (active) scanJob?.cancelAndJoin()
@@ -69,9 +75,15 @@ class BikeServiceDiscovery internal constructor(
         if (useAfferFree || scansPaused || mutableState.value.scanning) return
         mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…",
             serviceCount = 0, results = emptyList(), notes = emptyList())
-        scanJob = scope.launch(start = CoroutineStart.ATOMIC) { runScan(sensor, status) }
+        val snapshot = CompletableDeferred<BikeServiceInventory?>()
+        scanInventory = snapshot
+        scanJob = scope.launch(start = CoroutineStart.ATOMIC) { runScan(sensor, status, snapshot) }
     }
     fun cancel() { scanJob?.cancel() }
+
+    // Reports can await a scan's passive read. A scan never waits for a report, even when
+    // SensorData takes over mid-scan and the report has to read its own inventory.
+    internal suspend fun passiveInventory() = scanInventory?.await() ?: inventoryProvider()
 
     /** Only reuse a matching live binding. A different action can expose a different interface. */
     private suspend fun activeReading(
@@ -92,12 +104,14 @@ class BikeServiceDiscovery internal constructor(
         else BikeProbeResult(endpoint, outcome = "Active connection changed or stopped responding")
     }
 
-    private suspend fun runScan(sensor: SensorInterface?, status: StateFlow<EquipmentStatus?>) {
+    private suspend fun runScan(sensor: SensorInterface?, status: StateFlow<EquipmentStatus?>,
+        snapshot: CompletableDeferred<BikeServiceInventory?>) {
         var inventory = BikeServiceInventory(emptyList(), emptyList())
         val results = mutableListOf<BikeProbeResult>()
         var message = "Discovery complete"
         try {
             inventory = inventoryProvider()
+            snapshot.complete(inventory)
             mutableState.value = mutableState.value.copy(serviceCount = inventory.services.size, notes = inventory.notes)
             // Save the passive inventory first, so even an interrupted Binder probe leaves useful evidence.
             store.saveReport(inventory, results, "Inventory complete; probing interfaces")
@@ -120,6 +134,7 @@ class BikeServiceDiscovery internal constructor(
                 }
             }
             val verified = results.count { it.profile != null }
+            bikeConnectionHistory.scanComplete(verified, results.size)
             message = when (verified) {
                 0 -> "No compatible services found. Check the bike connection and reopen Diagnostics."
                 1 -> "1 compatible service found"
@@ -132,6 +147,8 @@ class BikeServiceDiscovery internal constructor(
         } catch (e: Exception) {
             message = "Scan failed. ${e.message ?: e.javaClass.simpleName}"
         } finally {
+            snapshot.complete(null)
+            scanInventory = null
             withContext(NonCancellable + Dispatchers.IO) {
                 try { store.saveReport(inventory, results, message) }
                 catch (e: Exception) { message += " Report could not be saved: ${e.javaClass.simpleName}" }

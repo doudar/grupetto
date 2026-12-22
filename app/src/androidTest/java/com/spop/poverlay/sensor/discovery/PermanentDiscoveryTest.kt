@@ -25,6 +25,41 @@ class PermanentDiscoveryTest {
         override fun getExternalFilesDir(type: String?) = File(cacheDir, id).apply { mkdirs() }
     }
 
+    @Test fun passiveReportWorksDuringFallbackWithoutStartingProbesOrWritingScanFiles() = runBlocking {
+        val isolated = isolatedContext()
+        var reads = 0
+        val discovery = BikeServiceDiscovery(isolated, {
+            reads++
+            BikeServiceInventory(emptyList(), listOf("snapshot $reads"))
+        }) { error("No service bindings expected") }
+        discovery.pauseScans(true)
+        val before = discovery.state.value
+        discovery.scan()
+        assertEquals("snapshot 1", discovery.passiveInventory().notes.single())
+        assertEquals("snapshot 2", discovery.passiveInventory().notes.single())
+        assertSame(before, discovery.state.value)
+        assertTrue(discovery.scansPaused)
+        assertFalse(BikeDiscoveryStore(isolated).reportFile.exists())
+    }
+
+    @Test fun cancellingScanForSensorDataDoesNotWaitForReport() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val releaseReport = CompletableDeferred<Unit>()
+        val discovery = BikeServiceDiscovery(isolatedContext(), {
+            if (started.complete(Unit)) awaitCancellation()
+            releaseReport.await()
+            BikeServiceInventory(emptyList(), listOf("independent"))
+        })
+        discovery.scan()
+        withTimeout(5_000) { started.await() }
+        val report = async(start = CoroutineStart.UNDISPATCHED) { discovery.passiveInventory() }
+        withTimeout(5_000) { discovery.pauseScans(true) }
+        assertFalse(discovery.state.value.scanning)
+        assertFalse(report.isCompleted)
+        releaseReport.complete(Unit)
+        assertEquals("independent", withTimeout(5_000) { report.await() }.notes.single())
+    }
+
     @Test fun directUsbSuspendsDiscoveryAndPreservesTheSavedProviderAcrossRestarts() {
         val isolated = isolatedContext()
         val original = BikeServiceProfile(endpoint("vendor.cycle.V1"), BikeProtocol.AffernetV1)
@@ -188,12 +223,15 @@ class PermanentDiscoveryTest {
         val isolated = isolatedContext()
         val inventory = collectBikeServiceInventory(isolated).let { it.copy(services = it.services.filter { s -> s.className == endpoint("").className }) }
         val entered = CompletableDeferred<Unit>()
-        val discovery = BikeServiceDiscovery(isolated, { inventory }) {
+        var reads = 0
+        val discovery = BikeServiceDiscovery(isolated, { reads++; inventory }) {
             entered.complete(Unit)
             awaitCancellation()
         }
         discovery.scan()
         withTimeout(5_000) { entered.await() }
+        assertSame(inventory, discovery.passiveInventory())
+        assertEquals(1, reads)
         assertFalse(discovery.useAutomatic())
         assertFalse(discovery.setAfferFree(true))
         discovery.cancel()
