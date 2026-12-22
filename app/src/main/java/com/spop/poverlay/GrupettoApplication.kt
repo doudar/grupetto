@@ -84,6 +84,10 @@ class GrupettoApplication : Application() {
         SerialNameUpgradeNotice(getSharedPreferences("upgrade-notices", MODE_PRIVATE))
     }
 
+    internal val statusChipHost by lazy {
+        com.spop.poverlay.overlay.StatusChipHost(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Inspect the old preferences before the activity, overlay or BLE server can

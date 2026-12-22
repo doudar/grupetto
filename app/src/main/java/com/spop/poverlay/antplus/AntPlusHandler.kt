@@ -46,6 +46,16 @@ class AntPlusHandler(
     private val deviceName: String,
     private val scope: CoroutineScope
 ) : ServiceConnection {
+    @Volatile
+    private var channelStateListener: ((Boolean) -> Unit)? = null
+
+    internal fun setChannelStateListener(listener: ((Boolean) -> Unit)?) {
+        channelStateListener = listener
+    }
+
+    private fun notifyChannelStateChanged(open: Boolean) {
+        channelStateListener?.invoke(open)
+    }
 
     companion object {
         // Discovery mode forces a fixed mock power/cadence broadcast to make the channel easier
@@ -218,6 +228,7 @@ class AntPlusHandler(
             logWarn("ANT_DEBUG: ANT power channel died")
             antChannel = null
             isChannelOpen = false
+            notifyChannelStateChanged(false)
         }
 
         override fun onReceiveMessage(messageType: MessageFromAntType, messageParcel: AntMessageParcel) {
@@ -237,6 +248,7 @@ class AntPlusHandler(
                         EventCode.CHANNEL_CLOSED -> {
                             logDebug("ANT_DEBUG: ANT power channel closed")
                             isChannelOpen = false
+                            notifyChannelStateChanged(false)
                         }
 
                         EventCode.CHANNEL_COLLISION -> {
@@ -462,6 +474,7 @@ class AntPlusHandler(
 
                 antChannel = acquiredChannel
                 isChannelOpen = true
+                notifyChannelStateChanged(true)
                 currentTransmissionType = transmissionType
                 pushCurrentPayload()
                 logDebug("ANT_DEBUG: ✓ ANT+ LIVE on networkId=1 txType=$transmissionType")
@@ -839,6 +852,9 @@ class AntPlusHandler(
 
     private fun cleanupChannel() {
         isChannelOpen = false
+        // AntPlusServer.stop() clears channelStateListener before calling shutdown(), so
+        // this only notifies during live disconnects or retries.
+        notifyChannelStateChanged(false)
         isCscChannelOpen = false
         isHrmChannelOpen = false
         currentTransmissionType = -1

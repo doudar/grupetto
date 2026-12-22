@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.tread.inclinePercentFromRaw
@@ -40,14 +41,58 @@ internal fun directMachine(platform: String?, attached: () -> Machine?): Machine
     }
 }
 
-internal data class AfferFreeEndpoint(val intent: Intent, val managesAffernet: Boolean = false)
+internal const val AFFERFREE_BIKE_PERMISSION = "org.afferfree.permission.BIKE"
 
-/** Newer standalone readers own the passive binding. A second owner would block their stop fallback. */
+internal data class AfferFreeEndpoint(
+    val intent: Intent,
+    val managesAffernet: Boolean = false,
+    val permissionGranted: Boolean = true,
+)
+
+internal data class ResolvedAfferFreeService(
+    val exported: Boolean,
+    val managesAffernet: Boolean,
+    val permission: String?,
+)
+
+/**
+ * Newer standalone readers own the passive binding. A second owner would block their stop fallback.
+ * Requires `<queries><package android:name="org.afferfree" /></queries>` in the manifest on API 30+.
+ */
 internal fun installedAfferFree(context: Context): AfferFreeEndpoint? =
-    listOf(AfferFree.intent(), AfferFree.usbIntent()).firstNotNullOfOrNull { intent ->
-        val service = context.packageManager.resolveService(intent, PackageManager.GET_META_DATA)?.serviceInfo
-        if (service?.exported != true) null else AfferFreeEndpoint(intent,
-            service.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true)
+    resolveInstalledAfferFree(
+        candidates = listOf(AfferFree.intent(), AfferFree.usbIntent()),
+        resolveService = { intent ->
+            context.packageManager.resolveService(intent, PackageManager.GET_META_DATA)?.serviceInfo?.let { info ->
+                ResolvedAfferFreeService(
+                    exported = info.exported,
+                    managesAffernet = info.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true,
+                    permission = info.permission,
+                )
+            }
+        },
+        isPermissionGranted = { permission ->
+            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        },
+    )
+
+internal fun resolveInstalledAfferFree(
+    candidates: List<Intent>,
+    resolveService: (Intent) -> ResolvedAfferFreeService?,
+    isPermissionGranted: (String) -> Boolean,
+): AfferFreeEndpoint? =
+    candidates.firstNotNullOfOrNull { intent ->
+        val service = resolveService(intent)
+        if (service?.exported != true) null else {
+            val requiredPermission = service.permission?.takeIf { it.isNotBlank() }
+            AfferFreeEndpoint(
+                intent = intent,
+                managesAffernet = service.managesAffernet,
+                // If an older standalone build exports its service without a permission requirement,
+                // do not falsely treat it as denied.
+                permissionGranted = requiredPermission == null || isPermissionGranted(requiredPermission),
+            )
+        }
     }
 
 internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {

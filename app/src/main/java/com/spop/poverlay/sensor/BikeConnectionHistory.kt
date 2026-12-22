@@ -67,7 +67,8 @@ internal fun safeBikeReason(reason: String): String = when (reason) {
     "Connect only one controller", "telemetry timed out", "access denied", "FTDI line error",
     "Unavailable", "Access denied", "Bind failed", "Wrong interface", "Registration failed",
     "No callbacks", "No bike data", "Invalid bike data", "Unreadable data", "Stream stalled",
-    "Failed to register callback", "Failed to register tread callback" -> reason
+    "Failed to register callback", "Failed to register tread callback",
+    "Standalone AfferFree permission not granted" -> reason
     "Bike service bindService returned false" -> "bind rejected"
     "Bike service returned a null binder", "Bike service returned a null binding" -> "null binding"
     "Bike service binding died" -> "binding lost"

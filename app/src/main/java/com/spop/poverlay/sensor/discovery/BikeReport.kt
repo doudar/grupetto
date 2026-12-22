@@ -219,7 +219,12 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         }
         val standalone = checked {
             val endpoint = installedAfferFree(this@generateBikeReport)
-            if (endpoint == null) "no endpoint" else if (endpoint.managesAffernet) "manages Affernet" else "available"
+            when {
+                endpoint == null -> "no endpoint"
+                !endpoint.permissionGranted -> "installed · permission denied (update or reinstall Grupetto)"
+                endpoint.managesAffernet -> "manages Affernet"
+                else -> "available"
+            }
         }
         var failure = "timed out"
         val inventory = try {

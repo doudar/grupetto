@@ -8,9 +8,14 @@ import com.spop.poverlay.sensor.interfaces.DeviceType
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.sample
 import timber.log.Timber
+
+enum class AntPlusStatus { Stopped, Starting, Broadcasting, Unavailable }
 
 /** Optional cycling transmitter. Each start owns its handler, collectors, and retries. */
 class AntPlusServer(
@@ -23,7 +28,9 @@ class AntPlusServer(
     }
 ) {
     private data class Session(val scope: CoroutineScope, val handler: AntPlusHandler)
-    private var session: Session? = null
+    @Volatile private var session: Session? = null
+    private val mutableStatus = MutableStateFlow(AntPlusStatus.Stopped)
+    val status: StateFlow<AntPlusStatus> = mutableStatus.asStateFlow()
 
     val isSupported: Boolean get() = sensorInterface.deviceType == DeviceType.Bike
     val supportsFitnessEquipment: Boolean get() = isSupported && fitnessControl?.supported == true
@@ -39,6 +46,7 @@ class AntPlusServer(
     fun start() {
         if (session != null || !isSupported) return
         if (!isAntPlusAvailable()) {
+            mutableStatus.value = AntPlusStatus.Unavailable
             Timber.w("ANT Radio Service is unavailable")
             return
         }
@@ -47,9 +55,17 @@ class AntPlusServer(
         try {
             val activeHandler = handlerFactory(scope)
             handler = activeHandler
+            activeHandler.setChannelStateListener { ready ->
+                // Check volatile session reference without taking AntPlusServer's monitor
+                // so a synchronous ANT callback during initialize() can never deadlock start().
+                if (session?.handler === activeHandler) {
+                    mutableStatus.value = if (ready) AntPlusStatus.Broadcasting else AntPlusStatus.Starting
+                }
+            }
             fitnessControl?.takeIf { it.supported }?.let(activeHandler::enableFitnessEquipment)
-            activeHandler.initialize()
+            mutableStatus.value = AntPlusStatus.Starting
             session = Session(scope, activeHandler)
+            activeHandler.initialize()
             scope.launch {
                 combine(sensorInterface.power, sensorInterface.cadence, sensorInterface.speed) {
                     power, cadence, speed -> Triple(power, cadence, speed)
@@ -84,14 +100,18 @@ class AntPlusServer(
             scope.cancel()
             runCatching { handler?.shutdown() }
             session = null
+            mutableStatus.value = AntPlusStatus.Unavailable
             Timber.e(e, "Failed to start ANT+ server")
         }
     }
 
     @Synchronized
     fun stop() {
-        val active = session ?: return
+        val active = session
         session = null
+        mutableStatus.value = AntPlusStatus.Stopped
+        if (active == null) return
+        active.handler.setChannelStateListener(null)
         active.scope.cancel()
         runCatching { active.handler.shutdown() }
             .onFailure { Timber.w(it, "Failed to stop ANT+ server") }

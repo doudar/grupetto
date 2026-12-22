@@ -530,10 +530,30 @@ class ConfigurationViewModel(
         finishActivity.value = Unit
     }
 
-    /** Start the overlay and stay on settings. */
+    /** Show the overlay and stay on settings. */
     fun startOverlay() {
         Timber.i("Starting service")
         ContextCompat.startForegroundService(getApplication(), Intent(getApplication(), OverlayService::class.java))
+    }
+
+    /** Hide the overlay while keeping headless transports and the floating status badge running. */
+    fun stopOverlay() {
+        Timber.i("Stopping overlay service")
+        OverlayService.markStopping()
+        val app = getApplication<GrupettoApplication>()
+        app.stopService(Intent(app, OverlayService::class.java))
+        OutboundTransportService.sync(
+            context = app,
+            bleActive = bleTxEnabled.value && OutboundTransportService.hasOutboundBlePermissions(app),
+            dirConEnabled = dirConEnabled.value,
+            antActive = antPlusTxEnabled.value && antPlusSupported,
+            overlayRunning = false,
+            isQuitting = isQuitting,
+        )
+    }
+
+    fun toggleOverlay() {
+        if (isOverlayRunning.value) stopOverlay() else startOverlay()
     }
 
     /** Hide settings and ride: the overlay keeps running. */
@@ -671,6 +691,9 @@ class ConfigurationViewModel(
 
     fun onOverlayPermissionRequestCompleted(wasGranted: Boolean) {
         updatePermissionState()
+        if (wasGranted) {
+            syncHeadlessTransportService()
+        }
         val prompt = if (wasGranted) {
             "Permission granted, click 'Start Overlay' to get started"
         } else {

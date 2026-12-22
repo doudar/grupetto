@@ -4,22 +4,21 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.spop.poverlay.overlay.OverlayService
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import com.spop.poverlay.util.LifecycleEnabledService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,16 +27,17 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 /**
- * Notification-only foreground service that keeps outbound bike transports (BLE FTMS, DirCon,
- * ANT+) alive when the rider runs Grupetto without starting the screen overlay.
+ * Foreground service that keeps outbound bike transports (BLE FTMS, DirCon, ANT+) alive when the
+ * rider runs Grupetto without starting the full metrics overlay, and optionally hosts the movable,
+ * collapsible floating status chip when overlay permission is granted.
  *
  * Without a foreground service, Android drops the process into the cached background bucket
  * (adj 900+) once MainActivity leaves foreground and kills it after ~5 minutes for background CPU
  * usage, disconnecting connected watches and training apps. When [OverlayService] is active it
- * already owns foreground priority and the wake lock, so this service steps aside to avoid
- * duplicate notifications.
+ * already owns foreground priority, the wake lock, and on-screen status, so this service steps
+ * aside to avoid duplicate notifications or clutter.
  */
-class OutboundTransportService : Service() {
+class OutboundTransportService : LifecycleEnabledService() {
 
     companion object {
         private const val NotificationId = 2034
@@ -127,8 +127,8 @@ class OutboundTransportService : Service() {
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockRenewJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -155,10 +155,12 @@ class OutboundTransportService : Service() {
             app.powerMeterManager.start()
         }
         acquireWakeLock()
+        app.statusChipHost.ensureStarted()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as GrupettoApplication
+        app.statusChipHost.refreshPermissions()
         val state = readDesiredTransportState()
         if (!shouldRun(
                 bleActive = state.bleActive,
@@ -183,10 +185,16 @@ class OutboundTransportService : Service() {
             return START_NOT_STICKY
         }
 
+        app.statusChipHost.ensureStarted()
         postForegroundNotification(
             notificationText(state.bleActive, state.dirConEnabled, state.antActive)
         )
         return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        (application as? GrupettoApplication)?.statusChipHost?.refreshBounds()
     }
 
     private fun postForegroundNotification(text: String) {
@@ -204,7 +212,9 @@ class OutboundTransportService : Service() {
 
     override fun onDestroy() {
         mutableIsRunning.value = false
-        scope.cancel()
+        (application as? GrupettoApplication)?.statusChipHost?.scheduleStopIfIdle()
+        wakeLockRenewJob?.cancel()
+        wakeLockRenewJob = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         super.onDestroy()
@@ -237,7 +247,8 @@ class OutboundTransportService : Service() {
             setReferenceCounted(false)
             acquire(WakeLockTimeoutMs)
         }
-        scope.launch {
+        wakeLockRenewJob?.cancel()
+        wakeLockRenewJob = lifecycleScope.launch {
             while (isActive) {
                 delay(WakeLockRenewIntervalMs)
                 wakeLock?.let { if (it.isHeld) it.acquire(WakeLockTimeoutMs) }
@@ -247,7 +258,9 @@ class OutboundTransportService : Service() {
 
     private fun buildNotification(text: String): Notification {
         val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         }
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0

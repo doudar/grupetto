@@ -25,6 +25,9 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
@@ -97,6 +100,13 @@ abstract class BaseBleService(val server: BleServer) {
     }
 }
 
+enum class BleTransportState { Stopped, Starting, Advertising, Unavailable }
+
+data class BleTransportStatus(
+    val state: BleTransportState = BleTransportState.Stopped,
+    val clientCount: Int = 0,
+)
+
 class BleServer(
         private val context: Context,
         private val bluetoothManager: BluetoothManager,
@@ -122,18 +132,41 @@ class BleServer(
     }
     private val dirConServer: DirConServer by dirConDelegate
     val dirConStatus get() = dirConServer.status
-    private val mutableBleClientCount = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val dirConClientCount: StateFlow<Int> get() = dirConServer.clientCount
+    private val mutableBleClientCount = MutableStateFlow(0)
+    private val mutableTransportStatus = MutableStateFlow(BleTransportStatus())
+    val transportStatus: StateFlow<BleTransportStatus> = mutableTransportStatus.asStateFlow()
     /** Apps connected over Bluetooth or the network (DirCon), whether or not they control the bike. */
     val connectedAppCount: kotlinx.coroutines.flow.Flow<Int>
         get() = combine(mutableBleClientCount, dirConServer.clientCount) { ble, net -> ble + net }
     // Counted by telemetry or ride-lifecycle subscriptions, not GATT connections: Android also
     // reports Grupetto's own client links (heart-rate strap, power meter) to the server callback.
     // Keep RideLifecycleUUID out of telemetryUuids so lifecycle transitions are never coalesced.
+    // Synchronized on BleServer (outer lock, matching syncBondedRideLifecycleSubscribersLoop) so
+    // concurrent GATT callbacks can never publish stale counts out of order.
+    @Synchronized
     private fun publishBleClientCount() {
         mutableBleClientCount.value = synchronized(notificationSubscriptions) {
             notificationSubscriptions.values.count { uuids ->
                 uuids.any { it in telemetryUuids || it == HeartRateInputConstants.RideLifecycleUUID }
             }
+        }
+        publishTransportStatus()
+    }
+
+    @Synchronized
+    private fun publishTransportStatus(unavailable: Boolean = false) {
+        val state = when {
+            unavailable -> BleTransportState.Unavailable
+            !isServerStarted -> BleTransportState.Stopped
+            bluetoothSuspended || !isBluetoothReady() -> BleTransportState.Unavailable
+            isAdvertising -> BleTransportState.Advertising
+            lastAdvertisingFailureCode != null -> BleTransportState.Unavailable
+            else -> BleTransportState.Starting
+        }
+        val next = BleTransportStatus(state, mutableBleClientCount.value)
+        if (mutableTransportStatus.value != next) {
+            mutableTransportStatus.value = next
         }
     }
     private var dirConTransportEnabled = true
@@ -146,10 +179,10 @@ class BleServer(
     // Advertising state tracking
     @Volatile private var isAdvertising = false
     private var lastAdvertisingStartTime = 0L
-    private var lastAdvertisingFailureCode: Int? = null
+    @Volatile private var lastAdvertisingFailureCode: Int? = null
     @Volatile private var isServerStarted = false
     private var heartRateServiceEnabled = false
-    private var bluetoothSuspended = false
+    @Volatile private var bluetoothSuspended = false
     private var advertisingCallback: AdvertiseCallback? = null
     private var advertisingRestartJob: Job? = null
 
@@ -651,6 +684,7 @@ class BleServer(
         val bluetoothAdapter = bluetoothManager.adapter
         if (bluetoothAdapter == null) {
             Timber.e("Bluetooth adapter is null")
+            publishTransportStatus(unavailable = true)
             return
         }
 
@@ -661,6 +695,7 @@ class BleServer(
             ) == PackageManager.PERMISSION_GRANTED
             if (!hasConnectPermission) {
                 Timber.w("Cannot start BLE server: missing BLUETOOTH_CONNECT permission")
+                publishTransportStatus(unavailable = true)
                 return
             }
         } else {
@@ -670,12 +705,16 @@ class BleServer(
             ) == PackageManager.PERMISSION_GRANTED
             if (!hasBluetoothPermission) {
                 Timber.w("Cannot start BLE server: missing BLUETOOTH permission")
+                publishTransportStatus(unavailable = true)
                 return
             }
         }
 
         bluetoothSuspended = false
-        if (!isBluetoothReady()) return
+        if (!isBluetoothReady()) {
+            publishTransportStatus(unavailable = true)
+            return
+        }
 
         // setIncludeDeviceName uses the shared adapter name, not our GATT model string.
         // Request the original name before service registration starts advertising.
@@ -693,11 +732,18 @@ class BleServer(
             Timber.w(e, "Failed to set Bluetooth adapter name")
         }
 
-        if (!isBluetoothReady()) return
+        if (!isBluetoothReady()) {
+            publishTransportStatus(unavailable = true)
+            return
+        }
         try {
-            advertiser = bluetoothAdapter.bluetoothLeAdvertiser ?: return
+            advertiser = bluetoothAdapter.bluetoothLeAdvertiser ?: run {
+                publishTransportStatus(unavailable = true)
+                return
+            }
         } catch (e: RuntimeException) {
             Timber.w(e, "Bluetooth became unavailable while getting advertiser")
+            publishTransportStatus(unavailable = true)
             return
         }
 
@@ -706,6 +752,7 @@ class BleServer(
             val server = bluetoothManager.openGattServer(context, callbackForGeneration(generation))
             if (server == null) {
                 Timber.e("Failed to open GATT server (returned null)")
+                publishTransportStatus(unavailable = true)
                 return
             }
             if (isDirConOnlyStarted) {
@@ -713,6 +760,7 @@ class BleServer(
             }
             gattServer = server
             isServerStarted = true
+            publishTransportStatus()
             
             // Register Bluetooth state change receiver
             val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
@@ -1174,6 +1222,7 @@ class BleServer(
                 currentlyRegisteringService = null
                 servicesToRegister.clear()
                 closeGattServer(serverToClose)
+                publishTransportStatus()
                 Timber.i("Bluetooth shutting down; BLE work suspended")
             }
             BluetoothAdapter.STATE_ON -> {
@@ -1237,6 +1286,7 @@ class BleServer(
         if (!isServerStarted || !isBluetoothReady()) {
             Timber.d("Watchdog: Bluetooth is disabled; skipping auto-enable to avoid interfering with other apps")
             isAdvertising = false
+            publishTransportStatus()
             return
         }
 
@@ -1390,15 +1440,18 @@ class BleServer(
         } catch (e: SecurityException) {
             advertisingCallback = null
             isAdvertising = false
+            publishTransportStatus(unavailable = true)
             Timber.e(e, "Missing bluetooth permissions")
         } catch (e: IllegalArgumentException) {
             advertisingCallback = null
             isAdvertising = false
+            publishTransportStatus(unavailable = true)
             // Thrown if advertise data exceeds the allowed size
             Timber.e(e, "Invalid advertise data: %s", e.message)
         } catch (e: IllegalStateException) {
             advertisingCallback = null
             isAdvertising = false
+            publishTransportStatus(unavailable = true)
             Timber.w(e, "Bluetooth became unavailable while starting advertising")
         }
     }
@@ -1408,6 +1461,7 @@ class BleServer(
         val callback = advertisingCallback
         advertisingCallback = null
         isAdvertising = false
+        publishTransportStatus()
         try {
             if (callback != null && isBluetoothReady()) advertiser?.stopAdvertising(callback)
             Timber.d("Stopped advertising")
@@ -1427,6 +1481,7 @@ class BleServer(
                         isAdvertising = true
                         lastAdvertisingStartTime = System.currentTimeMillis()
                         lastAdvertisingFailureCode = null
+                        publishTransportStatus()
                         logBleDebug("BLE advertising started")
                     }
                 }
@@ -1450,7 +1505,9 @@ class BleServer(
                         if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
                             advertisingCallback = this
                             isAdvertising = true
+                            lastAdvertisingFailureCode = null
                         }
+                        publishTransportStatus()
                     }
                 }
             }

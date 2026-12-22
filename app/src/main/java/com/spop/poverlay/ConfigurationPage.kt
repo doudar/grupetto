@@ -137,12 +137,15 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                             ?: "Your ride, connected", color = Color(0xFF9EAEC0), fontSize = 14.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    // Start the overlay and stay here (more settings to change); Ride hides this screen.
+                    // Show/hide the metrics overlay while staying on settings; Close/Ride hides settings.
                     if (!running) {
-                        Button(viewModel::startOverlay, Modifier.heightIn(min = 48.dp)) { Text("Start overlay") }
+                        Button(viewModel::startOverlay, Modifier.heightIn(min = 48.dp)) { Text("Show metrics") }
                         // Out of settings without quitting anything.
                         OutlinedButton(viewModel::onRideClicked, Modifier.heightIn(min = 48.dp).padding(start = 12.dp)) { Text("Close") }
                     } else {
+                        OutlinedButton(viewModel::stopOverlay, Modifier.heightIn(min = 48.dp).padding(end = 12.dp)) {
+                            Text("Hide metrics")
+                        }
                         if (advanced) OutlinedButton(viewModel::onStartServiceClicked, Modifier.heightIn(min = 48.dp).padding(end = 12.dp)) {
                             Text("Restart overlay")
                         }
@@ -285,10 +288,11 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         equipment, watts.isFinite() || cadence.isFinite(), onRequestUsb = viewModel::requestUsbAccess,
                         onOverlayItem = viewModel::setOverlayItem, onTimer = viewModel::onShowTimerWhenMinimizedClicked,
                         onAutoPauseTimer = viewModel::onAutoPauseTimerClicked,
-                        onBoot = viewModel::onAutoStartOnBootClicked, onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
+                        onBoot = viewModel::onAutoStartOnBootClicked,
+                        onBackgroundLocation = viewModel::onAllowLocationAllTheTimeClicked,
                         onBle = viewModel::onBleTxEnabledClicked,
                         onDirCon = viewModel::onDirConEnabledClicked, onAnt = viewModel::onAntPlusTxEnabledClicked,
-                        onShifters = viewModel::setShowShifters, onDialog = { dialog = it }, onAdvanced = { advanced = true }, onStartOverlay = viewModel::startOverlay)
+                        onShifters = viewModel::setShowShifters, onDialog = { dialog = it }, onAdvanced = { advanced = true }, onToggleOverlay = viewModel::toggleOverlay)
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Grupetto ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = Color(0xFF9EAEC0),
@@ -765,16 +769,16 @@ private fun BasicSettings(
     onOverlayItem: (OverlayItem, Boolean) -> Unit, onTimer: (Boolean) -> Unit, onAutoPauseTimer: (Boolean) -> Unit, onBoot: (Boolean) -> Unit,
     onBackgroundLocation: () -> Unit,
     onBle: (Boolean) -> Unit, onDirCon: (Boolean) -> Unit, onAnt: (Boolean) -> Unit, onShifters: (Boolean) -> Unit,
-    onDialog: (String) -> Unit, onAdvanced: () -> Unit, onStartOverlay: () -> Unit,
+    onDialog: (String) -> Unit, onAdvanced: () -> Unit, onToggleOverlay: () -> Unit,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             EquipmentCheck(Modifier.weight(1f), equipment, isTread, hasReadings, bike.connected, onRequestUsb)
-            // Off: the check itself starts it (people tap the card, not the button in the corner).
+            // Tap the card to show or hide the full metrics overlay (the floating G badge stays active).
             StatusCheck(Modifier.weight(1f), overlayRunning,
-                if (overlayRunning) "Overlay running" else "Overlay off",
-                if (overlayRunning) "Floating over the Peloton screen" else "Tap here to start it",
-                onClick = if (overlayRunning) null else onStartOverlay)
+                if (overlayRunning) "Metrics overlay on" else "Metrics overlay off",
+                if (overlayRunning) "Tap here to hide it" else "Tap here to show it",
+                onClick = onToggleOverlay)
             // Connected = an app is linked over Bluetooth or DirCon; in control = it has sent ERG or resistance.
             val app = bike.externalControl
             val connected = appConnected || app != null
@@ -839,6 +843,11 @@ internal fun EquipmentCheck(modifier: Modifier, status: EquipmentStatus?, isTrea
     if (status?.needsBikePlusUsb == true) {
         StatusCheck(modifier, false, "Request USB access",
             "Tap to let Grupetto read your Bike+ sensors", onRequestUsb)
+        return
+    }
+    if (status?.standalonePermissionDenied == true) {
+        StatusCheck(modifier, false, "AfferFree permission missing",
+            "Update or reinstall Grupetto, or uninstall standalone AfferFree")
         return
     }
     val machine = if (isTread) "Tread" else "Bike"

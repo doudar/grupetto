@@ -100,4 +100,26 @@ class AntPlusServerTest {
         hr.value = null
         assertEquals(0, withTimeout(5000) { readings.receive() })
     }
+
+    @Test fun `status tracks Starting, Broadcasting, channel loss, and Stopped`() {
+        val listenerSlot = slot<((Boolean) -> Unit)?>()
+        every { handler.setChannelStateListener(captureNullable(listenerSlot)) } just Runs
+
+        assertEquals(AntPlusStatus.Stopped, server.status.value)
+        server.start()
+        assertEquals(AntPlusStatus.Starting, server.status.value)
+
+        val listener = checkNotNull(listenerSlot.captured)
+        listener(true)
+        assertEquals(AntPlusStatus.Broadcasting, server.status.value)
+
+        listener(false)
+        assertEquals(AntPlusStatus.Starting, server.status.value)
+
+        server.stop()
+        assertEquals(AntPlusStatus.Stopped, server.status.value)
+        // Stale callbacks after stop must not revive status.
+        listener(true)
+        assertEquals(AntPlusStatus.Stopped, server.status.value)
+    }
 }
