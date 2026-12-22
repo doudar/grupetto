@@ -14,13 +14,18 @@ import android.os.Messenger
 import android.os.Parcel
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
+import com.spop.poverlay.antplus.AntPlusServer
+import com.spop.poverlay.antplus.FitnessEquipment
 import com.spop.poverlay.calibration.*
+import com.spop.poverlay.control.ControlMode
+import com.spop.poverlay.control.supportsBikeControl
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.discovery.BikeProtocol
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.ExternalPowerReading
 import com.spop.poverlay.sensor.power.ExternalPowerSensorInterface
 import com.spop.poverlay.sensor.power.PowerDisplay
+import com.spop.poverlay.sensor.selectSensorForDevice
 import com.spop.poverlay.sensor.v1new.V1BikeService
 import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
 import com.spop.poverlay.sensor.v2.BikePlusCombinedSensor
@@ -32,6 +37,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -111,6 +117,7 @@ class EquipmentFallbackTest {
         var managesAffernet = false
         var anotherSensorData = false
         var installedBindFails = false
+        var installedSample = { sample() }
         var silentUntilStop = false
         var singlePlusSample = false
         var stopDenied = false
@@ -166,7 +173,7 @@ class EquipmentFallbackTest {
             override fun subscribe(listener: IMetricsListener) {
                 calls += "subscribe"
                 this@Fixture.listener = listener
-                if (!silent) listener.onMetrics(sample())
+                if (!silent) listener.onMetrics(installedSample())
             }
             override fun unsubscribe(listener: IMetricsListener) {
                 calls += "unsubscribe"
@@ -442,6 +449,71 @@ class EquipmentFallbackTest {
             "pause scans", "bind Metrics", "register Metrics", "unregister Metrics", "release Metrics",
             "bind installed", "subscribe", "unsubscribe", "release installed", "resume scans"),
             fixture.calls.toList())
+    }
+
+    private fun Fixture.sharedTablet(owner: Job, model: String, platform: String?, usb: Machine?) =
+        directMachine(platform) { usb }.let { machine ->
+            EquipmentSensorInterface(this, CoroutineScope(owner), machine ?: Machine.NONE,
+                supportsBikeControl(true, platform, model, titanAttached = machine == Machine.PLUS),
+                native = selectSensorForDevice(true, model, platform),
+                allowV1Fallback = org.afferfree.canProbeG700Bike(model, platform, machine),
+                discover = { emptyList() }, installed = { AfferFreeEndpoint(AfferFree.intent()) },
+                metricsAvailable = { false })
+        }
+
+    @Test fun g700TitanEnablesAntTrainerOnAffernetAndInstalledUsb() = runBlocking {
+        for (native in listOf(true, false)) {
+            val fixture = Fixture(plus = native).apply {
+                installedSample = { sample().apply {
+                    putString(AfferFree.MACHINE, AfferFree.BIKE_PLUS)
+                    putString(AfferFree.SOURCE, AfferFree.USB)
+                    putInt(AfferFree.TARGET_RESISTANCE, 40)
+                } }
+            }
+            lateinit var channel: FitnessEquipment
+            lateinit var equipment: EquipmentSensorInterface
+            val target = byteArrayOf(49, -1, -1, -1, -1, -1, 0xe8.toByte(), 3) // 250 W
+            testSession({ owner ->
+                equipment = if (native) fixture.sharedTablet(owner, "G700", " TITAN ", null)
+                    else fixture.sharedTablet(owner, "PLTN-ATR01", " ", Machine.usb(0x317e, 0xa005))
+                val trainer = checkNotNull(equipment.antPlusTrainer)
+                assertSame(equipment.bikeControl, trainer)
+                assertTrue(AntPlusServer(fixture, equipment, emptyFlow(), trainer).supportsFitnessEquipment)
+                channel = FitnessEquipment(trainer, ByteArray(8), ByteArray(8))
+                channel.receive(target)
+                assertNull(trainer.state.value.externalControl)
+                equipment
+            }) { sensor ->
+                val trainer = checkNotNull(sensor.antPlusTrainer)
+                val status = sensor.status.first { it.connected }
+                assertEquals(if (native) EquipmentProvider.Affernet else EquipmentProvider.Installed, status.provider)
+                trainer.state.first { it.connected }
+                channel.receive(target)
+                assertEquals("ANT+ FE-C", trainer.state.value.externalControl)
+                assertEquals(250, trainer.state.value.targetWatts)
+            }
+            channel.receive(target)
+            val stopped = checkNotNull(equipment.antPlusTrainer).state.value
+            assertEquals(ControlMode.Manual, stopped.mode)
+            assertNull(stopped.externalControl)
+        }
+    }
+
+    @Test fun sharedTabletNeverAdvertisesAntTrainerWithoutTitanIdentification() = runBlocking {
+        val fixture = Fixture()
+        val owner = SupervisorJob()
+        try {
+            for ((platform, usb) in listOf(null to null, "" to Machine.NONE, null to Machine.BIKE,
+                null to Machine.TREAD, "v1" to Machine.PLUS, "prism" to Machine.PLUS, "caesar" to Machine.PLUS,
+                "titanium" to Machine.NONE)) {
+                val sensor = fixture.sharedTablet(owner, "G700", platform, usb)
+                assertNull(sensor.antPlusTrainer)
+                assertFalse(AntPlusServer(fixture, sensor, emptyFlow(), sensor.antPlusTrainer).supportsFitnessEquipment)
+            }
+        } finally {
+            owner.cancelAndJoin()
+        }
+        assertTrue(fixture.calls.isEmpty())
     }
 
     @Test fun bikePlusIdentifiesTheBoundComponentWithoutEnablingOriginalBikeCalibration() = runBlocking {

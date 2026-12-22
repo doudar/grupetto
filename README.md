@@ -142,6 +142,8 @@ details, Sim behavior, limits, and hardware validation still needed.
   **2** for speed/cadence, and **3** for heart rate. The cycling ANT+ option is
   hidden on detected Treads; their BLE speed/incline support is unchanged.
 - On **Bike+**, the same **ANT+ sensors & trainer** switch also enables FE-C.
+  This includes G700 and PLTN-ATR tablets when Grupetto detects Titan from
+  the platform setting or, if that setting is blank, over USB.
   Pair **indoor trainer 4** on your head unit to set target watts (25–1000 W),
   resistance (0–100%), or simulated grade. Turning ANT+ off releases trainer control.
 - **Auto-start on boot** is opt-in and requires permission to draw over other

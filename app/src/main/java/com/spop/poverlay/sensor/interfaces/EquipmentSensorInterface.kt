@@ -115,6 +115,10 @@ internal class EquipmentSensorInterface(
     override val bikeControl = if (controlSupported && (machine == Machine.PLUS || native == SensorSelection.BikePlus))
         configuredBikeControl(context) { writer?.invoke(it) == true } else null
 
+    // A G700 can try the native Bike+ interface on an unidentified board. Only the
+    // Titan platform or its USB controller qualifies that shared trainer for FE-C.
+    internal val antPlusTrainer get() = bikeControl?.takeIf { machine == Machine.PLUS }
+
     // Shared by the console and overlay. A denial must survive activity recreation, service
     // rebinds and reader retries. Only a rider action may ask again in this app process.
     private val usbRequested = AtomicBoolean()
