@@ -18,6 +18,8 @@ import com.spop.poverlay.sensor.discovery.BikeServiceProfile
 import com.spop.poverlay.sensor.discovery.firstBikeSample
 import com.spop.poverlay.sensor.discovery.monitorBikeFrames
 import com.spop.poverlay.sensor.discovery.readBikeDescriptor
+import com.spop.poverlay.sensor.metrics.MetricsSensor
+import com.spop.poverlay.sensor.metrics.WorkoutMetrics
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.v1new.V1BikeService
@@ -60,7 +62,8 @@ private suspend fun expectReadings(read: suspend () -> Unit) {
 }
 
 internal enum class EquipmentProvider(val label: String) {
-    Affernet("Affernet"), SensorData("SensorData"), Installed("Installed AfferFree"), BuiltIn("Built-in AfferFree");
+    Affernet("Affernet"), SensorData("SensorData"), Metrics("MetricsService"),
+    Installed("Installed AfferFree"), BuiltIn("Built-in AfferFree");
     val afferFree get() = this == Installed || this == BuiltIn
 }
 
@@ -91,6 +94,7 @@ internal class EquipmentSensorInterface(
     private val powerCalibration: GrupettoCalibrationManager? = null,
     private val pauseScans: suspend (Boolean) -> Unit = {},
     private val onCalibrationLost: suspend () -> Unit = {},
+    private val metricsAvailable: () -> Boolean = { WorkoutMetrics.available(context) },
 ) : LiveEquipment {
     internal val probeV1 = allowV1Fallback && machine == Machine.NONE &&
         (native == SensorSelection.BikePlus || native == null)
@@ -102,6 +106,8 @@ internal class EquipmentSensorInterface(
     private val idle = EquipmentStatus("Waiting for equipment")
     private val mutableStatus = MutableStateFlow(idle)
     val status = mutableStatus.asStateFlow()
+    @Volatile internal var metricsResult = "Not tried"
+        private set
     @Volatile override var holdReadingsUntilMs: Long = 0L
         private set
     @Volatile private var local: AfferFreeService.LocalBinder? = null
@@ -234,6 +240,45 @@ internal class EquipmentSensorInterface(
             }
         }
 
+        private suspend fun tryMetrics() {
+            val provider = EquipmentProvider.Metrics
+            attempt(provider) {
+                var failure = "Unavailable"
+                metricsResult = "Connecting"
+                try {
+                    if (!metricsAvailable()) {
+                        metricsResult = failure
+                        return@attempt
+                    }
+                    pauseDiscovery()
+                    failure = "Bind failed"
+                    withBikeService(context, WorkoutMetrics::intent) { binder ->
+                        if (readBikeDescriptor(binder) != WorkoutMetrics.ACTION) {
+                            failure = "Wrong interface"
+                            error(failure)
+                        }
+                        failure = "Registration failed"
+                        WorkoutMetrics.listen(binder) { sensor ->
+                            metricsResult = "Waiting for data"
+                            try {
+                                monitor(provider, sensor)
+                            } catch (e: TimeoutCancellationException) {
+                                failure = if (mutableStatus.value.connected) "Stream stalled" else sensor.waitingReason
+                                throw e
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                    metricsResult = if (e is SecurityException) "Access denied" else failure
+                    throw IllegalStateException(metricsResult, e)
+                } finally {
+                    if (!currentCoroutineContext().isActive) metricsResult = "Session ended"
+                }
+            }
+        }
+
         private suspend fun tryInstalled(endpoint: AfferFreeEndpoint, managed: Boolean) {
             pauseDiscovery()
             attempt(EquipmentProvider.Installed) {
@@ -271,6 +316,7 @@ internal class EquipmentSensorInterface(
         }
 
         suspend fun connect() {
+            metricsResult = "Not tried"
             when (native) {
                 SensorSelection.BikePlus -> attempt(EquipmentProvider.Affernet, protocol = BikeProtocol.AffernetBikePlus) {
                     withBikePlus(context, { bikeControl?.acceptSample(it) }) { sensor, endpoint ->
@@ -286,7 +332,8 @@ internal class EquipmentSensorInterface(
             // A dropout on an established Bike+ is not evidence of a different machine.
             if (probeV1 && verifiedBikePlus) return noController()
             var sensorData = emptyList<V1ServiceCandidate>()
-            if (native == SensorSelection.BikeV1 || (probeV1 && native == SensorSelection.BikePlus)) {
+            val tryV1 = native == SensorSelection.BikeV1 || (probeV1 && native == SensorSelection.BikePlus)
+            if (tryV1) {
                 val candidates = try {
                     val discovered = discover()
                     discovered.forEach {
@@ -317,9 +364,10 @@ internal class EquipmentSensorInterface(
                 null
             }
             val managed = readerMachine == Machine.BIKE && standalone?.managesAffernet == true
-            if (standalone != null && managed) tryInstalled(standalone, managed = true)
-            for (candidate in sensorData) tryOriginal(candidate)
-            if (standalone != null && !managed) tryInstalled(standalone, managed = false)
+            if (!managed) for (candidate in sensorData) tryOriginal(candidate)
+            if (tryV1 && (readerMachine == Machine.BIKE || readerMachine == Machine.NONE)) tryMetrics()
+            if (standalone != null) tryInstalled(standalone, managed)
+            if (managed) for (candidate in sensorData) tryOriginal(candidate)
             if (readerMachine == Machine.NONE && native != null) return noController()
             if (probeV1 && !internalBike()) return noController()
             if (readerMachine != Machine.NONE) pauseDiscovery()
@@ -478,6 +526,7 @@ internal class EquipmentSensorInterface(
             writer = write
             if (bikeControl != null && write != null) ticks = output.launch { bikeControl.runTicks() }
             bikeConnectionHistory.connected(provider, profile?.protocol, detail)
+            if (provider == EquipmentProvider.Metrics) metricsResult = "Live"
             mutableStatus.value = EquipmentStatus("${provider.label} connected$detail", connected = true,
                 provider = provider, calibrationAvailable = calibration, profile = profile)
             output.send(sensor)
@@ -531,7 +580,7 @@ internal class EquipmentSensorInterface(
     override val resistance = active.flatMapLatest {
         when {
             it == null -> flowOf(0f)
-            it is AfferFreeSensorInterface || deviceType == DeviceType.Tread -> it.resistance
+            it is AfferFreeSensorInterface || it is MetricsSensor || deviceType == DeviceType.Tread -> it.resistance
             else -> it.resistance.windowed(3, 1, true) { readings -> readings.min() }
         }
     }

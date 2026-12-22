@@ -42,6 +42,8 @@ class BikeReportDialogTest {
         compose.runOnIdle { status.value = EquipmentStatus("Affernet connected", connected = true) }
         compose.onNodeWithText(original).assertIsDisplayed()
         compose.onNodeWithText("No verified readings").assertIsDisplayed()
+        compose.onNodeWithText("MetricsService").assertIsDisplayed()
+        compose.onNodeWithText(" · grant ", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Recent sensor log").assertIsDisplayed()
         assertTrue(OverlayService.reportVisible.value)
         compose.onNodeWithText("Close").performClick()
@@ -77,6 +79,7 @@ class BikeReportDialogTest {
             checks = listOf(
                 "SensorData" to "2.8.3618 · component no · BIKE filter no",
                 "Affernet" to "2.8.3618 · eligible readers 1 V1 · 0 SensorData",
+                "MetricsService" to "Access denied · grant no · 2.8.3618",
                 "AfferFree app" to "not visible · no endpoint",
                 "Inventory" to "8 related / 257 total · DUMP no · READ_LOGS no",
             ),
@@ -102,6 +105,7 @@ class BikeReportDialogTest {
         compose.setContent { PTONOverlayTheme { GenerateReportButton { sample } } }
         compose.onNodeWithText("Generate Report").performClick()
         val critical = listOf(sample.status, sample.services.first(), sample.checks.first().second,
+            "MetricsService", "Access denied · grant no · 2.8.3618",
             sample.messages.last().substringAfter(' '))
         for (text in critical) {
             val layouts = mutableListOf<TextLayoutResult>()
@@ -119,5 +123,6 @@ class BikeReportDialogTest {
         compose.onNodeWithText("Copy details").assertIsDisplayed()
         compose.onNodeWithText("Close").assertIsDisplayed()
         assertTrue(sample.text().contains(sample.services.last()))
+        assertTrue(sample.text().contains("MetricsService: Access denied · grant no · 2.8.3618"))
     }
 }

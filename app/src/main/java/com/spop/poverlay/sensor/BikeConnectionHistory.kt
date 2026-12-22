@@ -65,6 +65,8 @@ internal fun safeBikeReason(reason: String): String = when (reason) {
     "Unlock the tablet to use Bike SensorData", "Waiting for Bike readings", "AfferFree disconnected",
     "USB access required", "USB access denied", "USB host unavailable", "USB timeout or disconnect",
     "Connect only one controller", "telemetry timed out", "access denied", "FTDI line error",
+    "Unavailable", "Access denied", "Bind failed", "Wrong interface", "Registration failed",
+    "No callbacks", "No bike data", "Invalid bike data", "Unreadable data", "Stream stalled",
     "Failed to register callback", "Failed to register tread callback" -> reason
     "Bike service bindService returned false" -> "bind rejected"
     "Bike service returned a null binder", "Bike service returned a null binding" -> "null binding"
