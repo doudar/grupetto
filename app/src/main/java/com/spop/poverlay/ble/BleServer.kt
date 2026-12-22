@@ -23,6 +23,8 @@ import com.spop.poverlay.sensor.interfaces.DeviceType
 import java.util.LinkedList
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
@@ -106,6 +108,9 @@ class BleServer(
     private var sensorDataJob: Job? = null
     private var watchdogJob: Job? = null
     private var heartRateServiceWatcherJob: Job? = null
+    private var rideLifecycleChannel: Channel<Pair<RideLifecycleState, Int>>? = null
+    private var rideLifecycleJob: Job? = null
+    private var rideLifecycleGeneration = 0L
 
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -121,11 +126,14 @@ class BleServer(
     /** Apps connected over Bluetooth or the network (DirCon), whether or not they control the bike. */
     val connectedAppCount: kotlinx.coroutines.flow.Flow<Int>
         get() = combine(mutableBleClientCount, dirConServer.clientCount) { ble, net -> ble + net }
-    // Counted by telemetry subscriptions, not GATT connections: Android also reports Grupetto's own
-    // client links (heart-rate strap, power meter) to the server callback.
+    // Counted by telemetry or ride-lifecycle subscriptions, not GATT connections: Android also
+    // reports Grupetto's own client links (heart-rate strap, power meter) to the server callback.
+    // Keep RideLifecycleUUID out of telemetryUuids so lifecycle transitions are never coalesced.
     private fun publishBleClientCount() {
         mutableBleClientCount.value = synchronized(notificationSubscriptions) {
-            notificationSubscriptions.values.count { uuids -> uuids.any { it in telemetryUuids } }
+            notificationSubscriptions.values.count { uuids ->
+                uuids.any { it in telemetryUuids || it == HeartRateInputConstants.RideLifecycleUUID }
+            }
         }
     }
     private var dirConTransportEnabled = true
@@ -171,6 +179,15 @@ class BleServer(
     
     // Track notification subscriptions: Device Address -> Set of Characteristic UUIDs
     private val notificationSubscriptions = mutableMapOf<String, MutableSet<UUID>>()
+    // GATT requires CCCD state to persist across reconnects and BLE restarts for bonded clients.
+    // Guarded by notificationSubscriptions; load and save run through one serialized worker so
+    // initial reconciliation always precedes writes and concurrent mutations persist in order.
+    private val bondedRideLifecycleSubscribers = mutableSetOf<String>()
+    private val removedBondedRideLifecycleSubscribers = mutableSetOf<String>()
+    private var bondedSubscribersLoaded = false
+    private var bondedSubscribersRevision = 0L
+    private var persistedBondedSubscribersRevision = 0L
+    private var bondedSubscribersSyncJob: Job? = null
     
     // Watchdog configuration
     companion object {
@@ -178,7 +195,9 @@ class BleServer(
         private const val WATCHDOG_CHECK_INTERVAL_MS = 120_000L // 2 minutes
         private const val SERVICE_ADD_TIMEOUT_MS = 2_000L
         private const val MAX_PENDING_NOTIFICATIONS = 64
+        private const val MAX_PENDING_RIDE_LIFECYCLE_EVENTS = 64
         private const val NOTIFICATION_TIMEOUT_MS = 5_000L
+        private const val PREF_BONDED_RIDE_LIFECYCLE_SUBSCRIBERS = "ble_bonded_ride_lifecycle_subscribers"
         
         // Standard BLE sensors typically update at 1Hz. 
         // We use a slight offset to avoid aliasing with sensor sampling rates.
@@ -195,6 +214,215 @@ class BleServer(
         }
     }
     
+    private fun rideLifecyclePermission(): String =
+        "${context.packageName}${HeartRateInputConstants.PERMISSION_PUBLISH_RIDE_LIFECYCLE_SUFFIX}"
+
+    internal fun isClientSubscribed(device: BluetoothDevice, characteristicUuid: UUID): Boolean =
+        synchronized(notificationSubscriptions) {
+            notificationSubscriptions[device.address]?.contains(characteristicUuid) == true
+        }
+
+    private fun isDeviceBonded(device: BluetoothDevice): Boolean = try {
+        device.bondState == BluetoothDevice.BOND_BONDED
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun markBondedRideLifecycleSubscriberAddedLocked(address: String): Boolean {
+        removedBondedRideLifecycleSubscribers.remove(address)
+        return if (bondedRideLifecycleSubscribers.add(address)) {
+            bondedSubscribersRevision++
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun markBondedRideLifecycleSubscriberRemovedLocked(address: String): Boolean {
+        var shouldSync = false
+        if (bondedRideLifecycleSubscribers.remove(address)) {
+            bondedSubscribersRevision++
+            shouldSync = true
+        }
+        if (!bondedSubscribersLoaded && removedBondedRideLifecycleSubscribers.add(address)) {
+            shouldSync = true
+        }
+        return shouldSync
+    }
+
+    private fun scheduleBondedRideLifecycleSubscribersSync() {
+        val jobToStart = synchronized(notificationSubscriptions) {
+            if (bondedSubscribersLoaded &&
+                persistedBondedSubscribersRevision == bondedSubscribersRevision
+            ) {
+                return@synchronized null
+            }
+            val existing = bondedSubscribersSyncJob
+            if (existing != null && !existing.isCompleted) {
+                null
+            } else {
+                launch(start = CoroutineStart.LAZY) {
+                    syncBondedRideLifecycleSubscribersLoop()
+                }.also { job ->
+                    if (!job.isCompleted) {
+                        bondedSubscribersSyncJob = job
+                    }
+                }
+            }
+        }
+        jobToStart?.start()
+    }
+
+    private suspend fun syncBondedRideLifecycleSubscribersLoop() {
+        val currentJob = currentCoroutineContext()[Job]
+        try {
+            while (true) {
+                val needsLoad = synchronized(notificationSubscriptions) {
+                    !bondedSubscribersLoaded
+                }
+                if (needsLoad) {
+                    val saved = try {
+                        val prefs = context.getSharedPreferences(
+                            com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                            Context.MODE_PRIVATE
+                        )
+                        prefs.getStringSet(PREF_BONDED_RIDE_LIFECYCLE_SUBSCRIBERS, emptySet())
+                            ?.toSet()
+                            .orEmpty()
+                    } catch (e: RuntimeException) {
+                        Timber.w(e, "Failed to load bonded ride lifecycle subscribers")
+                        return
+                    }
+                    var restoredConnected = false
+                    synchronized(this@BleServer) {
+                        synchronized(notificationSubscriptions) {
+                            bondedSubscribersLoaded = true
+                            var reconciledDiffersFromSaved = false
+                            for (address in saved) {
+                                if (address !in removedBondedRideLifecycleSubscribers) {
+                                    bondedRideLifecycleSubscribers.add(address)
+                                } else {
+                                    reconciledDiffersFromSaved = true
+                                }
+                            }
+                            removedBondedRideLifecycleSubscribers.clear()
+                            if (reconciledDiffersFromSaved) {
+                                bondedSubscribersRevision++
+                            }
+                            for (device in connectedDevices) {
+                                if (isDeviceBonded(device) && device.address in bondedRideLifecycleSubscribers) {
+                                    val added = notificationSubscriptions
+                                        .getOrPut(device.address) { mutableSetOf() }
+                                        .add(HeartRateInputConstants.RideLifecycleUUID)
+                                    if (added) restoredConnected = true
+                                }
+                            }
+                        }
+                    }
+                    if (restoredConnected) publishBleClientCount()
+                }
+
+                val nextSave = synchronized(notificationSubscriptions) {
+                    if (persistedBondedSubscribersRevision >= bondedSubscribersRevision) {
+                        if (bondedSubscribersSyncJob === currentJob) {
+                            bondedSubscribersSyncJob = null
+                        }
+                        null
+                    } else {
+                        bondedSubscribersRevision to bondedRideLifecycleSubscribers.toSet()
+                    }
+                } ?: return
+
+                val (targetRevision, snapshot) = nextSave
+                try {
+                    val prefs = context.getSharedPreferences(
+                        com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                        Context.MODE_PRIVATE
+                    )
+                    prefs.edit {
+                        putStringSet(PREF_BONDED_RIDE_LIFECYCLE_SUBSCRIBERS, snapshot)
+                    }
+                } catch (e: RuntimeException) {
+                    Timber.w(e, "Failed to persist bonded ride lifecycle subscribers")
+                    return
+                }
+                synchronized(notificationSubscriptions) {
+                    persistedBondedSubscribersRevision =
+                        maxOf(persistedBondedSubscribersRevision, targetRevision)
+                }
+            }
+        } finally {
+            synchronized(notificationSubscriptions) {
+                if (bondedSubscribersSyncJob === currentJob) {
+                    bondedSubscribersSyncJob = null
+                }
+            }
+        }
+    }
+
+    // Companion ride-app lifecycle receiver (e.g., OpenRide start/pause/finish broadcasts).
+    // Dispatches onto an ordered background channel so broadcast handling never blocks the main
+    // thread on the BleServer monitor or Bluetooth IPC.
+    private val rideLifecycleReceiver = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != HeartRateInputConstants.ACTION_RIDE_LIFECYCLE) return
+            val (state, rideId) = try {
+                val parsed = RideLifecycleState.parse(
+                    intent.getStringExtra(HeartRateInputConstants.EXTRA_STATE)
+                ) ?: return
+                val extras = intent.extras
+                val hasRideId = extras?.containsKey(HeartRateInputConstants.EXTRA_RIDE_ID) == true
+                val rawRideId = if (hasRideId) extras?.get(HeartRateInputConstants.EXTRA_RIDE_ID) else null
+                val validatedRideId = parseRideLifecycleIdExtra(hasRideId, rawRideId) ?: return
+                parsed to validatedRideId
+            } catch (e: RuntimeException) {
+                Timber.w(e, "Ignoring malformed ride lifecycle broadcast")
+                return
+            }
+            rideLifecycleChannel?.trySend(state to rideId)
+        }
+    }
+
+    private fun startRideLifecycleDispatcher() {
+        stopRideLifecycleDispatcher()
+        val generation = ++rideLifecycleGeneration
+        val channel = Channel<Pair<RideLifecycleState, Int>>(
+            capacity = MAX_PENDING_RIDE_LIFECYCLE_EVENTS,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
+        rideLifecycleChannel = channel
+        rideLifecycleJob = launch {
+            for ((state, rideId) in channel) {
+                handleRideLifecycleEvent(state, rideId, expectedGeneration = generation)
+            }
+        }
+    }
+
+    private fun stopRideLifecycleDispatcher() {
+        rideLifecycleGeneration++
+        rideLifecycleChannel?.close()
+        rideLifecycleChannel = null
+        rideLifecycleJob?.cancel()
+        rideLifecycleJob = null
+    }
+
+    internal fun handleRideLifecycleEvent(
+        state: RideLifecycleState,
+        rideId: Int,
+        expectedGeneration: Long? = null
+    ) {
+        synchronized(this) {
+            if (!isServerStarted) return
+            if (expectedGeneration != null && expectedGeneration != rideLifecycleGeneration) return
+            val payload = RideLifecycleSnapshotStore.record(state, rideId)
+            Timber.d("Ride lifecycle update: state=%s rideId=%d", state.name, rideId)
+            registeredServices
+                .filterIsInstance<HeartRateInputService>()
+                .forEach { it.publishRideLifecyclePayload(payload) }
+        }
+    }
+
     // Bond state receiver for diagnostics
     private val bondStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -208,6 +436,29 @@ class BleServer(
                     "Unknown"
                 }
                 Timber.d("Bond state changed: ${device?.address} $name $prev -> $state")
+                val address = device?.address
+                if (address != null) {
+                    var shouldSyncBondedSubscribers = false
+                    synchronized(notificationSubscriptions) {
+                        when (state) {
+                            BluetoothDevice.BOND_NONE -> {
+                                shouldSyncBondedSubscribers =
+                                    markBondedRideLifecycleSubscriberRemovedLocked(address)
+                            }
+                            BluetoothDevice.BOND_BONDED -> {
+                                if (notificationSubscriptions[address]?.contains(
+                                        HeartRateInputConstants.RideLifecycleUUID
+                                    ) == true
+                                ) {
+                                    shouldSyncBondedSubscribers =
+                                        markBondedRideLifecycleSubscriberAddedLocked(address)
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                    if (shouldSyncBondedSubscribers) scheduleBondedRideLifecycleSubscribersSync()
+                }
             }
         }
     }
@@ -253,22 +504,22 @@ class BleServer(
         override fun services() = advertisedServices().map { it.service.toDirConService() }
 
         override fun readCharacteristic(uuid: UUID): ByteArray? = synchronized(this@BleServer) {
-            val characteristic = findGattCharacteristic(uuid) ?: return@synchronized null
+            val characteristic = findDirConCharacteristic(uuid) ?: return@synchronized null
             characteristicValue(characteristic)
         }
 
-        override fun writeCharacteristic(uuid: UUID, value: ByteArray): Boolean {
+        override fun writeCharacteristic(uuid: UUID, value: ByteArray): Boolean = synchronized(this@BleServer) {
             // Control writes require a session identity; the session-aware overload handles them.
-            if (uuid == FitnessMachineConstants.ControlPointUUID) return false
-            val characteristic = findGattCharacteristic(uuid) ?: return false
+            if (uuid == FitnessMachineConstants.ControlPointUUID) return@synchronized false
+            val characteristic = findDirConCharacteristic(uuid) ?: return@synchronized false
             val writable = characteristic.properties and
                 (BluetoothGattCharacteristic.PROPERTY_WRITE or
                     BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-            if (!writable) return false
+            if (!writable) return@synchronized false
 
             @Suppress("DEPRECATION")
             characteristic.value = value
-            return true
+            true
         }
 
         override fun writeCharacteristic(client: String, uuid: UUID, value: ByteArray): Boolean {
@@ -471,6 +722,19 @@ class BleServer(
             // Register bond state receiver
             val bondFilter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             context.registerReceiver(bondStateReceiver, bondFilter)
+
+            // Register companion ride lifecycle receiver (permission-gated cross-app broadcast)
+            scheduleBondedRideLifecycleSubscribersSync()
+            startRideLifecycleDispatcher()
+            val lifecycleFilter = IntentFilter(HeartRateInputConstants.ACTION_RIDE_LIFECYCLE)
+            ContextCompat.registerReceiver(
+                context,
+                rideLifecycleReceiver,
+                lifecycleFilter,
+                rideLifecyclePermission(),
+                null,
+                ContextCompat.RECEIVER_EXPORTED
+            )
             heartRateServiceEnabled = HeartRateManager.connectedDevice.value != null
             setupServices()
             startWatchdog()
@@ -563,6 +827,15 @@ class BleServer(
         } catch (e: IllegalArgumentException) {
             Timber.d("Bond state receiver was not registered")
         }
+        try {
+            context.unregisterReceiver(rideLifecycleReceiver)
+        } catch (e: IllegalArgumentException) {
+            Timber.d("Ride lifecycle receiver was not registered")
+        }
+        stopRideLifecycleDispatcher()
+        // Invalidate any cached ride state once monitoring stops so a later restart never
+        // exposes a stale ACTIVE ride that ended while BLE was disabled.
+        RideLifecycleSnapshotStore.invalidate()
 
         registeredServices.clear()
         heartRateServiceEnabled = false
@@ -751,11 +1024,7 @@ class BleServer(
     ) {
         if (!isServerStarted || gattServer == null || !isBluetoothReady()) return
         // Convention compliance: Only notify if subscribed (handled by tracking CCCD writes)
-        val isSubscribed = synchronized(notificationSubscriptions) {
-            notificationSubscriptions[device.address]?.contains(characteristic.uuid) == true
-        }
-
-        if (!isSubscribed) {
+        if (!isClientSubscribed(device, characteristic.uuid)) {
             logBleDebug("BLE notify skipped (not subscribed) dev=${device.address} ch=${characteristic.uuid}")
             return
         }
@@ -1202,6 +1471,9 @@ class BleServer(
         if (status == BluetoothGatt.GATT_SUCCESS) {
             Timber.d("Service added ${service.uuid}")
             val addedService = currentlyRegisteringService!!
+            if (addedService is HeartRateInputService) {
+                addedService.syncRideLifecyclePayload()
+            }
             registeredServices.add(addedService)
             connectedDevices.forEach { addedService.onConnected(it) }
         } else {
@@ -1215,6 +1487,19 @@ class BleServer(
         if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
             device?.let {
                 connectedDevices.add(device)
+                if (isDeviceBonded(device)) {
+                    val restored = synchronized(notificationSubscriptions) {
+                        if (device.address in bondedRideLifecycleSubscribers) {
+                            notificationSubscriptions
+                                .getOrPut(device.address) { mutableSetOf() }
+                                .add(HeartRateInputConstants.RideLifecycleUUID)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (restored) publishBleClientCount()
+                }
                 registeredServices.forEach { it.onConnected(device) }
                 logBleDebug("BLE connected: ${device.address}")
                 
@@ -1265,8 +1550,8 @@ class BleServer(
         return registeredServices.firstOrNull { it.service.uuid == uuid }
     }
 
-    private fun findGattCharacteristic(uuid: UUID): BluetoothGattCharacteristic? {
-        return registeredServices
+    private fun findDirConCharacteristic(uuid: UUID): BluetoothGattCharacteristic? {
+        return advertisedServices()
             .asSequence()
             .flatMap { it.service.characteristics.asSequence() }
             .firstOrNull { it.uuid == uuid }
@@ -1309,8 +1594,14 @@ class BleServer(
             return
         }
         val value = characteristicValue(characteristic)
-        logBleDebug("BLE read req dev=${device.address} svc=${characteristic.service.uuid} ch=${characteristic.uuid} offset=$offset value=${toHex(value)}")
-        sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+        if (offset < 0 || offset > value.size) {
+            logBleWarn("BLE read req invalid offset dev=${device.address} ch=${characteristic.uuid} offset=$offset len=${value.size}")
+            sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+            return
+        }
+        val slice = if (offset == 0) value else value.copyOfRange(offset, value.size)
+        logBleDebug("BLE read req dev=${device.address} svc=${characteristic.service.uuid} ch=${characteristic.uuid} offset=$offset value=${toHex(slice)}")
+        sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
     }
 
     override fun onDescriptorReadRequest(
@@ -1336,30 +1627,64 @@ class BleServer(
         logBleDebug(
             "BLE desc write req dev=${device.address} svc=${descriptor.characteristic.service.uuid} ch=${descriptor.characteristic.uuid} desc=${descriptor.uuid} value=${toHex(value)}"
         )
-        // Convention compliance: Track CCCD state
-        if (descriptor.uuid == CLIENT_CHARACTERISTIC_CONFIG && value != null) {
+        // Convention compliance: Validate and track CCCD state before forwarding
+        if (descriptor.uuid == CLIENT_CHARACTERISTIC_CONFIG) {
+            if (preparedWrite || offset != 0) {
+                if (responseNeeded) {
+                    sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
+                }
+                return
+            }
+            if (value == null || value.size != 2) {
+                if (responseNeeded) {
+                    sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, offset, null)
+                }
+                return
+            }
             // CCCD is a little-endian uint16: 0 disables, 1 notifies, 2 indicates.
-            val configuration = if (value.size == 2 && value[1] == 0.toByte()) value[0].toInt() else -1
-            val isEnabled = configuration == 1 || configuration == 2
+            val configuration = if (value[1] == 0.toByte()) value[0].toInt() and 0xFF else -1
+            val props = descriptor.characteristic.properties
             val isDisabled = configuration == 0
+            val isNotifyValid = configuration == 1 &&
+                (props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+            val isIndicateValid = configuration == 2 &&
+                (props and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+            if (!isDisabled && !isNotifyValid && !isIndicateValid) {
+                if (responseNeeded) {
+                    sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
+                }
+                return
+            }
 
+            var shouldSyncBondedSubscribers = false
             synchronized(notificationSubscriptions) {
                 val deviceAddress = device.address
-                if (isEnabled) {
+                if (isNotifyValid || isIndicateValid) {
                     val uuidSet = notificationSubscriptions.getOrPut(deviceAddress) { mutableSetOf() }
                     uuidSet.add(descriptor.characteristic.uuid)
+                    if (descriptor.characteristic.uuid == HeartRateInputConstants.RideLifecycleUUID &&
+                        isDeviceBonded(device)
+                    ) {
+                        shouldSyncBondedSubscribers =
+                            markBondedRideLifecycleSubscriberAddedLocked(deviceAddress)
+                    }
                     logBleDebug("BLE CCCD enabled ch=${descriptor.characteristic.uuid} dev=$deviceAddress")
-                } else if (isDisabled) {
+                } else {
                     pendingNotifications.removeAll {
                         it.device == device && it.characteristic.uuid == descriptor.characteristic.uuid
                     }
                     notificationSubscriptions[deviceAddress]?.remove(descriptor.characteristic.uuid)
+                    if (descriptor.characteristic.uuid == HeartRateInputConstants.RideLifecycleUUID) {
+                        shouldSyncBondedSubscribers =
+                            markBondedRideLifecycleSubscriberRemovedLocked(deviceAddress)
+                    }
                     if (notificationSubscriptions[deviceAddress]?.isEmpty() == true) {
                         notificationSubscriptions.remove(deviceAddress)
                     }
                     logBleDebug("BLE CCCD disabled ch=${descriptor.characteristic.uuid} dev=$deviceAddress")
                 }
             }
+            if (shouldSyncBondedSubscribers) scheduleBondedRideLifecycleSubscribersSync()
             publishBleClientCount()
         }
 

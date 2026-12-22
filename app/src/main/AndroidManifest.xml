@@ -13,6 +13,10 @@
         android:label="@string/afferfree_control_label"
         android:description="@string/afferfree_control_description"
         android:protectionLevel="dangerous" />
+    <permission android:name="${applicationId}.permission.PUBLISH_RIDE_LIFECYCLE"
+        android:label="@string/ride_lifecycle_permission_label"
+        android:description="@string/ride_lifecycle_permission_description"
+        android:protectionLevel="dangerous" />
     <!-- Android 14 restricts this API to the caller's own package. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" android:maxSdkVersion="33" />
     <!-- Optional developer grants from OpenPelo/ADB; normal telemetry works without them. -->
