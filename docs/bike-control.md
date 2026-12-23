@@ -8,12 +8,20 @@ transports, rather than merging the older branch wholesale.
 ## Device gating
 
 Physical motor control requires Peloton hardware with the confirmed `titan`
-platform, or a G700/PLTN-ATR CrossTrainer model. Known Tread, Tread+, Row and
-original Bike platforms are excluded. A generic Topaz/PLTN-TTR01 tablet with
+platform, or a G700/PLTN-ATR CrossTrainer model. Known Tread, Tread+, Row,
+Phoenix, V3, FlatIron and original Bike platforms are excluded. The FlatIron
+variant or dedicated USB product `317e:a00b` rules out control even with a
+`titan` parent. A generic Topaz/PLTN-TTR01 tablet with
 an unknown platform is not sufficient. Controls appear only after valid, fresh
 telemetry arrives. CrossTrainer uses the existing Affernet sensor connection.
 The motor writer uses interface token `SERVICE_ACTION`, binder transaction 7,
 one integer resistance argument, and the remote exception reply.
+
+## Bike+ feedback
+
+Stock Affernet, installed AfferFree and the built-in reader feed one sample per controller update. Target resistance remains the knob and command echo. Actual resistance can lag behind it and supplies the measured level for ANT+ FE-C. Motor position is optional raw feedback. The standalone reader's original receipt time keeps a delayed callback from looking new. An active controller power mode or provider loss cancels the trainer's pending target. A new session needs a new request.
+
+Direct stepper writes remain disabled. The position replay is test-only and checks units, ownership, sample age, manual override and expiry without a transport. A supervised bench would need to confirm firmware support, travel limits, homing, direction, calibration offsets, control-mode conflicts and feedback timing before direct positioning could be considered. Resolution alone cannot predict resistance or watt accuracy.
 
 ## Behavior
 

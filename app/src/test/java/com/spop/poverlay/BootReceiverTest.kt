@@ -16,10 +16,22 @@ class BootReceiverTest {
     private val receiver = BootReceiver(permission, start)
 
     @Before fun setup() {
+        every { context.applicationContext } returns context
         every { context.getSharedPreferences(ConfigurationRepository.SharedPrefsName, Context.MODE_PRIVATE) } returns prefs
         every { prefs.getBoolean(ConfigurationRepository.Preferences.AutoStartOnBoot.key, false) } returns true
         every { intent.action } returns Intent.ACTION_BOOT_COMPLETED
         every { permission(context) } returns true
+    }
+
+    @Test fun `diagnostics never auto-start a saved broadcast or overlay`() {
+        val app = mockk<GrupettoApplication>()
+        every { context.applicationContext } returns app
+        every { app.sensorInterface } returns mockk {
+            every { diagnosticsOnly } returns true
+        }
+        receiver.onReceive(context, intent)
+        verify(exactly = 0) { permission(any()) }
+        verify(exactly = 0) { start(any()) }
     }
 
     @Test fun `boot starts overlay when opted in and permitted`() {

@@ -56,7 +56,7 @@ internal fun GenerateReportButton(generate: suspend () -> BikeReport) {
             else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 if (!failed) CircularProgressIndicator()
                 Text(if (failed) "Could not generate the report. Close and try again."
-                    else "Reading bike service information…", Modifier.padding(16.dp))
+                    else "Checking sensor services…", Modifier.padding(16.dp))
                 OutlinedButton(close) { Text("Close") }
             }
         }
@@ -80,7 +80,7 @@ private fun ReportPage(report: BikeReport, close: () -> Unit) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Line("Bike report   ·   ${report.time}", font * 1.22f, weight = FontWeight.Bold)
+                    Line("${report.machine} report   ·   ${report.time}", font * 1.22f, weight = FontWeight.Bold)
                     Line(report.version, font * .86f, color = label)
                 }
                 OutlinedButton({
@@ -103,7 +103,7 @@ private fun ReportPage(report: BikeReport, close: () -> Unit) {
                     ServicePanel(report, serviceRows, font, Modifier.weight(.56f).fillMaxHeight())
                 }
             }
-            ReportPanel("Recent sensor log", font, Modifier.weight(1.25f + logRows).fillMaxWidth()) {
+            ReportPanel(report.logTitle, font, Modifier.weight(1.25f + logRows).fillMaxWidth()) {
                 if (report.messages.isEmpty()) Line("No sensor events in this session", font, color = label)
                 report.messages.takeLast(logRows).forEach { message ->
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -120,7 +120,7 @@ private fun ReportPage(report: BikeReport, close: () -> Unit) {
 
 @Composable
 private fun DevicePanel(report: BikeReport, font: TextUnit, modifier: Modifier) {
-    ReportPanel("Bike & tablet", font, modifier) {
+    ReportPanel("${report.machine} & tablet", font, modifier) {
         for ((key, value) in report.device) Field(key, value, font)
     }
 }

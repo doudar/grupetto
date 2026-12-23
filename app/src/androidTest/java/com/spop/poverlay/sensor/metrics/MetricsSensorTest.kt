@@ -2,6 +2,7 @@ package com.spop.poverlay.sensor.metrics
 
 import android.os.Binder
 import android.os.Bundle
+import android.os.IBinder
 import android.os.Parcel
 import com.onepeloton.workoutservices.library.core.dto.metrics.MetricsUpdateSource
 import java.util.concurrent.CountDownLatch
@@ -35,19 +36,86 @@ class MetricsSensorTest {
 
     private fun MetricsSensor.send(bundle: Bundle) = send { bundle.writeToParcel(it, 0) }
 
-    private fun MetricsSensor.send(writePayload: (Parcel) -> Unit) {
+    private fun MetricsSensor.send(writePayload: (Parcel) -> Unit) = callback.send(writePayload)
+
+    private fun IBinder.send(writePayload: (Parcel) -> Unit) {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
             data.writeInterfaceToken("com.onepeloton.workoutservices.metrics.IMetricsServiceCallback")
             data.writeInt(1)
             writePayload(data)
-            assertTrue(callback.transact(1, data, reply, 0))
+            assertTrue(transact(1, data, reply, 0))
             reply.readException()
         } finally {
             reply.recycle()
             data.recycle()
         }
+    }
+
+    private class Fixture(val send: (IBinder) -> Unit = {}) : Binder() {
+        val calls = mutableListOf<Int>()
+        val registered = CompletableDeferred<IBinder>()
+
+        init { attachInterface(null, WorkoutMetrics.ACTION) }
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            calls += code
+            data.enforceInterface(WorkoutMetrics.ACTION)
+            val callback = checkNotNull(data.readStrongBinder())
+            assertEquals(0, data.dataAvail())
+            when (code) {
+                3 -> { registered.complete(callback); send(callback) }
+                4 -> assertTrue(registered.isCompleted)
+                else -> fail("Unexpected operation $code")
+            }
+            checkNotNull(reply).writeNoException()
+            return true
+        }
+    }
+
+    private fun IBinder.treadUpdate(key: String) {
+        val event = Bundle().apply {
+            putString("metrics_callback_type_name", "METRICS")
+            putBundle("metrics_tread_map", Bundle().apply {
+                putBundle(key, Bundle().apply { putDouble("current", 0.0) })
+            })
+        }
+        send { event.writeToParcel(it, 0) }
+    }
+
+    @Test fun treadmillReportObservesOnlyOneEventAndReleasesTheListener() = runBlocking {
+        val service = Fixture { callback ->
+            callback.send { update(201.5, 78.0, 41.0).writeToParcel(it, 0) }
+            callback.treadUpdate("speed")
+            callback.treadUpdate("incline")
+        }
+        val result = withTimeout(6_000) { observeTreadMetrics(service) }
+        assertEquals(listOf(3, 4), service.calls)
+        assertTrue(result.outcome, result.outcome.startsWith("3 callbacks · map"))
+        assertEquals(TreadFields("missing", "Double", 1), result.fields)
+    }
+
+    @Test fun treadmillReportRejectsOtherDescriptorsAndCleansUpCancellation() = runBlocking {
+        val wrong = Fixture().apply { attachInterface(null, "other") }
+        assertEquals("Unexpected interface", observeTreadMetrics(wrong).outcome)
+        assertTrue(wrong.calls.isEmpty())
+        val service = Fixture()
+        withTimeout(5_000) {
+            val job = launch { observeTreadMetrics(service) }
+            service.registered.await()
+            job.cancelAndJoin()
+            assertEquals(listOf(3, 4), service.calls)
+            service.registered.await().treadUpdate("speed")
+        }
+    }
+
+    @Test fun aSilentServiceIsInconclusiveAndUnregistered() = runBlocking {
+        val service = Fixture()
+        val result = withTimeout(6_000) { observeTreadMetrics(service) }
+        assertEquals("No callbacks in 3 s · inconclusive", result.outcome)
+        assertNull(result.fields)
+        assertEquals(listOf(3, 4), service.calls)
     }
 
     @Test fun rejectedUpdatesDoNotPublishAndTheNextValidCallbackRecovers() = runBlocking {

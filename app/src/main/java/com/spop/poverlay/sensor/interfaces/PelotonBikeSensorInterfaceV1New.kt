@@ -4,6 +4,7 @@ import android.content.Context
 import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.calibration.VerifiedV1Version
 import com.spop.poverlay.calibration.readActiveLxx
+import com.spop.poverlay.sensor.callbackClient
 import com.spop.poverlay.sensor.discovery.BikeProtocol
 import com.spop.poverlay.sensor.discovery.readBikeDescriptor
 import com.spop.poverlay.sensor.discovery.withKnownBikeTelemetry
@@ -25,15 +26,16 @@ internal suspend fun withOriginalBike(
     consume: suspend (SensorInterface) -> Unit,
 ) = withBikeService(context, candidate::createIntent) { binder ->
     validateV1ServiceDescriptor(candidate.protocol, readBikeDescriptor(binder))
+    val client = context.callbackClient(candidate.packageName, "Grupetto")
     if (candidate.protocol == V1BikeService.SensorData || !allowCalibration) {
         val protocol = if (candidate.protocol == V1BikeService.SensorData) BikeProtocol.SensorData else BikeProtocol.AffernetV1
-        return@withBikeService withKnownBikeTelemetry(binder, protocol, "Grupetto", consume)
+        return@withBikeService withKnownBikeTelemetry(binder, protocol, client, consume)
     }
     @Suppress("DEPRECATION")
     val calibration = if (candidate.packageName == "com.onepeloton.affernetservice" &&
         context.packageManager.getPackageInfo(candidate.packageName, 0).versionCode.toLong() == VerifiedV1Version
     ) (context.applicationContext as? GrupettoApplication)?.grupettoCalibration else null
-    val sensor = V1NewCombinedSensor(binder, powerCalibration = calibration)
+    val sensor = V1NewCombinedSensor(binder, client, powerCalibration = calibration)
     try {
         sensor.start()
         coroutineScope {

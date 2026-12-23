@@ -134,6 +134,10 @@ class OutboundTransportService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if ((application as GrupettoApplication).sensorInterface.diagnosticsOnly) {
+            stopSelf()
+            return
+        }
         mutableIsRunning.value = true
         val notifications = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -159,6 +163,7 @@ class OutboundTransportService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as GrupettoApplication
+        if (app.sensorInterface.diagnosticsOnly) return START_NOT_STICKY
         val state = readDesiredTransportState()
         if (!shouldRun(
                 bleActive = state.bleActive,

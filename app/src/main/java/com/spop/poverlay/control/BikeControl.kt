@@ -2,6 +2,7 @@ package com.spop.poverlay.control
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.afferfree.Machine
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -11,16 +12,23 @@ import kotlin.math.roundToInt
  * the Bike+ the same way, so a tablet that isn't Peloton's can drive the built-in reader.
  */
 fun supportsBikeControl(isPeloton: Boolean, platform: String?, model: String = "",
-    titanAttached: Boolean = false): Boolean {
-    if (platform.isNullOrBlank() && titanAttached) return true
+                        controller: Machine? = null): Boolean {
+    if (com.spop.poverlay.sensor.discovery.knownNonBikePlatform(platform, controller)) return false
+    if (platform.isNullOrBlank() && controller == Machine.PLUS) return true
     if (!isPeloton) return false
     val machine = platform?.trim()?.lowercase()
-    if (machine == "caesar" || machine == "aurora" || machine == "v1" ||
-        com.spop.poverlay.util.isTreadPlatform(machine)) return false
+    if (machine == "v1") return false
     return machine == "titan" || com.spop.poverlay.util.isG700CrossTrainerModel(model)
 }
 
-data class BikeSample(val power: Float, val cadence: Float, val resistance: Int, val timestamp: Long)
+/** One controller reading. The knob/command echo remains the target even while the brake is moving. */
+data class BikeSample(
+    val power: Float, val cadence: Float, val resistance: Int, val timestamp: Long,
+    val actualResistance: Int = resistance, val motorPosition: Int? = null,
+    val powerMode: Int? = null, val targetWatts: Int? = null,
+) {
+    val targetResistance get() = resistance
+}
 /** A new identity for each subscription, even if two endpoints share the same listener. */
 internal class AfferFreeClient(val uid: Int)
 enum class ControlMode { Manual, Erg, Simulation, Resistance }
@@ -205,13 +213,25 @@ class BikeControl(
     @Synchronized fun acceptSample(value: BikeSample?) {
         if (!supported) return
         if (value == null || !value.power.isFinite() || value.power < 0 ||
-            !value.cadence.isFinite() || value.cadence < 0 || value.resistance !in 0..100) {
+            !value.cadence.isFinite() || value.cadence < 0 || value.resistance !in 0..100 ||
+            value.actualResistance !in 0..100) {
             sample = null
             unavailable("Bike+ disconnected")
             return
         }
+        if ((value.powerMode ?: 0) != 0 || value.targetWatts != null) {
+            val reason = "Stop Bike+ power mode before setting resistance"
+            if (sample == null && state.value.message == reason) return
+            sample = null
+            unavailable(reason)
+            return
+        }
+        if (clock() - value.timestamp !in 0..1500) {
+            sample = null
+            unavailable("Bike+ data is stale")
+            return
+        }
         sample = value
-        if (clock() - value.timestamp !in 0..1500) { unavailable("Bike+ data is stale"); return }
         mutableState.value = state.value.copy(connected = true,
             targetResistance = if (state.value.mode == ControlMode.Manual) value.resistance else state.value.targetResistance,
             message = if (!state.value.connected) "Ready" else state.value.message)
@@ -314,7 +334,7 @@ class BikeControl(
         if (state.value.externalControl == FITNESS_EQUIPMENT_SOURCE) stop("ANT+ trainer disconnected")
     }
 
-    @Synchronized internal fun measuredResistance(): Int? = if (fresh()) sample?.resistance else null
+    @Synchronized internal fun measuredResistance(): Int? = if (fresh()) sample?.actualResistance else null
 
     @Synchronized fun localErg(watts: Int): Boolean = applyTarget(TrainerTarget.Power(watts), null)
     @Synchronized fun localSimulation(grade: Float = state.value.targetIncline): Boolean {

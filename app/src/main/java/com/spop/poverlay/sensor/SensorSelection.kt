@@ -1,14 +1,20 @@
 package com.spop.poverlay.sensor
 
 import com.spop.poverlay.util.IsRunningOnPeloton
+import org.afferfree.Machine
 import com.spop.poverlay.util.isBikePlusModel
 import com.spop.poverlay.util.isG700CrossTrainerModel
-import com.spop.poverlay.util.isG700OriginalBike
-import com.spop.poverlay.util.isTreadPlatform
 import android.os.Build
 
 /** The sensor interface implementation chosen for the current device. */
-enum class SensorSelection { Tread, BikePlus, BikeV1, Dummy }
+enum class SensorSelection(val diagnostic: Machine? = null) {
+    Tread, TreadPlus(Machine.AURORA), Caesar(Machine.CAESAR), Phoenix(Machine.PHOENIX),
+    V3(Machine.V3), Unsupported(Machine.UNSUPPORTED), FlatIron, BikePlus, BikeV1, Dummy;
+
+    /** Keep diagnostic identities even if a preference from an earlier install is set. */
+    internal fun nativeReader(preferAfferFree: Boolean) = takeUnless { preferAfferFree && diagnostic == null }
+    internal val acceptsBikeProfile get() = diagnostic == null && this != FlatIron && this != Tread
+}
 
 /**
  * Pure selection logic for which [com.spop.poverlay.sensor.interfaces.SensorInterface]
@@ -22,9 +28,11 @@ enum class SensorSelection { Tread, BikePlus, BikeV1, Dummy }
 fun selectSensor(
     isRunningOnPeloton: Boolean,
     isTread: Boolean,
-    isBikePlusOrG700: Boolean
+    isBikePlusOrG700: Boolean,
+    isTreadPlus: Boolean = false,
 ): SensorSelection {
     if (!isRunningOnPeloton) return SensorSelection.Dummy
+    if (isTreadPlus) return SensorSelection.TreadPlus
     if (isTread) return SensorSelection.Tread
     return if (isBikePlusOrG700) SensorSelection.BikePlus else SensorSelection.BikeV1
 }
@@ -37,17 +45,29 @@ fun selectSensor(
 fun selectSensorForDevice(
     isRunningOnPeloton: Boolean,
     model: String,
-    platform: String?
-): SensorSelection = selectSensor(
-    isRunningOnPeloton = isRunningOnPeloton,
-    isTread = isTreadPlatform(platform),
-    isBikePlusOrG700 = !isG700OriginalBike(model, platform) &&
-        (isG700CrossTrainerModel(model) || isBikePlusModel(model))
-)
+    platform: String?,
+    attached: Machine? = null,
+): SensorSelection {
+    if (!isRunningOnPeloton) return SensorSelection.Dummy
+    // A generic FTDI adapter alone cannot identify a Bike. Dedicated product IDs can
+    // identify a controller when the platform setting is missing.
+    val controller = Machine.controller(platform, attached).takeUnless {
+        it == Machine.BIKE && Machine.platform(platform) != Machine.BIKE
+    }
+    return when (controller) {
+        Machine.AURORA -> SensorSelection.TreadPlus
+        Machine.CAESAR -> SensorSelection.Caesar
+        Machine.PHOENIX -> SensorSelection.Phoenix
+        Machine.V3 -> SensorSelection.V3
+        Machine.UNSUPPORTED -> SensorSelection.Unsupported
+        Machine.FLATIRON -> SensorSelection.FlatIron
+        Machine.TREAD -> SensorSelection.Tread
+        Machine.BIKE -> SensorSelection.BikeV1
+        Machine.PLUS -> SensorSelection.BikePlus
+        else -> selectSensor(true, false, isG700CrossTrainerModel(model) || isBikePlusModel(model))
+    }
+}
 
-/** Share the same platform snapshot with USB selection and control detection. */
-fun selectSensorForCurrentDevice(platform: String?): SensorSelection = selectSensorForDevice(
-    isRunningOnPeloton = IsRunningOnPeloton,
-    model = Build.MODEL,
-    platform = platform
-)
+/** Share the same platform and USB snapshot with control detection. */
+fun selectSensorForCurrentDevice(platform: String?, attached: Machine? = null, forced: Boolean = false) =
+    selectSensorForDevice(IsRunningOnPeloton || forced, Build.MODEL, platform, attached)

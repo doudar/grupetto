@@ -60,6 +60,23 @@ class PermanentDiscoveryTest {
         assertEquals("independent", withTimeout(5_000) { report.await() }.notes.single())
     }
 
+    @Test fun dedicatedUsbControllerIgnoresSavedBikeProfileAndSkipsScansWithoutErasingIt() {
+        val isolated = isolatedContext()
+        val original = BikeServiceProfile(endpoint("vendor.cycle.V1"), BikeProtocol.AffernetV1)
+        val store = BikeDiscoveryStore(isolated)
+        assertTrue(store.select(original))
+        for (usb in listOf(0xa004, 0xa006, 0xa008, 0xa00b, 0xa00d, 0xc008)) {
+            val discovery = BikeServiceDiscovery(isolated,
+                inventoryProvider = { error("No bike scan expected") },
+                controller = org.afferfree.Machine.usb(0x317e, usb))
+            assertNull(discovery.selectedProfile())
+            assertNull(discovery.state.value.saved)
+            discovery.scan()
+            assertFalse(discovery.state.value.scanning)
+            assertEquals(original, store.selected())
+        }
+    }
+
     @Test fun directUsbSuspendsDiscoveryAndPreservesTheSavedProviderAcrossRestarts() {
         val isolated = isolatedContext()
         val original = BikeServiceProfile(endpoint("vendor.cycle.V1"), BikeProtocol.AffernetV1)

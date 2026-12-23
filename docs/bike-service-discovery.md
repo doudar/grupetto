@@ -1,5 +1,86 @@
 # Permanent bike service discovery
 
+## Tread+ (Aurora)
+
+Grupetto identifies Tread+ before using the tablet model or a saved bike
+profile. A G700 can advertise both `IAuroraInterface` and `ITreadInterface`.
+Only the former supplies Tread+ telemetry. An explicit `aurora` or
+`aurora-refresh` platform is required. Aurora Refresh USB `317e:a008` alone
+allows diagnostics. An FTDI adapter alone cannot identify a Tread+.
+
+**Automatic** tries the stock service first, followed by compatible installed
+AfferFree. **Prefer AfferFree** reverses that order. A compatible installation
+advertises `org.afferfree.AURORA_TELEMETRY` on the equipment service. Both
+paths leave Affernet running. Neither starts SensorData, opens a serial port,
+requests a USB grant, changes the lock or sends equipment or workout commands.
+
+Open **Advanced settings → Diagnostics**. On Tread+ it opens automatically
+without asking for overlay, Bluetooth or background permissions. Speed,
+grade and estimated watts update when the stock controller clock advances.
+Speed in mph is provisional. The raw unit field can be unset. Check the
+console units. Power uses current speed and grade, independent of the targets.
+These readings remain local to the display and the [equipment API](afferfree-provider.md).
+Automatic overlay and broadcasting stay off.
+
+Stock builds 2.4.444, 2.4.490, 3.0.1, 3.4.1 and 3.6.2 use verified callback
+layouts. An unsupported version, unrecognized unit, invalid packet or service
+loss leaves the display blank. A controller clock that stops advancing for
+2.5 seconds also clears the display. No reading while idle is inconclusive.
+
+With the belt stopped, tap **Generate Report**. The report uses the active
+subscription or tries one callback when no reader is available. It includes
+the provider, layout, raw speed and grade when available, and both treadmill
+actions. A separate three-second MetricsService check reports recognized
+field types and units without starting a workout. USB grants apply only to
+Grupetto. Photograph the report or review **Copy details** before sharing.
+Confirm registration, idle behavior and displayed units on a real console.
+
+## Other controllers
+
+Grupetto checks both `peloton_platform` and `peloton_platform_variant`. A
+`flatiron` variant under `titan` selects the read-only FlatIron reader. USB
+`317e:a00b` identifies FlatIron even when the variant is unavailable. If the
+platform is missing or `unknown`, a dedicated USB ID takes priority over the
+tablet model. Denied settings are handled independently.
+
+Standard Tread and FlatIron skip bike service scans and ignore saved bike
+profiles. Diagnostics still shows the current reader and lets you generate a
+report. The standard Tread report shows the Prism interface (`ITreadInterface`)
+and excludes bike service candidates and prior scan results. It does not
+register an Aurora listener. The saved bike profile remains available when
+returning to a bike.
+
+| Platform | Dedicated USB | Reader |
+| --- | --- | --- |
+| `caesar` (Row) | `317e:a006` | Diagnostics for the 84-field `ICaesarInterface` callback, including power and stroke rate |
+| `phoenix` | `317e:a00d` | Diagnostics for `phoenix.IPhoenixInterface`, two length-prefixed channels and optional array sizes |
+| `v3` | `317e:a007` | Identification only |
+| `flatiron` | `317e:a00b` | Read-only BikeData snapshot or FlatIron USB ride data |
+| `prism`, `prism-l`, `prism-b` | `317e:a004`, `317e:a00e`, `317e:a00f` | Regular Tread telemetry only |
+
+The diagnostic callback check runs only on **Generate Report**. It verifies
+the stock component, version and descriptor, registers one listener and then
+unregisters it. The caller waits at most 3.5 seconds. Supported Affernet builds
+are 2.4.444, 2.4.490, 3.0.1, 3.4.1 and 3.6.2. Phoenix supports the last two.
+Other versions get service metadata only. Diagnostic controllers do not
+advertise a trainer, start a bike service scan or accept equipment commands.
+No raw packets or serial numbers are included in the callback summary.
+
+FlatIron uses the current resistance in the stock snapshot. Direct USB uses
+115,200-baud FTDI and requests only category 2, command 0. The reader checks
+COBS framing, sequence, acknowledgement, checksum and ranges. It reports raw
+watts and interpolates resistance from brake position, with session-local
+smoothing. It never asks Android to stop Affernet. The direct path requires a
+dedicated USB ID. Prefer AfferFree skips the stock snapshot. Standard Bike+
+features such as ERG, motor commands, board calibration and FE-C trainer mode
+remain unavailable. Validate readings on hardware before relying on them.
+
+For factory Affernet 2.4.444 the V1 and Tread callback registrations omit
+client strings. TreadData accepts complete 68-, 74-, 76- and 79-field layouts.
+The first six BikeData fields retain their wire order across the five builds.
+
+## Bike reader selection
+
 Open **Advanced settings → Diagnostics**. **Current service** shows the
 reader, its connection status and how it was selected. With automatic
 selection, the original Bike tries these sources in order.
@@ -76,7 +157,7 @@ binding means Android found the service but returned no binder. The MetricsServi
 row shows the last connection result, permission grant and workout service version,
 even after a fallback. **No bike data** means the service sent callbacks without
 a Bike update. **Invalid bike data** means a reading was incomplete or out of range.
-Generating a report does not start a new connection or ask for USB access.
+Generating a Bike report leaves existing connections and USB access unchanged.
 
 **Copy details** puts a text version on the clipboard, including additional
 service rows and older events that did not fit in the photo. Nothing is sent
@@ -106,7 +187,8 @@ If you dismissed the prompt or started with the overlay alone, tap
 
 For other equipment, use **Request USB access** in Diagnostics when prompted.
 Grant access only to your equipment or its dedicated adapter. A permitted
-adapter takes priority when the reader opens. Tread+ and Row are unsupported.
+adapter takes priority when the reader opens. Tread+ uses stock callbacks only.
+Row and Phoenix have diagnostics only.
 Disconnecting disarms trainer control. Reconnecting never replays a target.
 
 ### Releasing Affernet

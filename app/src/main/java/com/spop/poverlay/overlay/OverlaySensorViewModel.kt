@@ -55,6 +55,7 @@ enum class MetricType {
  * cycling-based calorie estimates are shown only on bikes.
  */
 fun deviceMetrics(deviceType: DeviceType): List<MetricType> = when (deviceType) {
+    DeviceType.Diagnostics -> emptyList()
     DeviceType.Tread -> listOf(MetricType.SPEED, MetricType.INCLINE)
     DeviceType.Bike -> listOf(
         MetricType.POWER, MetricType.CADENCE, MetricType.RESISTANCE, MetricType.SPEED
@@ -62,7 +63,7 @@ fun deviceMetrics(deviceType: DeviceType): List<MetricType> = when (deviceType) 
 }
 
 /** The metric shown on the chart by default: the device's primary metric. */
-fun defaultMetricFor(deviceType: DeviceType): MetricType = deviceMetrics(deviceType).first()
+fun defaultMetricFor(deviceType: DeviceType): MetricType = deviceMetrics(deviceType).firstOrNull() ?: MetricType.HEART_RATE
 
 /**
  * Calorie calculation constants using Gross Mechanical Efficiency (GME) method:

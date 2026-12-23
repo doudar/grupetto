@@ -16,6 +16,8 @@ public final class Titan {
     private final byte[] features;
     public final String serial;
     public final int major, minor, bootMajor, bootMinor;
+    /** Raw driver identifier, or -1 when the layout is unknown. */
+    public final int motorDriverId;
 
     /** Identifies a rejected marker without exposing any of the controller's bytes. */
     public static final class InvalidReply extends IllegalArgumentException {
@@ -38,8 +40,31 @@ public final class Titan {
         minor = b.getShort(26);
         bootMajor = b.getShort(28);
         bootMinor = b.getShort(30);
+        if (is511()) {
+            if (b.getInt(252) != 0xfeeddead) throw new InvalidReply("platform-trailer");
+            int sum = 0;
+            for (int i = 0; i < 251; i++) sum += response[i] & 255;
+            if ((byte) sum != response[251]) throw new InvalidReply("platform-checksum");
+        }
+        motorDriverId = is511() ? response[48] & 255 : -1;
         features = major > 5 || (major == 5 && minor >= 5)
                 ? Arrays.copyOfRange(response, 32, 48) : new byte[16];
+    }
+
+    public boolean is511() { return major == 5 && minor == 11; }
+
+    // Never pair a checked identity with a different status layout (or vice versa).
+    void checkStatusVersion(ByteBuffer status) {
+        boolean status511 = status.getShort(12) == 5 && status.getShort(14) == 11;
+        if (is511() != status511) throw new InvalidReply("status-version");
+    }
+
+    public String motorDriver() {
+        return switch (motorDriverId) {
+            case 0 -> "L6470";
+            case 1 -> "L9942";
+            default -> "unknown";
+        };
     }
 
     public boolean supports(int bit) {

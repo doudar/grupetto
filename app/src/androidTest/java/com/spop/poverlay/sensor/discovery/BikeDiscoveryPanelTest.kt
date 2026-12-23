@@ -41,13 +41,86 @@ class BikeDiscoveryPanelTest {
     private var exports = 0
     private var usb = 0
 
-    private fun showPanel(width: Int = 992) {
+    @Test fun auroraOffersOnlyAnExplicitResetAndNeverScans() {
+        status.value = EquipmentStatus.TreadPlus
+        showPanel()
+        compose.onNodeWithText(EquipmentStatus.TreadPlus.message).assertIsDisplayed()
+        compose.onNodeWithText("Use automatic").assertDoesNotExist()
+        compose.runOnIdle { state.value = BikeDiscoveryState(useAfferFree = true) }
+        compose.onNodeWithText("Use automatic").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Use automatic selection?").assertIsDisplayed()
+        compose.onNodeWithText("Request USB access").assertDoesNotExist()
+        assertEquals(0, usb)
+        assertEquals(0, scans)
+        assertTrue(choices.isEmpty())
+    }
+
+    @Test fun rowAndPhoenixHaveOnlyControllerSpecificChecks() {
+        status.value = EquipmentStatus.diagnostics(org.afferfree.Machine.CAESAR)
+        showPanel()
+        compose.onNodeWithText("Row detected", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("ICaesarInterface", substring = true).assertIsDisplayed()
+        compose.runOnIdle { status.value = EquipmentStatus.diagnostics(org.afferfree.Machine.PHOENIX) }
+        compose.onNodeWithText("Phoenix detected", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("IPhoenixInterface", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Request USB access").assertDoesNotExist()
+        assertEquals(0, scans)
+        assertEquals(0, usb)
+    }
+
+    @Test fun liveAuroraCanChangeReaderWithoutAUsbOrBikeScan() {
+        status.value = EquipmentStatus("Tread+ read only", connected = true,
+            provider = EquipmentProvider.Affernet, controller = Machine.AURORA)
+        showPanel(tread = true)
+        compose.onNodeWithText("Tread+ read only").assertIsDisplayed()
+        compose.onNodeWithText("Speed in mph is provisional", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Request USB access").assertDoesNotExist()
+        compose.onNodeWithText("Prefer AfferFree").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Both keep Affernet running", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Switch & restart").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(BikeServiceChoice.AfferFree), choices)
+            assertEquals(0, scans)
+            assertEquals(0, usb)
+        }
+    }
+
+    @Test fun auroraMetricsClearEvenBeforeAStaleUiCollectorSeesTheNextSample() {
+        val connected = mutableStateOf(true)
+        compose.setContent {
+            PTONOverlayTheme {
+                com.spop.poverlay.AuroraMetrics(connected.value, 6f, 5f, 311.4f)
+            }
+        }
+        compose.onNodeWithText("EST. POWER").assertIsDisplayed()
+        compose.onNodeWithText("311").assertIsDisplayed()
+        compose.runOnIdle { connected.value = false }
+        compose.onNodeWithText("311").assertDoesNotExist()
+        compose.onAllNodesWithText("—").assertCountEquals(3)
+    }
+
+    @Test fun prismNeverShowsAPendingBikeScanOrOldBikeReport() {
+        state.value = BikeDiscoveryState(reportAvailable = true, results = listOf(native))
+        showPanel(tread = true)
+        for (prefer in listOf(false, true)) {
+            compose.runOnIdle { state.value = state.value.copy(useAfferFree = prefer) }
+            compose.onNodeWithText("Tread uses a dedicated reader", substring = true).assertExists()
+            compose.onNodeWithText("Checking installed services…").assertDoesNotExist()
+            compose.onNodeWithText("Scan details").assertDoesNotExist()
+            compose.onNodeWithText("Export report").assertDoesNotExist()
+            compose.onNodeWithText("Export last report").assertDoesNotExist()
+        }
+        assertEquals(0, scans)
+        assertEquals(0, cancels)
+    }
+
+    private fun showPanel(width: Int = 992, tread: Boolean = false) {
         compose.setContent {
             PTONOverlayTheme {
                 Surface(Modifier.widthIn(max = width.dp).heightIn(max = 390.dp), color = Color(0xFF19232F),
                     contentColor = Color.White) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (visible.value) BikeDiscoveryPanel(state, status, preview.value, false, changing.value,
+                        if (visible.value) BikeDiscoveryPanel(state, status, preview.value, tread, changing.value,
                             { choices += it }, { usb++ }, { scans++ }, { cancels++ }, { exports++ })
                     }
                 }

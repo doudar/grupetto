@@ -51,6 +51,16 @@ internal fun bikeFrame(
     adc?.let { putInt(ADC, it) }
 }
 
+/** FlatIron has no Titan target. A stock core snapshot has no raw brake or state either. */
+internal fun flatironFrame(
+    source: String, watts: Float, rpm: Int, resistance: Int, brake: Int? = null, state: Int? = null,
+    received: Long = SystemClock.elapsedRealtime(),
+) = bikeFrame(source, watts, rpm, resistance, received = received).apply {
+    putString(MACHINE, FLATIRON)
+    brake?.let { putInt(BRAKE_POSITION, it) }
+    state?.let { putInt(SYSTEM_STATE, it) }
+}
+
 internal fun treadFrame(
     source: String, speed: Int, incline: Int, targetSpeed: Int, targetIncline: Int,
     maxSpeed: Int, maxIncline: Int, rpm: Int, key: Int, person: Int, locked: Boolean? = null,

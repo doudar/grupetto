@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.UserManager
 import androidx.core.content.ContextCompat
-import com.spop.poverlay.util.IsG700CrossTrainer
 import com.spop.poverlay.util.isG700CrossTrainerModel
 import com.spop.poverlay.util.isG700OriginalBike
 import com.spop.poverlay.util.readPelotonPlatform
@@ -49,8 +48,9 @@ internal fun isOriginalBike(model: String, platform: String? = null) =
 
 /** A permitted FTDI adapter takes priority over the internal port. */
 internal fun usesInternalBikeSensor(context: Context): Boolean = try {
-    val platform = if (IsG700CrossTrainer) readPelotonPlatform(context) else null
-    isOriginalBike(Build.MODEL, platform) && context.usb()?.let { UsbPort.find(it) } == null
+    val platform = readPelotonPlatform(context)
+    (platform.isNullOrBlank() || Machine.platform(platform) == Machine.BIKE) &&
+        isOriginalBike(Build.MODEL, platform) && context.usb()?.let { UsbPort.find(it) } == null
 } catch (_: SecurityException) {
     false
 } catch (_: IOException) {
@@ -76,12 +76,17 @@ private class EquipmentSource(private val context: Context, private val machine:
     private val manager by lazy { context.usb() ?: throw IOException("USB host unavailable") }
 
     private fun controller(): UsbDevice {
+        if (machine.diagnosticsOnly()) throw IOException("Diagnostics only")
         if (probe) throw IOException("Restart Grupetto to identify the USB controller.")
         val device = manager.controller() ?: throw IOException(when (machine) {
             Machine.BIKE -> "No Bike USB adapter or supported built-in Bike sensor found."
             else -> "No ${machine.label} USB controller found."
         })
-        if (device.machine() != machine) throw IOException("Expected a ${machine.label} USB controller.")
+        val usb = device.machine()
+        if (usb != machine) throw IOException("Expected a ${machine.label} USB controller.")
+        if (Machine.controller(readPelotonPlatform(context), usb) != machine) {
+            throw IOException("Equipment changed. Restart Grupetto.")
+        }
         return device
     }
 
@@ -170,9 +175,10 @@ class AfferFreeService : Service() {
     override fun onBind(intent: Intent): Binder? {
         val machine = Machine.entries.firstOrNull { it.name == intent.getStringExtra("machine") }
             ?: return null
+        if (machine.diagnosticsOnly()) return null
         connection?.let { return it }
         val source = EquipmentSource(this, machine, intent.getBooleanExtra("probeSensorData", false))
-        val reader = AfferFreeReader(machine, source::sensorData, source::open)
+        val reader = AfferFreeReader(machine, source::sensorData, open = source::open)
         return LocalBinder(scope, reader, source::requestAccess).also { connection = it }
     }
 

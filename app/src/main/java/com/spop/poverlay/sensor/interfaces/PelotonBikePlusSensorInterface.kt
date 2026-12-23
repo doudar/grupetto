@@ -37,10 +37,11 @@ internal suspend fun BikeControl.runTicks() {
 internal suspend fun withBikePlus(
     context: Context,
     onSample: (BikeSample?) -> Unit,
+    flatiron: Boolean = false,
     consume: suspend (BikePlusCombinedSensor, BikeServiceEndpoint?) -> Unit,
 ) = withBikeService({ getV2Binder(context) }) { binding ->
     check(readBikeDescriptor(binding.binder) == SERVICE_ACTION) { "Unexpected Bike+ interface" }
-    val sensor = BikePlusCombinedSensor(binding.binder, onSample)
+    val sensor = BikePlusCombinedSensor(binding.binder, flatiron, onSample)
     try {
         sensor.start()
         consume(sensor, binding.componentName?.let { BikeServiceEndpoint(it.packageName, it.className, SERVICE_ACTION) })

@@ -9,7 +9,8 @@ import org.junit.runners.Parameterized
 class BikeControlDetectionTest(private val peloton: Boolean, private val platform: String?,
     private val model: String, private val titan: Boolean, private val expected: Boolean) {
     @Test fun motorCapabilityIsIndependentOfTabletSensorRouting() {
-        assertEquals(expected, supportsBikeControl(peloton, platform, model, titan))
+        val controller = if (titan) org.afferfree.Machine.PLUS else null
+        assertEquals(expected, supportsBikeControl(peloton, platform, model, controller))
     }
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "{0} {1} {2} titan={3} -> {4}")
@@ -24,6 +25,7 @@ class BikeControlDetectionTest(private val peloton: Boolean, private val platfor
             arrayOf(true, "prism-l", "PLTN-TTR01-2", false, false),
             arrayOf(true, "caesar", "PLTN-TTR01", false, false),
             arrayOf(true, "aurora", "PLTN-ATR01", false, false),
+            arrayOf(true, " AURORA-refresh ", "g700", true, false),
             arrayOf(true, "v1", "PLTN-PL01", false, false),
             arrayOf(true, "v1", "g700", false, false),
             arrayOf(true, " V1 ", "PLTN-ATR01", false, false),

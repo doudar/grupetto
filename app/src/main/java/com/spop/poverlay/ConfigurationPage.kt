@@ -91,15 +91,18 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val powerStatus by viewModel.powerMeterStatus.collectAsStateWithLifecycle()
     val equipmentState = viewModel.equipmentStatus.collectAsStateWithLifecycle()
     val equipment by equipmentState
+    val diagnosticsOnly = viewModel.diagnosticsOnly
     val meter by viewModel.powerMeterDevice.collectAsStateWithLifecycle()
     val externalWatts by viewModel.powerMeterReading.collectAsStateWithLifecycle()
     val grupettoTable by viewModel.grupettoCalibrationState.collectAsStateWithLifecycle()
     var dialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     // Basic settings by default; Advanced holds the rest, one section per page.
-    var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(diagnosticsOnly) }
     // The bike's Back gesture or button leaves Advanced for Basic, rather than leaving settings altogether.
     androidx.activity.compose.BackHandler(enabled = advanced) { advanced = false }
-    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("trainer") }
+    var section by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(if (diagnosticsOnly) "diagnostics" else "trainer")
+    }
     androidx.compose.runtime.LaunchedEffect(dialog) {
         if (dialog == "grupetto-calibration") viewModel.showCalibrationTable()
     }
@@ -139,7 +142,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     }
                     // Start the overlay and stay here (more settings to change); Ride hides this screen.
                     if (!running) {
-                        Button(viewModel::startOverlay, Modifier.heightIn(min = 48.dp)) { Text("Start overlay") }
+                        if (!diagnosticsOnly) Button(viewModel::startOverlay, Modifier.heightIn(min = 48.dp)) { Text("Start overlay") }
                         // Out of settings without quitting anything.
                         OutlinedButton(viewModel::onRideClicked, Modifier.heightIn(min = 48.dp).padding(start = 12.dp)) { Text("Close") }
                     } else {
@@ -151,7 +154,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     // Quitting drops the overlay, ERG and every app's connection: name it fully and ask first.
                     TextButton({ dialog = "quit" }, Modifier.padding(start = 12.dp)) { Text("Quit Grupetto") }
                 }
-                Row(Modifier.fillMaxWidth().height(58.dp),
+                if (viewModel.liveAurora) {
+                    AuroraMetrics(equipment?.connected == true, speed, incline, watts)
+                } else if (!diagnosticsOnly) Row(Modifier.fillMaxWidth().height(58.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.isTread) {
                         LiveMetric("SPEED", displayMetric(speed, 1), "mph", Color(0xFF60A5FA), Modifier.weight(1f))
@@ -168,9 +173,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     // One page per section, chosen on the left; everything Basic already has stays on Basic.
                     val sections = listOfNotNull(
                         ("trainer" to "Trainer tuning").takeIf { bike.connected },
-                        "power" to "Power & calibration",
-                        "heart" to "Heart rate",
-                        "connections" to "Connections",
+                        ("power" to "Power & calibration").takeUnless { diagnosticsOnly },
+                        ("heart" to "Heart rate").takeUnless { diagnosticsOnly },
+                        ("connections" to "Connections").takeUnless { diagnosticsOnly },
                         "appearance" to "Appearance",
                         ("shifters" to "Shift buttons").takeIf { bike.connected },
                         "diagnostics" to "Diagnostics",
@@ -200,7 +205,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         SettingsTile(current.second, Modifier.weight(1f).fillMaxHeight(), Color(0xFFFBBF24),
                             action = {
                                 if (current.first == "diagnostics") GenerateReportButton {
-                                    val readings = if (viewModel.isTread)
+                                    val readings = if (viewModel.liveAurora)
+                                        "${displayMetric(speed, 1)} mph (provisional) · ${displayMetric(incline, 1)}% · ${displayMetric(watts)} W (estimated)"
+                                    else if (viewModel.isTread)
                                         "${displayMetric(speed, 1)} mph · ${displayMetric(incline, 1)}% incline"
                                     else "${displayMetric(displayedPower.nativeWatts)} W · ${displayMetric(cadence)} rpm · ${displayMetric(resistance)}%"
                                     viewModel.generateBikeReport(readings)
@@ -768,6 +775,14 @@ private fun BasicSettings(
     onDialog: (String) -> Unit, onAdvanced: () -> Unit, onStartOverlay: () -> Unit,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (equipment?.controller?.diagnosticsOnly() == true) {
+            EquipmentCheck(Modifier.fillMaxWidth(), equipment, isTread, false, false, onRequestUsb)
+            Text(if (equipment.controller == org.afferfree.Machine.AURORA)
+                "Read only. Check the speed units against the console. Equipment control and broadcasting are unavailable."
+                else "Live readings, equipment control and broadcasting are unavailable on this controller.")
+            Button(onAdvanced) { Text("Advanced settings") }
+            return@Column
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             EquipmentCheck(Modifier.weight(1f), equipment, isTread, hasReadings, bike.connected, onRequestUsb)
             // Off: the check itself starts it (people tap the card, not the button in the corner).
@@ -834,14 +849,32 @@ private fun BasicSettings(
 }
 
 @Composable
+internal fun AuroraMetrics(connected: Boolean, speed: Float, incline: Float, watts: Float) {
+    Row(Modifier.fillMaxWidth().height(58.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LiveMetric("SPEED", if (connected) displayMetric(speed, 1) else "—", "mph*", Color(0xFF60A5FA), Modifier.weight(1f))
+        LiveMetric("INCLINE", if (connected) displayMetric(incline, 1) else "—", "%", Color(0xFF34D399), Modifier.weight(1f))
+        LiveMetric("EST. POWER", if (connected) displayMetric(watts) else "—", "W", Color(0xFFFBBF24), Modifier.weight(1f))
+    }
+}
+
+@Composable
 internal fun EquipmentCheck(modifier: Modifier, status: EquipmentStatus?, isTread: Boolean, hasReadings: Boolean,
     ergReady: Boolean, onRequestUsb: () -> Unit) {
+    val controller = status?.controller
+    if (controller == org.afferfree.Machine.AURORA && status.connected) {
+        StatusCheck(modifier, true, "Tread+ connected", status.message)
+        return
+    }
+    if (controller?.diagnosticsOnly() == true) {
+        StatusCheck(modifier, false, "${controller.label} detected", "Waiting for verified readings · See Diagnostics")
+        return
+    }
     if (status?.needsBikePlusUsb == true) {
         StatusCheck(modifier, false, "Request USB access",
             "Tap to let Grupetto read your Bike+ sensors", onRequestUsb)
         return
     }
-    val machine = if (isTread) "Tread" else "Bike"
+    val machine = controller?.label ?: if (isTread) "Tread" else "Bike"
     val reporting = status?.connected ?: hasReadings
     StatusCheck(modifier, reporting,
         if (reporting) "$machine found" else "Looking for the ${machine.lowercase()}",
