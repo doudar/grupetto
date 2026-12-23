@@ -9,7 +9,9 @@ Prefer AfferFree leave the saved preference intact. Neither starts a ride reader
 or requests a USB grant on Tread+.
 
 With the belt stopped, open Grupetto and tap **Generate Report** in **Advanced
-settings → Diagnostics**. Wait for the Tread+ report and photograph the whole
+settings → Diagnostics**. On a diagnostic-only controller this page opens
+automatically, without asking for overlay, Bluetooth or background permissions.
+Wait for the Tread+ report and photograph the whole
 screen. **Copy details** includes the action names. Review the text before sharing.
 USB grants shown here apply only to Grupetto. Leave services and permissions
 unchanged. A silent controller at rest gives an inconclusive result.

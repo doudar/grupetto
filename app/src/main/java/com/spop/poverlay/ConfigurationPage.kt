@@ -91,7 +91,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val powerStatus by viewModel.powerMeterStatus.collectAsStateWithLifecycle()
     val equipmentState = viewModel.equipmentStatus.collectAsStateWithLifecycle()
     val equipment by equipmentState
-    val diagnosticsOnly = equipment?.controller?.diagnosticsOnly() == true
+    val diagnosticsOnly = viewModel.diagnosticsOnly
     val meter by viewModel.powerMeterDevice.collectAsStateWithLifecycle()
     val externalWatts by viewModel.powerMeterReading.collectAsStateWithLifecycle()
     val grupettoTable by viewModel.grupettoCalibrationState.collectAsStateWithLifecycle()
@@ -172,7 +172,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     val sections = listOfNotNull(
                         ("trainer" to "Trainer tuning").takeIf { bike.connected },
                         ("power" to "Power & calibration").takeUnless { diagnosticsOnly },
-                        "heart" to "Heart rate",
+                        ("heart" to "Heart rate").takeUnless { diagnosticsOnly },
                         ("connections" to "Connections").takeUnless { diagnosticsOnly },
                         "appearance" to "Appearance",
                         ("shifters" to "Shift buttons").takeIf { bike.connected },
