@@ -29,7 +29,7 @@ internal class BikeConnectionHistory {
 
     fun connected(provider: EquipmentProvider, protocol: BikeProtocol?, detail: String = "") {
         val source = when (detail) {
-            " · USB", " · SensorData" -> detail
+            " · USB", " · SensorData", " · MetricsService" -> detail
             else -> ""
         }
         add("${protocol?.label ?: provider.label} connected$source")

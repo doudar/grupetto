@@ -52,9 +52,9 @@ internal fun installedAfferFree(context: Context): AfferFreeEndpoint? =
 
 internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
     if (!AfferFree.isFresh(sample)) return null
-    val source = sample.getString(AfferFree.SOURCE)
-    val sensorData = source == AfferFree.SENSOR_DATA
-    if (source != AfferFree.USB && !(sensorData && machine == Machine.BIKE)) return null
+    val source = sample.getString(AfferFree.SOURCE) ?: return null
+    if (source != AfferFree.USB && (machine != Machine.BIKE ||
+            (source != AfferFree.SENSOR_DATA && source != AfferFree.METRICS_SERVICE))) return null
     val reported = sample.getString(AfferFree.MACHINE)
     if (machine == Machine.TREAD && reported == AfferFree.TREAD) {
         val mph = sample.getDouble(AfferFree.SPEED_MPH, Double.NaN)
@@ -72,8 +72,8 @@ internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
     if (!plus && (watts > 2000.0 || rpm > 199)) return null
     if (plus) return Reading(watts.toFloat(), rpm.toFloat(), level)
     // Keep the original sample time for pairing with pedals, including time spent in Binder's queue.
-    return Reading(watts.toFloat(), rpm.toFloat(), level, sensorData = sensorData,
-        adc = sample.getInt(AfferFree.ADC, -1).takeIf { it in 1..9999 },
+    return Reading(watts.toFloat(), rpm.toFloat(), level, source = source,
+        adc = sample.getInt(AfferFree.ADC, -1).takeIf { source != AfferFree.METRICS_SERVICE && it in 1..9999 },
         receivedMs = sample.getLong(AfferFree.RECEIVED_MS))
 }
 
@@ -104,13 +104,13 @@ internal class InstalledAfferFree(
     }.buffer(32, BufferOverflow.DROP_OLDEST)
 
     private var lastSequence = -1L
-    private var lastWasSensorData = false
+    private var lastWasInternal = false
     val events = packets.mapNotNull { sample ->
         if (sample == null) {
             // Standalone 0.3.0 retries SensorData on this subscription even without
             // MANAGES_AFFERNET. Starting another reader would race it for the same port.
             // Decide in callback order, after validating the preceding measurement.
-            if (!managesAffernet && !lastWasSensorData) throw IOException("AfferFree disconnected")
+            if (!managesAffernet && !lastWasInternal) throw IOException("AfferFree disconnected")
             // Repeated offline notices must not extend the no-reading deadline.
             if (received < 0) return@mapNotNull null
             received = -1L
@@ -120,7 +120,7 @@ internal class InstalledAfferFree(
         if (sequence <= lastSequence) return@mapNotNull null
         equipmentReading(machine, sample)?.also {
             lastSequence = sequence
-            lastWasSensorData = it.sensorData
+            lastWasInternal = it.source != AfferFree.USB
             received = sample.getLong(AfferFree.RECEIVED_MS)
         }
     }
@@ -154,7 +154,7 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
                 treadFrame(AfferFree.USB, tread.speed, tread.incline, tread.targetSpeed, tread.targetIncline,
                     tread.maxSpeed, tread.maxIncline, tread.rpm, tread.key, tread.person)
             } else {
-                bikeFrame(if (sample.sensorData) AfferFree.SENSOR_DATA else AfferFree.USB,
+                bikeFrame(sample.source,
                     watts, sample.rpm.roundToInt(), sample.actualResistance,
                     sample.resistance.takeIf { machine == Machine.PLUS }, sample.motorPosition,
                     sample.targetWatts, sample.adc)

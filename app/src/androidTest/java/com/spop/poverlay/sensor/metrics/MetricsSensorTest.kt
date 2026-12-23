@@ -4,7 +4,6 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Parcel
 import com.onepeloton.workoutservices.library.core.dto.metrics.MetricsUpdateSource
-import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -73,7 +72,7 @@ class MetricsSensorTest {
             sensor.send(update(201.5, 78.0, 41.0))
             assertEquals(201.5f, firstPower.await())
             val packet = frame.await()
-            assertEquals(NATIVE_SOURCE, packet.getString(AfferFree.SOURCE))
+            assertEquals(AfferFree.METRICS_SERVICE, packet.getString(AfferFree.SOURCE))
             assertEquals(AfferFree.BIKE, packet.getString(AfferFree.MACHINE))
             assertEquals(201.5, packet.getDouble(AfferFree.WATTS), 0.0)
             assertEquals(78, packet.getInt(AfferFree.RPM))

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
+import org.afferfree.client.AfferFree
 import org.afferfree.protocol.BikeSession
 import org.afferfree.protocol.Prism
 import org.afferfree.protocol.Titan
@@ -29,7 +30,7 @@ internal data class Waiting(
 internal data class Reading(
     val watts: Float = 0f, val rpm: Float = 0f, val resistance: Int = 0,
     val speedTenths: Int = 0, val inclineTenths: Int = 0,
-    val sensorData: Boolean = false,
+    val source: String = AfferFree.USB,
     val actualResistance: Int = resistance, val motorPosition: Int? = null,
     val targetWatts: Int? = null, val adc: Int? = null, val tread: TreadStatus? = null,
     val receivedMs: Long? = null,
@@ -149,7 +150,8 @@ internal class AfferFreeReader(
             liveSensorData = viaSensorData
             connected()
             emit(Reading(sample.powerRaw / 100f, sample.rpm.toFloat(), sample.resistance,
-                sensorData = viaSensorData, adc = sample.adc.takeIf { it >= 0 }))
+                source = if (viaSensorData) AfferFree.SENSOR_DATA else AfferFree.USB,
+                adc = sample.adc.takeIf { it >= 0 }))
             delay(V1.INTERVAL_MS.toLong())
         }
     }
