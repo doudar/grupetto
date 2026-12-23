@@ -37,20 +37,14 @@ internal fun isTreadModel(model: String): Boolean {
     return model.startsWith("PLTN-TTR01", ignoreCase = true)
 }
 
-/** `Settings.Global` key that `affernetservice` writes after USB VID/PID detection. */
-private const val PelotonPlatformSetting = "peloton_platform"
-
-/**
- * The machine discriminator: `Settings.Global["peloton_platform"]`, written by
- * `affernetservice` (`PlatformGlobal.java`) from the USB VID/PID of the attached
- * mainboard. Known values: `prism` (Tread), `titan` (Bike+), `caesar` (Row),
- * `aurora` (Tread+), `v1` (Bike Gen 1). Returns null when unset or unreadable.
- */
-fun readPelotonPlatform(context: Context): String? = try {
-    Settings.Global.getString(context.contentResolver, PelotonPlatformSetting)
-} catch (throwable: Throwable) {
-    Timber.w(throwable, "Unable to read %s", PelotonPlatformSetting)
-    null
+/** The variant distinguishes FlatIron from its Titan parent on Affernet 3.x. */
+fun readPelotonPlatform(context: Context): String? = Machine.readPlatform { key ->
+    try {
+        Settings.Global.getString(context.contentResolver, key)
+    } catch (e: RuntimeException) {
+        Timber.w(e, "Unable to read %s", key)
+        null
+    }
 }
 
 /**
@@ -65,9 +59,6 @@ fun readPelotonPlatform(context: Context): String? = try {
  * required so unrelated values that merely start with "prism" do not match.
  */
 fun isTreadPlatform(platform: String?): Boolean = Machine.platform(platform) == Machine.TREAD
-
-/** Tread+ has a separate service contract. Never route it through the Prism reader. */
-internal fun isAuroraPlatform(platform: String?): Boolean = Machine.platform(platform) == Machine.AURORA
 
 /**
  * All Peloton bikes start with model "PLTN-T". Treadmills and Rows share that tablet
@@ -93,9 +84,10 @@ const val GenericModelNumber = "Grupetto FTMS"
  * - With no platform, a non-Topaz Peloton tablet is the Gen 1 Bike (the same rule
  *   [com.spop.poverlay.sensor.selectSensor] uses); a Topaz tablet stays unknown.
  */
-fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: String?): String {
+fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: String?,
+                       controller: Machine? = null): String {
     if (!isRunningOnPeloton) return GenericModelNumber
-    when (Machine.platform(platform)) {
+    when (Machine.controller(platform, controller)) {
         Machine.AURORA -> return "Peloton Tread+"
         Machine.TREAD -> return "Peloton Tread"
         Machine.CAESAR -> return "Peloton Row"

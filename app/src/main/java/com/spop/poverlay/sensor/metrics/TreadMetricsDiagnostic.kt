@@ -6,8 +6,8 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.SystemClock
 import com.spop.poverlay.sensor.discovery.readBikeDescriptor
+import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.withBikeService
-import com.spop.poverlay.util.isAuroraPlatform
 import com.spop.poverlay.util.readPelotonPlatform
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -89,8 +89,7 @@ internal suspend fun observeTreadMetrics(service: IBinder): TreadMetricsResult {
 /** Only a deliberate report request on Aurora may subscribe. No workout or controller commands. */
 internal suspend fun diagnoseTreadMetrics(context: Context): TreadMetricsResult {
     val platform = readPelotonPlatform(context)
-    if (!isAuroraPlatform(platform) &&
-        !(platform.isNullOrBlank() && org.afferfree.attachedMachine(context) == org.afferfree.Machine.AURORA)) {
+    if (directMachine(platform) { org.afferfree.attachedMachine(context) } != org.afferfree.Machine.AURORA) {
         return TreadMetricsResult("Platform changed · skipped")
     }
     return try {

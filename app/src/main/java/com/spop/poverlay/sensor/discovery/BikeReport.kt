@@ -10,6 +10,7 @@ import com.spop.poverlay.BuildConfig
 import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
+import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.interfaces.installedAfferFree
 import com.spop.poverlay.sensor.metrics.WorkoutMetrics
 import com.spop.poverlay.sensor.metrics.TreadMetricsResult
@@ -236,12 +237,12 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         val mode = when {
             preview != null -> "Preview · $preview"
             state.useAfferFree -> "Prefer AfferFree"
-            state.selected != null && diagnostic == null && !flatiron -> "Manual · ${state.selected?.protocol?.label}"
+            state.selected != null && sensorSelection.acceptsBikeProfile -> "Manual · ${state.selected?.protocol?.label}"
             else -> "Automatic"
         }
         val scan = when {
             preview != null -> "Preview"
-            flatiron -> "Dedicated reader"
+            flatiron || sensorSelection == SensorSelection.Tread -> "Dedicated reader"
             state.scanning -> "In progress"
             state.useAfferFree || paused -> "Paused for reader"
             state.message.isEmpty() -> "Not run"
@@ -313,8 +314,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             add("USB ${usbSummary(treadPlus = true)}")
             if (action != null) {
                 val current = readPelotonPlatform(this@generateBikeReport)
-                val detected = if (current.isNullOrBlank()) attachedMachine(this@generateBikeReport)
-                    else Machine.platform(current)
+                val detected = directMachine(current) { attachedMachine(this@generateBikeReport) }
                 val observation = if (detected == diagnostic) runInterruptible {
                     ControllerProbe.inspect(this@generateBikeReport, diagnostic)
                 } else "Platform changed · skipped"

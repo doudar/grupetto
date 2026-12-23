@@ -43,7 +43,7 @@ class GrupettoApplication : Application() {
     }
     // Use one detection result for both Bluetooth and every overlay instance.
     internal val platform by lazy { readPelotonPlatform(this) }
-    private val directController by lazy {
+    internal val directController by lazy {
         directMachine(platform) {
             val usb = org.afferfree.attachedMachine(this)
             if (usb == Machine.NONE && org.afferfree.isOriginalBike(Build.MODEL)) Machine.BIKE else usb
@@ -52,7 +52,9 @@ class GrupettoApplication : Application() {
     val sensorSelection by lazy {
         selectSensorForCurrentDevice(platform, directController, bikeServiceDiscovery.useAfferFree)
     }
-    val bikeServiceDiscovery by lazy { com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this) }
+    val bikeServiceDiscovery by lazy {
+        com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this, controller = directController)
+    }
     internal var liveEquipment: LiveEquipment? = null
         private set
     internal val equipment get() = liveEquipment as? EquipmentSensorInterface
@@ -146,8 +148,7 @@ class GrupettoApplication : Application() {
         if (!forced && selection == SensorSelection.Dummy) return DummySensorInterface()
         val machine = directController
         return EquipmentSensorInterface(this, sensorScope, machine ?: Machine.NONE,
-            com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL,
-                titanAttached = machine == Machine.PLUS),
+            com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL, machine),
             native = selection.nativeReader(forced),
             allowV1Fallback = selection == SensorSelection.BikePlus && canProbeG700Bike(Build.MODEL, platform, machine),
             powerCalibration = grupettoCalibration,

@@ -51,8 +51,9 @@ fun selectSensorForDevice(
     if (!isRunningOnPeloton) return SensorSelection.Dummy
     // A generic FTDI adapter alone cannot identify a Bike. Dedicated product IDs can
     // identify a controller when the platform setting is missing.
-    val controller = if (platform.isNullOrBlank()) attached?.takeUnless { it == Machine.BIKE }
-        else Machine.platform(platform)
+    val controller = Machine.controller(platform, attached).takeUnless {
+        it == Machine.BIKE && Machine.platform(platform) != Machine.BIKE
+    }
     return when (controller) {
         Machine.AURORA -> SensorSelection.TreadPlus
         Machine.CAESAR -> SensorSelection.Caesar

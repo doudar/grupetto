@@ -2,6 +2,7 @@ package com.spop.poverlay.control
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.afferfree.Machine
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -11,11 +12,12 @@ import kotlin.math.roundToInt
  * the Bike+ the same way, so a tablet that isn't Peloton's can drive the built-in reader.
  */
 fun supportsBikeControl(isPeloton: Boolean, platform: String?, model: String = "",
-    titanAttached: Boolean = false): Boolean {
-    if (platform.isNullOrBlank() && titanAttached) return true
+                        controller: Machine? = null): Boolean {
+    if (com.spop.poverlay.sensor.discovery.knownNonBikePlatform(platform, controller)) return false
+    if (platform.isNullOrBlank() && controller == Machine.PLUS) return true
     if (!isPeloton) return false
     val machine = platform?.trim()?.lowercase()
-    if (machine == "v1" || com.spop.poverlay.sensor.discovery.knownNonBikePlatform(machine)) return false
+    if (machine == "v1") return false
     return machine == "titan" || com.spop.poverlay.util.isG700CrossTrainerModel(model)
 }
 

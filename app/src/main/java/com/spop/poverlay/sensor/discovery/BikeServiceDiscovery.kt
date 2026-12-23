@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.afferfree.Machine
 
 data class BikeDiscoveryState(
     val scanning: Boolean = false,
@@ -29,6 +30,7 @@ data class BikeDiscoveryState(
 class BikeServiceDiscovery internal constructor(
     private val context: Context,
     private val inventoryProvider: suspend () -> BikeServiceInventory = { collectBikeServiceInventory(context) },
+    private val controller: Machine? = null,
     private val probe: suspend (BikeServiceEndpoint) -> BikeProbeResult = { probeBikeEndpoint(context, it) },
 ) {
     private val store = BikeDiscoveryStore(context)
@@ -41,7 +43,7 @@ class BikeServiceDiscovery internal constructor(
     private val mutableState = MutableStateFlow(BikeDiscoveryState(
         reportAvailable = store.reportFile.isFile,
         saved = store.selected()?.takeUnless {
-            it.endpoint.packageName == "org.afferfree" || knownNonBikePlatform(readPelotonPlatform(context))
+            it.endpoint.packageName == "org.afferfree" || knownNonBikePlatform(readPelotonPlatform(context), controller)
         },
         useAfferFree = useAfferFree))
     val state = mutableState.asStateFlow()
@@ -59,7 +61,7 @@ class BikeServiceDiscovery internal constructor(
     }
 
     fun selectedProfile() = state.value.selected?.takeUnless {
-        knownNonBikePlatform(readPelotonPlatform(context))
+        knownNonBikePlatform(readPelotonPlatform(context), controller)
     }
 
     // A probe can start the service that just released the serial port. Finish unbinding
@@ -74,7 +76,7 @@ class BikeServiceDiscovery internal constructor(
     // Set the flag on the UI thread before launching so repeated visits cannot overlap.
     internal fun scan(sensor: SensorInterface? = null, status: StateFlow<EquipmentStatus?> = manualStatus) {
         if (useAfferFree || scansPaused || mutableState.value.scanning) return
-        if (status.value?.controller != null || knownNonBikePlatform(readPelotonPlatform(context))) return
+        if (status.value?.controller != null || knownNonBikePlatform(readPelotonPlatform(context), controller)) return
         mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…",
             serviceCount = 0, results = emptyList(), notes = emptyList())
         val snapshot = CompletableDeferred<BikeServiceInventory?>()
@@ -164,7 +166,7 @@ class BikeServiceDiscovery internal constructor(
     /** Only a successfully read endpoint from this scan can replace automatic selection. */
     fun select(result: BikeProbeResult): Boolean {
         if (useAfferFree || state.value.scanning || result !in state.value.results) return false
-        if (knownNonBikePlatform(readPelotonPlatform(context))) return false
+        if (knownNonBikePlatform(readPelotonPlatform(context), controller)) return false
         val profile = result.profile ?: return false
         if (!store.select(profile)) return false
         mutableState.value = state.value.copy(saved = profile)

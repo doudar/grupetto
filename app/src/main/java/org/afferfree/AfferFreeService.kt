@@ -77,14 +77,16 @@ private class EquipmentSource(private val context: Context, private val machine:
 
     private fun controller(): UsbDevice {
         if (machine.diagnosticsOnly()) throw IOException("Diagnostics only")
-        val platform = Machine.platform(readPelotonPlatform(context))
-        if (platform != Machine.NONE && platform != machine) throw IOException("Equipment changed. Restart Grupetto.")
         if (probe) throw IOException("Restart Grupetto to identify the USB controller.")
         val device = manager.controller() ?: throw IOException(when (machine) {
             Machine.BIKE -> "No Bike USB adapter or supported built-in Bike sensor found."
             else -> "No ${machine.label} USB controller found."
         })
-        if (device.machine() != machine) throw IOException("Expected a ${machine.label} USB controller.")
+        val usb = device.machine()
+        if (usb != machine) throw IOException("Expected a ${machine.label} USB controller.")
+        if (Machine.controller(readPelotonPlatform(context), usb) != machine) {
+            throw IOException("Equipment changed. Restart Grupetto.")
+        }
         return device
     }
 

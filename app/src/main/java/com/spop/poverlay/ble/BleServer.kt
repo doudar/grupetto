@@ -1945,7 +1945,7 @@ class BleServer(
         com.spop.poverlay.util.machineModelNumber(
             com.spop.poverlay.util.IsRunningOnPeloton,
             android.os.Build.MODEL ?: "",
-            platform
+            platform, (context as? GrupettoApplication)?.directController
         )
     }
 

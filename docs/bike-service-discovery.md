@@ -26,6 +26,16 @@ Neither check starts a workout. Live Aurora telemetry remains unverified.
 
 ## Other controllers
 
+Grupetto checks both `peloton_platform` and `peloton_platform_variant`. A
+`flatiron` variant under `titan` selects the read-only FlatIron reader. USB
+`317e:a00b` identifies FlatIron even when the variant is unavailable. If the
+platform is missing or `unknown`, a dedicated USB ID takes priority over the
+tablet model. Denied settings are handled independently.
+
+Standard Tread and FlatIron skip bike service scans and ignore saved bike
+profiles. Diagnostics still shows the current reader and lets you generate a
+report. The saved bike profile remains available when returning to a bike.
+
 | Platform | Dedicated USB | Reader |
 | --- | --- | --- |
 | `caesar` (Row) | `317e:a006` | Diagnostics for the 84-field `ICaesarInterface` callback, including power and stroke rate |

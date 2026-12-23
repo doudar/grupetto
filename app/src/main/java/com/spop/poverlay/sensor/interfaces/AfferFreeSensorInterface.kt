@@ -27,9 +27,13 @@ import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
 import org.afferfree.client.IMetricsListener
 
-/** The platform wins over any adapter, including previously granted generic FTDI devices. */
-internal fun directMachine(platform: String?, attached: () -> Machine?): Machine? =
-    if (platform.isNullOrBlank()) attached() else Machine.platform(platform)
+/** An unknown setting needs USB evidence. A plain Titan setting can also describe FlatIron. */
+internal fun directMachine(platform: String?, attached: () -> Machine?): Machine? {
+    val family = Machine.platform(platform)
+    if (family != Machine.NONE && family != Machine.PLUS) return family
+    val usb = attached() ?: return family.takeUnless { it == Machine.NONE }
+    return Machine.controller(platform, usb)
+}
 
 internal data class AfferFreeEndpoint(val intent: Intent, val managesAffernet: Boolean = false)
 

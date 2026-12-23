@@ -68,13 +68,28 @@ class BikeDiscoveryPanelTest {
         assertEquals(0, usb)
     }
 
-    private fun showPanel(width: Int = 992) {
+    @Test fun prismNeverShowsAPendingBikeScanOrOldBikeReport() {
+        state.value = BikeDiscoveryState(reportAvailable = true, results = listOf(native))
+        showPanel(tread = true)
+        for (prefer in listOf(false, true)) {
+            compose.runOnIdle { state.value = state.value.copy(useAfferFree = prefer) }
+            compose.onNodeWithText("Tread uses a dedicated reader", substring = true).assertExists()
+            compose.onNodeWithText("Checking installed services…").assertDoesNotExist()
+            compose.onNodeWithText("Scan details").assertDoesNotExist()
+            compose.onNodeWithText("Export report").assertDoesNotExist()
+            compose.onNodeWithText("Export last report").assertDoesNotExist()
+        }
+        assertEquals(0, scans)
+        assertEquals(0, cancels)
+    }
+
+    private fun showPanel(width: Int = 992, tread: Boolean = false) {
         compose.setContent {
             PTONOverlayTheme {
                 Surface(Modifier.widthIn(max = width.dp).heightIn(max = 390.dp), color = Color(0xFF19232F),
                     contentColor = Color.White) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (visible.value) BikeDiscoveryPanel(state, status, preview.value, false, changing.value,
+                        if (visible.value) BikeDiscoveryPanel(state, status, preview.value, tread, changing.value,
                             { choices += it }, { usb++ }, { scans++ }, { cancels++ }, { exports++ })
                     }
                 }

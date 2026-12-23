@@ -70,7 +70,8 @@ internal fun BikeDiscoveryPanel(
     val pausedFor = if (afferFree) "AfferFree" else status?.provider?.takeIf {
         it == EquipmentProvider.SensorData || it == EquipmentProvider.Metrics
     }?.label
-    val scansPaused = preview || pausedFor != null || controller == Machine.FLATIRON
+    val dedicatedReader = isTread || controller == Machine.FLATIRON
+    val scansPaused = preview || pausedFor != null || dedicatedReader
     var pending by remember(enabled, afferFree) { mutableStateOf<BikeServiceChoice?>(null) }
     var details by remember(state.scanning) { mutableStateOf(false) }
     val verified = remember(state.results) { state.results.filter { it.profile != null } }
@@ -106,7 +107,7 @@ internal fun BikeDiscoveryPanel(
                 }
             }
         }
-        if (!preview && state.useAfferFree && controller != Machine.FLATIRON) state.saved?.let { saved ->
+        if (!preview && state.useAfferFree && !dedicatedReader) state.saved?.let { saved ->
             ServiceRow("Saved service", "${saved.protocol.label}  ·  ${saved.endpoint.packageName}") {
                 OutlinedButton({ pending = BikeServiceChoice.RestoreSaved }, actionSize, enabled = enabled) {
                     Text("Restore saved service")
@@ -117,6 +118,7 @@ internal fun BikeDiscoveryPanel(
 
         val summary = when {
             preview -> "Exit model emulation to change services or scan."
+            isTread -> "Tread uses a dedicated reader. Bike service scans are disabled."
             controller == Machine.FLATIRON -> "FlatIron uses a dedicated reader. Bike service scans are disabled."
             pausedFor != null -> "Service scans are paused while $pausedFor is in use."
             else -> state.message.ifBlank { "Checking installed services…" }
@@ -124,7 +126,7 @@ internal fun BikeDiscoveryPanel(
         ServiceRow("Bike services", summary) {
             if (state.scanning) {
                 OutlinedButton(onCancel, actionSize) { Text("Cancel scan") }
-            } else if (state.reportAvailable) {
+            } else if (!dedicatedReader && state.reportAvailable) {
                 OutlinedButton(onExport, actionSize, enabled = !changing) {
                     Text(if (scansPaused) "Export last report" else "Export report")
                 }
@@ -145,7 +147,8 @@ internal fun BikeDiscoveryPanel(
             }
         }
 
-        val hasDetails = !state.scanning && (state.serviceCount > 0 || state.results.isNotEmpty() || state.notes.isNotEmpty())
+        val hasDetails = !dedicatedReader && !state.scanning &&
+            (state.serviceCount > 0 || state.results.isNotEmpty() || state.notes.isNotEmpty())
         Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (hasDetails) {

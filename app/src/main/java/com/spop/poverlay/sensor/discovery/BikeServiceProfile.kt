@@ -109,7 +109,7 @@ internal fun probeEndpoints(services: List<InstalledBikeService>): List<BikeServ
     .sortedByDescending { endpoint -> BikeProtocol.entries.any { it.action == endpoint.action } }
 
 /** Affernet can expose bike binders even on other machines; an interface name is not hardware identity. */
-internal fun knownNonBikePlatform(platform: String?): Boolean {
-    val type = Machine.platform(platform)
+internal fun knownNonBikePlatform(platform: String?, controller: Machine? = null): Boolean {
+    val type = Machine.controller(platform, controller)
     return type.diagnosticsOnly() || type == Machine.TREAD || type == Machine.FLATIRON
 }

@@ -2,6 +2,9 @@ package com.spop.poverlay.sensor
 
 import android.content.Context
 import android.provider.Settings
+import com.spop.poverlay.control.supportsBikeControl
+import com.spop.poverlay.sensor.interfaces.directMachine
+import com.spop.poverlay.util.machineModelNumber
 import com.spop.poverlay.util.readPelotonPlatform
 import io.mockk.every
 import io.mockk.mockk
@@ -18,6 +21,46 @@ import org.afferfree.Machine
  * model string alone must never select the tread path.
  */
 class DeviceSensorSelectionTest {
+    @Test fun stockTitanParentUsesFlatIronVariantEvenWithoutUsbAccess() {
+        val context = mockk<Context>(relaxed = true)
+        mockkStatic(Settings.Global::class)
+        try {
+            every { Settings.Global.getString(context.contentResolver, "peloton_platform") } returns "titan"
+            every { Settings.Global.getString(context.contentResolver, "peloton_platform_variant") } returns "flatiron"
+            val platform = readPelotonPlatform(context)
+            assertEquals("flatiron", platform)
+            val direct = directMachine(platform) { error("Variant already identifies FlatIron") }
+            assertEquals(Machine.FLATIRON, direct)
+            assertEquals(SensorSelection.FlatIron, selectSensorForDevice(true, "G700", platform, direct))
+            assertEquals(false, supportsBikeControl(true, platform, "G700", direct))
+            every { Settings.Global.getString(context.contentResolver, "peloton_platform_variant") } throws SecurityException()
+            assertEquals("titan", readPelotonPlatform(context))
+        } finally {
+            unmockkStatic(Settings.Global::class)
+        }
+    }
+
+    @Test fun dedicatedControllersOverrideUnknownAndPreventBikePlusControl() {
+        val cases = mapOf(0xa004 to SensorSelection.Tread, 0xa006 to SensorSelection.Caesar,
+            0xa007 to SensorSelection.V3, 0xa008 to SensorSelection.TreadPlus, 0xa00b to SensorSelection.FlatIron,
+            0xa00d to SensorSelection.Phoenix, 0xa00e to SensorSelection.Tread, 0xc008 to SensorSelection.Unsupported)
+        for ((pid, expected) in cases) {
+            for (setting in listOf(null, " Unknown ", "other")) {
+                val direct = directMachine(setting) { Machine.usb(0x317e, pid) }
+                val selection = selectSensorForDevice(true, "G700", setting, direct)
+                assertEquals(expected, selection)
+                assertEquals(false, selection.acceptsBikeProfile)
+                assertEquals(false, supportsBikeControl(true, setting, "G700", direct))
+                if (expected.diagnostic != null) assertEquals(expected, selection.nativeReader(true))
+            }
+        }
+        val flat = directMachine("titan") { Machine.usb(0x317e, 0xa00b) }
+        assertEquals(SensorSelection.FlatIron, selectSensorForDevice(true, "G700", "titan", flat))
+        assertEquals("Peloton FlatIron", machineModelNumber(true, "G700", "titan", flat))
+        assertEquals(false, supportsBikeControl(true, "titan", "G700", flat))
+        assertEquals(true, supportsBikeControl(true, "titan", "G700", Machine.PLUS))
+    }
+
     @Test fun auroraOverridesSharedTabletsInBothReaderModes() {
         for (model in listOf("g700", "PLTN-ATR01", "PLTN-TTR01", "unknown")) {
             for (platform in listOf("aurora", " AURORA ", "Aurora-refresh")) {
@@ -126,6 +169,9 @@ class DeviceSensorSelectionTest {
             every {
                 Settings.Global.getString(context.contentResolver, "peloton_platform")
             } throws SecurityException("Platform setting unavailable")
+            every {
+                Settings.Global.getString(context.contentResolver, "peloton_platform_variant")
+            } throws SecurityException("Variant setting unavailable")
 
             val platform = readPelotonPlatform(context)
             assertNull(platform)

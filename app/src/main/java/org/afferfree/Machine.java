@@ -20,6 +20,45 @@ public enum Machine {
 
     public boolean ftdi() { return this == BIKE || this == FLATIRON; }
 
+    public static final String PLATFORM = "peloton_platform";
+    public static final String VARIANT = "peloton_platform_variant";
+
+    public interface SettingsReader { String get(String key); }
+
+    // Each key may be restricted independently. A denied read must not block dedicated hardware.
+    private static String setting(SettingsReader reader, String key) {
+        try {
+            return reader.get(key);
+        } catch (SecurityException denied) {
+            return null;
+        }
+    }
+
+    /** Affernet 3.x writes the parent family and the specific controller to different keys. */
+    public static String readPlatform(SettingsReader reader) {
+        String name = setting(reader, PLATFORM);
+        String variant = setting(reader, VARIANT);
+        Machine family = platform(name);
+        Machine specific = platform(variant);
+        if (specific == NONE || family.diagnosticsOnly()) return name;
+        if (family == NONE || family == specific || (family == PLUS && specific == FLATIRON)
+                || specific.diagnosticsOnly()) return variant;
+        // A stale or unrelated variant cannot turn a known controller into a different bike.
+        return name;
+    }
+
+    /** Only dedicated products can refine an unknown platform or distinguish FlatIron from Titan. */
+    public static Machine controller(String name, Machine attached) {
+        Machine family = platform(name);
+        if (family.diagnosticsOnly() || attached == null || attached == NONE) return family;
+        if (attached == BIKE) {
+            return name == null || name.trim().isEmpty() ? BIKE : family;
+        }
+        if (family == NONE || family == attached || attached.diagnosticsOnly()) return attached;
+        if (family == PLUS && attached == FLATIRON) return FLATIRON;
+        return UNSUPPORTED;
+    }
+
     public static Machine platform(String name) {
         if (name == null) return NONE;
         String value = name.trim().toLowerCase(Locale.ROOT);

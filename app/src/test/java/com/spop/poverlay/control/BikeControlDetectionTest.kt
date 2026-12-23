@@ -9,7 +9,8 @@ import org.junit.runners.Parameterized
 class BikeControlDetectionTest(private val peloton: Boolean, private val platform: String?,
     private val model: String, private val titan: Boolean, private val expected: Boolean) {
     @Test fun motorCapabilityIsIndependentOfTabletSensorRouting() {
-        assertEquals(expected, supportsBikeControl(peloton, platform, model, titan))
+        val controller = if (titan) org.afferfree.Machine.PLUS else null
+        assertEquals(expected, supportsBikeControl(peloton, platform, model, controller))
     }
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "{0} {1} {2} titan={3} -> {4}")
