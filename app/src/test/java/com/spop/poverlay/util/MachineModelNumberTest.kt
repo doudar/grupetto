@@ -19,6 +19,10 @@ class MachineModelNumberTest {
         assertEquals("Peloton Tread", name("PLTN-TTR01", "prism"))
         assertEquals("Peloton Tread", name("PLTN-TTR01-2", "prism-l"))
         assertEquals("Peloton Tread+", name("PLTN-TTR01", "aurora"))
+        assertEquals("Peloton Tread+", name("g700", "aurora"))
+        assertEquals("Peloton Tread+", name("PLTN-ATR01", " AURORA-refresh "))
+        assertEquals("Peloton Tread", name("g700", "Prism-L"))
+        assertEquals(GenericModelNumber, name("g700", "aurora", onPeloton = false))
     }
 
     @Test

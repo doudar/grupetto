@@ -16,7 +16,7 @@ import org.afferfree.client.AfferFree
 private const val CALLBACK = "com.onepeloton.workoutservices.metrics.IMetricsServiceCallback"
 
 @Suppress("DEPRECATION")
-private fun Any?.field(key: String): Any? = when (this) {
+internal fun Any?.field(key: String): Any? = when (this) {
     is Map<*, *> -> this[key]
     is Bundle -> get(key)
     else -> null
@@ -40,13 +40,12 @@ internal class MetricsSensor : EquipmentReader() {
     @Volatile var waitingReason = "No callbacks"
         private set
 
-    private val listener = Callback(this)
-    val callback: IBinder get() = listener
-    fun detach() { listener.sensor = null }
+    val callback = MetricsCallback(::update)
+    fun detach() = callback.detach()
 
     private fun update(data: Parcel) {
         val sample = try {
-            val event = if (data.readInt() != 0) data.readBundle(javaClass.classLoader) else null
+            val event = data.metricsEvent()
             val type = event.field("metrics_callback_type_name")
             val metrics = event.field("metrics_bike_map")
             if ((type != null && type != "METRICS") || metrics == null) {
@@ -67,16 +66,20 @@ internal class MetricsSensor : EquipmentReader() {
             bikeFrame(AfferFree.METRICS_SERVICE, sample.watts, sample.rpm.roundToInt(), sample.resistance.roundToInt())
         }
     }
+}
 
-    private class Callback(@Volatile var sensor: MetricsSensor?) : Binder() {
-        init { attachInterface(null, CALLBACK) }
+internal fun Parcel.metricsEvent(): Bundle? =
+    if (readInt() != 0) readBundle(MetricsCallback::class.java.classLoader) else null
 
-        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code != FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags)
-            data.enforceInterface(CALLBACK)
-            sensor?.update(data)
-            reply?.writeNoException()
-            return true
-        }
+internal class MetricsCallback(@Volatile private var receive: ((Parcel) -> Unit)?) : Binder() {
+    init { attachInterface(null, CALLBACK) }
+    fun detach() { receive = null }
+
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        if (code != IBinder.FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags)
+        data.enforceInterface(CALLBACK)
+        receive?.invoke(data)
+        reply?.writeNoException()
+        return true
     }
 }

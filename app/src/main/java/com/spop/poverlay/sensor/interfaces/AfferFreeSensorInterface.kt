@@ -28,7 +28,7 @@ import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
 import org.afferfree.client.IMetricsListener
 
-/** A shared tablet model alone cannot distinguish a Bike+ from a Tread or Row. */
+/** Only verified direct readers. Aurora stays NONE, even with a previously granted FTDI adapter. */
 internal fun directMachine(platform: String?, attached: () -> Machine?): Machine? {
     val value = platform?.trim()?.lowercase()
     return when {

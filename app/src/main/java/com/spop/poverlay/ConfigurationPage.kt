@@ -836,6 +836,10 @@ private fun BasicSettings(
 @Composable
 internal fun EquipmentCheck(modifier: Modifier, status: EquipmentStatus?, isTread: Boolean, hasReadings: Boolean,
     ergReady: Boolean, onRequestUsb: () -> Unit) {
+    if (status == EquipmentStatus.TreadPlus) {
+        StatusCheck(modifier, false, "Tread+ detected", "Waiting for verified readings · See Diagnostics")
+        return
+    }
     if (status?.needsBikePlusUsb == true) {
         StatusCheck(modifier, false, "Request USB access",
             "Tap to let Grupetto read your Bike+ sensors", onRequestUsb)

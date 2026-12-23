@@ -15,8 +15,7 @@ fun supportsBikeControl(isPeloton: Boolean, platform: String?, model: String = "
     if (platform.isNullOrBlank() && titanAttached) return true
     if (!isPeloton) return false
     val machine = platform?.trim()?.lowercase()
-    if (machine == "caesar" || machine == "aurora" || machine == "v1" ||
-        com.spop.poverlay.util.isTreadPlatform(machine)) return false
+    if (machine == "v1" || com.spop.poverlay.sensor.discovery.knownNonBikePlatform(machine)) return false
     return machine == "titan" || com.spop.poverlay.util.isG700CrossTrainerModel(model)
 }
 

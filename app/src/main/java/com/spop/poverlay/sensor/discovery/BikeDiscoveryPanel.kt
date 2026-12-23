@@ -40,6 +40,20 @@ internal fun BikeDiscoveryPanel(
     val state by discovery
     val status by equipment
     val enabled = !preview && !changing && !state.scanning
+    if (!preview && status == EquipmentStatus.TreadPlus) {
+        Text(EquipmentStatus.TreadPlus.message, fontWeight = FontWeight.Bold)
+        Text("Grupetto has no verified Aurora reader yet. Leave the belt stopped and USB permissions unchanged.")
+        Text("Generate Report checks available services and listens to MetricsService for three seconds. " +
+            "It records field types only and never starts a workout.")
+        if (state.useAfferFree) {
+            Detail("Prefer AfferFree is saved. Both selections use the same read-only check on Tread+.")
+            var confirm by remember { mutableStateOf(false) }
+            OutlinedButton({ confirm = true }, actionSize, enabled = enabled) { Text("Use automatic") }
+            if (confirm) ConfirmServiceChange(BikeServiceChoice.Automatic, state.saved, onCancel = { confirm = false },
+                aurora = true) { confirm = false; onChoose(BikeServiceChoice.Automatic) }
+        }
+        return
+    }
     val afferFree = state.useAfferFree || status?.provider?.afferFree == true
     val pausedFor = if (afferFree) "AfferFree" else status?.provider?.takeIf {
         it == EquipmentProvider.SensorData || it == EquipmentProvider.Metrics
@@ -248,7 +262,7 @@ private fun ScanDetails(state: BikeDiscoveryState) {
 
 @Composable
 private fun ConfirmServiceChange(
-    choice: BikeServiceChoice, saved: BikeServiceProfile?, onCancel: () -> Unit, onConfirm: () -> Unit,
+    choice: BikeServiceChoice, saved: BikeServiceProfile?, onCancel: () -> Unit, aurora: Boolean = false, onConfirm: () -> Unit,
 ) {
     val profile = when (choice) {
         is BikeServiceChoice.Verified -> choice.result.profile
@@ -266,7 +280,8 @@ private fun ConfirmServiceChange(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (choice) {
-                    BikeServiceChoice.Automatic -> Text(if (saved == null) "Grupetto will try Peloton’s services first."
+                    BikeServiceChoice.Automatic -> Text(if (aurora) "Grupetto will clear your saved reader preference. Aurora diagnostics will stay available."
+                        else if (saved == null) "Grupetto will try Peloton’s services first."
                         else "Grupetto will forget your saved service and try Peloton’s services first.")
                     BikeServiceChoice.AfferFree -> Text("Grupetto will try installed AfferFree, then the built-in version. On the original Bike, it may stop Affernet if sensor readings time out.")
                     else -> {

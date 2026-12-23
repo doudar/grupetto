@@ -73,6 +73,10 @@ internal data class EquipmentStatus(
     val profile: BikeServiceProfile? = null,
 ) {
     val needsBikePlusUsb get() = provider == EquipmentProvider.BuiltIn && usbPermissionFor == Machine.PLUS
+
+    companion object {
+        val TreadPlus = EquipmentStatus("Tread+ detected · Waiting for verified readings")
+    }
 }
 
 /** One serial owner across settings, the overlay, recording and transmitters. Each attempt owns
@@ -100,10 +104,11 @@ internal class EquipmentSensorInterface(
         (native == SensorSelection.BikePlus || native == null)
     private val readerMachine = if (probeV1) Machine.BIKE else machine
     private val nativeCalibration = native == SensorSelection.BikeV1 && !IsG700CrossTrainer
-    override val deviceType = if (machine == Machine.TREAD || native == SensorSelection.Tread)
+    private val aurora = native == SensorSelection.TreadPlus
+    override val deviceType = if (aurora || machine == Machine.TREAD || native == SensorSelection.Tread)
         DeviceType.Tread else DeviceType.Bike
     private val diagnostics = BikeServiceDiagnostics(context)
-    private val idle = EquipmentStatus("Waiting for equipment")
+    private val idle = if (aurora) EquipmentStatus.TreadPlus else EquipmentStatus("Waiting for equipment")
     private val mutableStatus = MutableStateFlow(idle)
     val status = mutableStatus.asStateFlow()
     @Volatile internal var metricsResult = "Not tried"
@@ -112,7 +117,7 @@ internal class EquipmentSensorInterface(
         private set
     @Volatile private var local: AfferFreeService.LocalBinder? = null
     @Volatile private var writer: ((Int) -> Boolean)? = null
-    override val bikeControl = if (controlSupported && (machine == Machine.PLUS || native == SensorSelection.BikePlus))
+    override val bikeControl = if (!aurora && controlSupported && (machine == Machine.PLUS || native == SensorSelection.BikePlus))
         configuredBikeControl(context) { writer?.invoke(it) == true } else null
 
     // A G700 can try the native Bike+ interface on an unidentified board. Only the
@@ -327,6 +332,8 @@ internal class EquipmentSensorInterface(
         }
 
         suspend fun connect() {
+            // No verified Aurora reader yet. Leave stock services and USB alone in both modes.
+            if (aurora) return
             metricsResult = "Not tried"
             when (native) {
                 SensorSelection.BikePlus -> attempt(EquipmentProvider.Affernet, protocol = BikeProtocol.AffernetBikePlus) {

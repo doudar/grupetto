@@ -19,7 +19,13 @@ Tread (`prism` or a `prism-` variant). The tablet model alone is not sufficient.
 On a detected Tread, both overlay sizes show speed and incline, with speed selected
 for the graph by default. Bike power, cadence, resistance, and cycling calorie
 estimates remain on the bike display. Missing or unknown platform values retain
-the existing bike behavior. Tread+ is not included in this support.
+the existing bike behavior.
+
+**Tread+ (Aurora) has diagnostics only.** Grupetto recognizes the treadmill even
+on a shared G700 with **Prefer AfferFree** selected. Speed, incline and controls
+remain unavailable. With the belt stopped, open **Advanced settings → Diagnostics →
+Generate Report** and photograph the [Tread+ report](docs/bike-service-discovery.md#tread-aurora).
+Leave USB permissions, Peloton services and reader selection unchanged.
 
 The Tread connection reads telemetry only; it does not control belt speed or incline.
 

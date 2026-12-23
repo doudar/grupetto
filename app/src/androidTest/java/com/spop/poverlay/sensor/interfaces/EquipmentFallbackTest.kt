@@ -451,15 +451,37 @@ class EquipmentFallbackTest {
             fixture.calls.toList())
     }
 
-    private fun Fixture.sharedTablet(owner: Job, model: String, platform: String?, usb: Machine?) =
+    private fun Fixture.sharedTablet(owner: Job, model: String, platform: String?, usb: Machine?, preferAfferFree: Boolean = false) =
         directMachine(platform) { usb }.let { machine ->
             EquipmentSensorInterface(this, CoroutineScope(owner), machine ?: Machine.NONE,
                 supportsBikeControl(true, platform, model, titanAttached = machine == Machine.PLUS),
-                native = selectSensorForDevice(true, model, platform),
+                native = selectSensorForDevice(true, model, platform).nativeReader(preferAfferFree),
                 allowV1Fallback = org.afferfree.canProbeG700Bike(model, platform, machine),
                 discover = { emptyList() }, installed = { AfferFreeEndpoint(AfferFree.intent()) },
                 metricsAvailable = { false })
         }
+
+    @Test fun g700AuroraNeverOpensOrStopsServicesEvenWithAnAdapterOrSavedPreference() = runBlocking {
+        val fixture = Fixture()
+        val owner = SupervisorJob()
+        try {
+            for (prefer in listOf(false, true)) {
+                for (usb in listOf(Machine.NONE, Machine.BIKE, Machine.TREAD, Machine.PLUS)) {
+                    val sensor = fixture.sharedTablet(owner, "g700", "aurora", usb, prefer)
+                    assertEquals(DeviceType.Tread, sensor.deviceType)
+                    assertNull(sensor.bikeControl)
+                    assertNull(sensor.antPlusTrainer)
+                    assertFalse(sensor.probeV1)
+                    assertNull(withTimeoutOrNull(100) { sensor.speed.first() })
+                    assertEquals(EquipmentStatus.TreadPlus, sensor.status.value)
+                    sensor.requestUsbAccess(automatic = true)
+                }
+            }
+            assertTrue(fixture.calls.toString(), fixture.calls.isEmpty())
+        } finally {
+            owner.cancelAndJoin()
+        }
+    }
 
     @Test fun g700TitanEnablesAntTrainerOnAffernetAndInstalledUsb() = runBlocking {
         for (native in listOf(true, false)) {

@@ -1,5 +1,28 @@
 # Permanent bike service discovery
 
+## Tread+ (Aurora)
+
+On Peloton tablets, `aurora` and `aurora-` variants select Tread+ before any
+G700 or Bike+ fallback. Automatic and Prefer AfferFree both leave the controller
+and stock readers alone. The preference stays saved unless you choose **Use automatic**.
+The regular Tread uses Prism and keeps its existing reader.
+
+With the belt stopped, leave your setup unchanged and open **Advanced settings →
+Diagnostics → Generate Report**. Wait for the Tread+ report and photograph the
+whole screen. **Copy details** includes the action names. USB grants apply only
+to Grupetto. A visible `IAuroraInterface` or `ITreadInterface` tells us what
+Affernet advertises. Neither action is bound during this check.
+
+Generating the Tread+ report requests a single three-second listener on the
+existing MetricsService stream when accessible. It records callback counts,
+whether `metrics_tread_map` appeared and the types and recognized units of
+`speed.current` and `incline.current` from one update. The age is time since
+Grupetto received that update. The report discards values and never starts a
+workout. Silence while stationary is inconclusive. No ride, USB grant or
+service change is needed. Live Aurora telemetry remains unverified.
+
+## Bike reader selection
+
 Open **Advanced settings → Diagnostics**. **Current service** shows the
 reader, its connection status and how it was selected. With automatic
 selection, the original Bike tries these sources in order.
@@ -76,7 +99,7 @@ binding means Android found the service but returned no binder. The MetricsServi
 row shows the last connection result, permission grant and workout service version,
 even after a fallback. **No bike data** means the service sent callbacks without
 a Bike update. **Invalid bike data** means a reading was incomplete or out of range.
-Generating a report does not start a new connection or ask for USB access.
+Generating a Bike report leaves existing connections and USB access unchanged.
 
 **Copy details** puts a text version on the clipboard, including additional
 service rows and older events that did not fit in the photo. Nothing is sent
@@ -106,7 +129,7 @@ If you dismissed the prompt or started with the overlay alone, tap
 
 For other equipment, use **Request USB access** in Diagnostics when prompted.
 Grant access only to your equipment or its dedicated adapter. A permitted
-adapter takes priority when the reader opens. Tread+ and Row are unsupported.
+adapter takes priority when the reader opens. Tread+ has diagnostics only. Row is unsupported.
 Disconnecting disarms trainer control. Reconnecting never replays a target.
 
 ### Releasing Affernet

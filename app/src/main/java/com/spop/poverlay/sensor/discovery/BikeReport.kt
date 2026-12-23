@@ -8,11 +8,15 @@ import android.os.Build
 import android.os.UserManager
 import com.spop.poverlay.BuildConfig
 import com.spop.poverlay.GrupettoApplication
+import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.interfaces.installedAfferFree
 import com.spop.poverlay.sensor.metrics.WorkoutMetrics
+import com.spop.poverlay.sensor.metrics.TreadMetricsResult
+import com.spop.poverlay.sensor.metrics.diagnoseTreadMetrics
 import com.spop.poverlay.sensor.recentBikeMessages
 import com.spop.poverlay.sensor.safeBikeReason
+import com.spop.poverlay.sensor.tread.SERVICE_ACTION as PRISM_ACTION
 import com.spop.poverlay.sensor.v1new.V1BikeService
 import com.spop.poverlay.sensor.v1new.V1ServiceCandidate
 import com.spop.poverlay.sensor.v1new.discoverV1BikeServices
@@ -39,16 +43,19 @@ internal data class BikeReport(
     val services: List<String>,
     val messages: List<String>,
     val details: String,
+    val treadPlus: Boolean = false,
 ) {
+    val machine get() = if (treadPlus) "Tread+" else "Bike"
+    val logTitle get() = if (treadPlus) "Read-only checks" else "Recent sensor log"
     val version get() = "Grupetto ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.BUILD_TYPE}"
 
     fun text() = buildString {
         appendLine("$version · $time")
         appendLine(status)
         for ((label, value) in device + checks) appendLine("$label: $value")
-        appendLine("Bike services")
+        appendLine("$machine services")
         services.forEach { appendLine(it) }
-        appendLine("Recent sensor log")
+        appendLine(logTitle)
         messages.forEach { appendLine(it) }
         append(details)
     }
@@ -56,6 +63,7 @@ internal data class BikeReport(
 
 private const val SENSOR_PACKAGE = "com.peloton.service.SensorData"
 private const val AFFERNET_PACKAGE = "com.onepeloton.affernetservice"
+private const val AURORA_ACTION = "$AFFERNET_PACKAGE.IAuroraInterface"
 private const val STANDALONE = "org.afferfree"
 private val bikeNames = Regex("affernet|afferfree|sensor|metric|bike|cycling|cadence|workout|serial|titan|prism", RegexOption.IGNORE_CASE)
 private val invalidChars = Regex("[^a-zA-Z0-9_.$/: +-]")
@@ -89,10 +97,10 @@ internal fun reportServices(inventory: BikeServiceInventory, state: BikeDiscover
     }.thenByDescending { it.accessible }.thenBy { it.component })
 }
 
-internal fun InstalledBikeService.reportLine(): String {
+internal fun InstalledBikeService.reportLine(treadPlus: Boolean = false): String {
     val name = className.substringAfterLast('.').identifier()
     val pkg = packageName.removePrefix("com.onepeloton.").removePrefix("com.peloton.").identifier()
-    val labels = contracts().map {
+    val labels = if (treadPlus) emptyList() else contracts().map {
         when (it) {
             BikeProtocol.AffernetV1 -> "V1"
             BikeProtocol.AffernetBikePlus -> "Bike+"
@@ -146,11 +154,15 @@ private fun Context.pelotonHome() = checked {
     if (pkg != null && pkg.pelotonPackage()) "${pkg.identifier()} · ${version(pkg)}" else "not detected"
 }
 
-private fun Context.usbSummary() = checked {
+private fun Context.usbSummary(treadPlus: Boolean = false) = checked {
     val usb = getSystemService(Context.USB_SERVICE) as? UsbManager ?: return@checked "host unavailable"
     usb.deviceList.values.sortedBy { Machine.usb(it.vendorId, it.productId) == Machine.NONE }.joinToString(", ") {
         val type = Machine.usb(it.vendorId, it.productId)
-        val prefix = if (type == Machine.NONE) "" else "${type.label} "
+        val prefix = when {
+            treadPlus && it.vendorId == 0x0403 -> "FTDI "
+            treadPlus || type == Machine.NONE -> ""
+            else -> "${type.label} "
+        }
         val id = "%04X:%04X".format(Locale.US, it.vendorId, it.productId)
         "$prefix$id ${if (usb.hasPermission(it)) "granted" else "no grant"}"
     }.ifEmpty { "No devices detected" }
@@ -158,6 +170,49 @@ private fun Context.usbSummary() = checked {
 
 private fun Context.grant(permission: String) = checked {
     (packageManager.checkPermission(permission, packageName) == PackageManager.PERMISSION_GRANTED).yn()
+}
+
+/** Only the stock package can supply evidence for these two independent interfaces. */
+internal fun treadServiceChecks(
+    inventory: BikeServiceInventory?,
+    metrics: TreadMetricsResult,
+    resolve: (String) -> String? = { null },
+): List<Pair<String, String>> {
+    val stock = inventory?.services.orEmpty().filter { it.packageName == AFFERNET_PACKAGE }
+    val unknown = stock.isEmpty() || inventory?.notes?.any {
+        it.startsWith("Manifest actions unavailable for $AFFERNET_PACKAGE:") ||
+            it.startsWith("Installed-service inventory capped")
+    } == true
+    fun visibility(action: String): String {
+        val matches = stock.filter { it.actions.any { filter -> filter.name == action } }
+        return when {
+            matches.any { it.accessible } -> "visible · accessible"
+            matches.isNotEmpty() -> "visible · blocked"
+            unknown -> resolve(action) ?: "unknown"
+            else -> "not seen"
+        }
+    }
+    return listOf(
+        "IAuroraInterface" to visibility(AURORA_ACTION),
+        "ITreadInterface" to visibility(PRISM_ACTION),
+        "Observation" to metrics.outcome,
+        "Tread map" to if (metrics.fields == null) "not observed" else "metrics_tread_map",
+        "speed.current" to (metrics.fields?.speed ?: "—"),
+        "incline.current" to (metrics.fields?.incline ?: "—"),
+    )
+}
+
+/** Package-scoped fallback when the full inventory timed out or the stock manifest was unreadable. */
+private fun Context.resolveTreadAction(action: String): String? {
+    val info = try {
+        packageManager.resolveService(Intent(action).setPackage(AFFERNET_PACKAGE), 0)?.serviceInfo
+    } catch (_: SecurityException) {
+        null
+    } ?: return null
+    if (info.packageName != AFFERNET_PACKAGE) return null
+    val allowed = info.enabled && info.exported && (info.permission == null ||
+        packageManager.checkPermission(info.permission, packageName) == PackageManager.PERMISSION_GRANTED)
+    return if (allowed) "resolved · accessible" else "resolved · blocked"
 }
 
 internal suspend fun GrupettoApplication.generateBikeReport(
@@ -168,9 +223,14 @@ internal suspend fun GrupettoApplication.generateBikeReport(
     val metricsResult = equipment?.metricsResult ?: "Not tried"
     val now = Date()
     return withContext(Dispatchers.IO) {
-        val messages = recentBikeMessages()
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)
         val preview = emulatedModel?.label
+        val aurora = preview == null && sensorSelection == SensorSelection.TreadPlus
+        val messages = if (aurora) listOf(
+            "USB ${usbSummary(treadPlus = true)}",
+            "Metrics Field types and known units come from a single update. Values are discarded.",
+            "Reader No verified Aurora reader yet. Keep the belt stopped and USB permissions unchanged.",
+        ) else recentBikeMessages()
         val mode = when {
             preview != null -> "Preview · $preview"
             state.useAfferFree -> "Prefer AfferFree"
@@ -202,16 +262,20 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             "Build" to listOf(Build.ID, Build.VERSION.INCREMENTAL, Build.DISPLAY).distinct().joinToString(" · "),
             "Peloton UI" to pelotonHome(),
             "Platform" to platformText,
-            "Detection" to (sensorSelection.name + if (equipment?.probeV1 == true) " · V1 probe" else ""),
+            "Detection" to if (aurora) "Tread+ · Aurora" else sensorSelection.name + if (equipment?.probeV1 == true) " · V1 probe" else "",
             "Selection" to mode,
             "Readings" to if (status?.connected == true || preview != null) readings else "No verified readings",
+        ) + if (aurora) listOf(
+            "Reader" to "Diagnostics only",
+            "USB access" to "Grupetto grants shown below",
+        ) else listOf(
             "USB" to usbSummary(),
             "Access" to "Sensor ${grant("onepeloton.permission.ACCESS_SENSOR_SERVICE")} · AfferFree ${grant("org.afferfree.permission.BIKE")}",
             "Scan" to if (state.results.isEmpty()) scan else "$scan · ${state.results.count { it.profile != null }}/${state.results.size} verified",
         )
         fun lookup(probe: Boolean) = checked { sensorDataAvailable(this@generateBikeReport, probe)?.yn() ?: "n/a" }
         var matches = emptyList<V1ServiceCandidate>()
-        val candidates = checked {
+        val candidates = if (aurora) "" else checked {
             matches = discoverV1BikeServices(this@generateBikeReport).filterNot { it.packageName == "$packageName.test" }
             val available = selectV1BikeServices(matches)
             val v1 = available.count { it.protocol == V1BikeService.Affernet }
@@ -229,21 +293,30 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             failure = e.javaClass.simpleName
             null
         }
-        val services = inventory?.let { reportServices(it, state) }.orEmpty()
+        val services = if (aurora) inventory?.services.orEmpty().filter {
+            it.packageName == AFFERNET_PACKAGE || it.isWorkoutMetrics() || it.packageName == STANDALONE
+        }.sortedByDescending { it.actions.any { action -> action.name == AURORA_ACTION || action.name == PRISM_ACTION } }
+        else inventory?.let { reportServices(it, state) }.orEmpty()
         val limited = inventory?.notes?.any {
             it.startsWith("Package visibility") || it.startsWith("Installed-service inventory capped")
         } == true
-        val checks = listOf(
+        val checks = if (aurora) listOf(
+            "Affernet" to version(AFFERNET_PACKAGE),
+            "MetricsService" to "${version(WorkoutMetrics.PACKAGE_NAME)} · grant ${grant(WorkoutMetrics.PERMISSION)}",
+            "AfferFree app" to "${version(STANDALONE)} · $standalone",
+        ) + treadServiceChecks(inventory, diagnoseTreadMetrics(this@generateBikeReport), ::resolveTreadAction) else listOf(
             "SensorData" to "${version(SENSOR_PACKAGE)} · component ${lookup(false)} · BIKE filter ${lookup(true)}",
             "Affernet" to "${version(AFFERNET_PACKAGE)} · eligible readers $candidates",
             "MetricsService" to "$metricsResult · grant ${grant(WorkoutMetrics.PERMISSION)} · ${version(WorkoutMetrics.PACKAGE_NAME)}",
             "AfferFree app" to "${version(STANDALONE)} · $standalone",
+        )
+        val inventoryCheck = listOf(
             "Inventory" to if (inventory == null) "Unavailable ($failure)" else
                 "${services.size} related / ${inventory.services.size} ${if (limited) "limited" else "total"} · " +
                     "DUMP ${grant("android.permission.DUMP")} · READ_LOGS ${grant("android.permission.READ_LOGS")}",
         )
         // A failed full package listing must not hide providers Android resolved by intent.
-        val rows = services.take(100).map { it.reportLine() }.ifEmpty {
+        val rows = services.take(100).map { it.reportLine(aurora) }.ifEmpty {
             matches.take(100).map {
                 "${it.component.identifier()} · ${it.protocol} · ${if (it.accessible) "accessible" else "blocked"}"
             }
@@ -258,7 +331,10 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             }
             for (service in services.take(100)) {
                 appendLine("${service.component.identifier()} · permission ${service.permission?.identifier() ?: "none"}")
-                for (action in service.actions.take(12)) {
+                val actions = if (aurora) service.actions.sortedByDescending {
+                    it.name == AURORA_ACTION || it.name == PRISM_ACTION
+                } else service.actions
+                for (action in actions.take(12)) {
                     appendLine("  ${action.name.identifier()} ${action.categories.take(8).joinToString { it.identifier() }}")
                 }
                 if (length > 32_000) {
@@ -267,7 +343,8 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                 }
             }
         }
-        BikeReport(time, preview?.let { "Simulated readings · $it" } ?: status.summary(),
-            status?.connected == true, device, checks, rows, messages, details)
+        val summary = if (aurora) EquipmentStatus.TreadPlus.message else
+            preview?.let { "Simulated readings · $it" } ?: status.summary()
+        BikeReport(time, summary, status?.connected == true, device, checks + inventoryCheck, rows, messages, details, aurora)
     }
 }

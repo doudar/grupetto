@@ -41,6 +41,20 @@ class BikeDiscoveryPanelTest {
     private var exports = 0
     private var usb = 0
 
+    @Test fun auroraOffersOnlyAnExplicitResetAndNeverScans() {
+        status.value = EquipmentStatus.TreadPlus
+        showPanel()
+        compose.onNodeWithText(EquipmentStatus.TreadPlus.message).assertIsDisplayed()
+        compose.onNodeWithText("Use automatic").assertDoesNotExist()
+        compose.runOnIdle { state.value = BikeDiscoveryState(useAfferFree = true) }
+        compose.onNodeWithText("Use automatic").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Use automatic selection?").assertIsDisplayed()
+        compose.onNodeWithText("Request USB access").assertDoesNotExist()
+        assertEquals(0, usb)
+        assertEquals(0, scans)
+        assertTrue(choices.isEmpty())
+    }
+
     private fun showPanel(width: Int = 992) {
         compose.setContent {
             PTONOverlayTheme {

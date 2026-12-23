@@ -115,12 +115,12 @@ class GrupettoApplication : Application() {
 
     private fun createSensorInterface(): SensorInterface {
         emulatedModel?.let { return com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface(it) }
-        bikeServiceDiscovery.selectedProfile()?.let { profile ->
+        bikeServiceDiscovery.selectedProfile()?.takeUnless { sensorSelection == SensorSelection.TreadPlus }?.let { profile ->
             return com.spop.poverlay.sensor.discovery.DiscoveredBikeSensorInterface(this, profile,
                 bikeServiceDiscovery::connectionStatus)
         }
         // Detection is synchronous and reads Settings.Global["peloton_platform"], the
-        // value affernetservice writes from the mainboard USB VID/PID ("prism" = Tread,
+        // value affernetservice writes from the mainboard USB VID/PID ("prism" = Tread, "aurora" = Tread+,
         // "titan" = Bike+, "caesar" = Row). The tablet model string is NOT usable: Bike+,
         // Tread and Row all ship the Topaz tablet and report PLTN-TTR01. deviceType — and
         // thus the FTMS characteristic BleServer builds at start() — is therefore correct
@@ -142,7 +142,7 @@ class GrupettoApplication : Application() {
         return EquipmentSensorInterface(this, sensorScope, machine ?: Machine.NONE,
             com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL,
                 titanAttached = machine == Machine.PLUS),
-            native = selection.takeUnless { forced },
+            native = selection.nativeReader(forced),
             allowV1Fallback = selection == SensorSelection.BikePlus && canProbeG700Bike(Build.MODEL, platform, machine),
             powerCalibration = grupettoCalibration,
             pauseScans = bikeServiceDiscovery::pauseScans,

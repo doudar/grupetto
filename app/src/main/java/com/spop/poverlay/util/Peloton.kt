@@ -71,6 +71,12 @@ fun isTreadPlatform(platform: String?): Boolean {
     return value == TreadPlatform || value.startsWith("$TreadPlatform-")
 }
 
+/** Tread+ has a separate service contract. Never route it through the Prism reader. */
+internal fun isAuroraPlatform(platform: String?): Boolean {
+    val value = platform?.trim()?.lowercase() ?: return false
+    return value == "aurora" || value.startsWith("aurora-")
+}
+
 /**
  * All Peloton bikes start with model "PLTN-T". Treadmills and Rows share that tablet
  * prefix too, so this is only consulted after [isTreadPlatform] has ruled out a Tread.
@@ -90,21 +96,21 @@ const val GenericModelNumber = "Grupetto FTMS"
  *
  * Only machines we can identify for certain get a name; anything else keeps
  * [GenericModelNumber], so clients fall back to their generic behaviour:
- * - A G700 running on a V1 board is an original Bike.
+ * - Treadmill platforms take priority over the shared tablet. A G700 on V1 is an original Bike.
  * - Otherwise `peloton_platform` decides, because Bike+, Tread and Row share one tablet.
  * - With no platform, a non-Topaz Peloton tablet is the Gen 1 Bike (the same rule
  *   [com.spop.poverlay.sensor.selectSensor] uses); a Topaz tablet stays unknown.
  */
 fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: String?): String {
     if (!isRunningOnPeloton) return GenericModelNumber
+    if (isAuroraPlatform(platform)) return "Peloton Tread+"
+    if (isTreadPlatform(platform)) return "Peloton Tread"
     if (isG700CrossTrainerModel(model) && !isG700OriginalBike(model, platform)) return "Peloton Cross Trainer"
     val machine = platform?.trim()?.lowercase()
     return when {
         machine == "titan" -> "Peloton Bike+"
         machine == "v1" -> "Peloton Bike"
         machine == "caesar" -> "Peloton Row"
-        machine == "aurora" -> "Peloton Tread+"
-        isTreadPlatform(machine) -> "Peloton Tread"
         machine.isNullOrEmpty() && !isBikePlusModel(model) -> "Peloton Bike"
         else -> GenericModelNumber
     }

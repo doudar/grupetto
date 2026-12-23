@@ -24,6 +24,7 @@ class BikeControlDetectionTest(private val peloton: Boolean, private val platfor
             arrayOf(true, "prism-l", "PLTN-TTR01-2", false, false),
             arrayOf(true, "caesar", "PLTN-TTR01", false, false),
             arrayOf(true, "aurora", "PLTN-ATR01", false, false),
+            arrayOf(true, " AURORA-refresh ", "g700", true, false),
             arrayOf(true, "v1", "PLTN-PL01", false, false),
             arrayOf(true, "v1", "g700", false, false),
             arrayOf(true, " V1 ", "PLTN-ATR01", false, false),

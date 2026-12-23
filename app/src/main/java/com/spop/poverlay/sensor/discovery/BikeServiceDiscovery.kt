@@ -5,6 +5,7 @@ import android.net.Uri
 import com.spop.poverlay.sensor.bikeConnectionHistory
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.interfaces.SensorInterface
+import com.spop.poverlay.util.isAuroraPlatform
 import com.spop.poverlay.util.readPelotonPlatform
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +74,7 @@ class BikeServiceDiscovery internal constructor(
     // Set the flag on the UI thread before launching so repeated visits cannot overlap.
     internal fun scan(sensor: SensorInterface? = null, status: StateFlow<EquipmentStatus?> = manualStatus) {
         if (useAfferFree || scansPaused || mutableState.value.scanning) return
+        if (status.value == EquipmentStatus.TreadPlus || isAuroraPlatform(readPelotonPlatform(context))) return
         mutableState.value = mutableState.value.copy(scanning = true, message = "Reading installed services…",
             serviceCount = 0, results = emptyList(), notes = emptyList())
         val snapshot = CompletableDeferred<BikeServiceInventory?>()

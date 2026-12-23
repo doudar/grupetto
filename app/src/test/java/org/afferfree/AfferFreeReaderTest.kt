@@ -165,8 +165,8 @@ class AfferFreeReaderTest {
         assertEquals(Machine.BIKE, directMachine("v1") { error("unexpected scan") })
         assertEquals(Machine.PLUS, directMachine("titan") { error("unexpected scan") })
         assertEquals(Machine.TREAD, directMachine("prism-l") { error("unexpected scan") })
-        for (platform in listOf("caesar", "aurora", "other")) {
-            assertEquals(Machine.NONE, directMachine(platform) { Machine.PLUS })
+        for (platform in listOf("caesar", "aurora", " AURORA-refresh ", "other")) {
+            assertEquals(Machine.NONE, directMachine(platform) { error("unexpected scan") })
         }
         assertEquals(Machine.TREAD, directMachine(null) { Machine.usb(0x317e, 0xa004) })
         assertEquals(Machine.PLUS, Machine.usb(0x317e, 0xa005))

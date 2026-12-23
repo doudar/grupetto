@@ -17,6 +17,23 @@ import org.junit.Test
  * model string alone must never select the tread path.
  */
 class DeviceSensorSelectionTest {
+    @Test fun auroraOverridesSharedTabletsInBothReaderModes() {
+        for (model in listOf("g700", "PLTN-ATR01", "PLTN-TTR01", "unknown")) {
+            for (platform in listOf("aurora", " AURORA ", "Aurora-refresh")) {
+                val selection = selectSensorForDevice(true, model, platform)
+                assertEquals(SensorSelection.TreadPlus, selection)
+                assertEquals(selection, selection.nativeReader(false))
+                assertEquals(selection, selection.nativeReader(true))
+                assertEquals(SensorSelection.Dummy, selectSensorForDevice(false, model, platform))
+            }
+        }
+        assertNull(selectSensorForDevice(true, "g700", "v1").nativeReader(true))
+        assertNull(selectSensorForDevice(true, "PLTN-TTR01", "prism").nativeReader(true))
+        for (other in listOf("auroral", "xaurora", "", null)) {
+            assertEquals(SensorSelection.BikePlus, selectSensorForDevice(true, "g700", other))
+        }
+    }
+
     private val bikeModels = mapOf(
         "PLTN-RB1VQ" to SensorSelection.BikeV1,
         "PLTN-RB1VO" to SensorSelection.BikeV1,

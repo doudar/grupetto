@@ -14,6 +14,7 @@ import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.spop.poverlay.BuildConfig
+import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.dircon.DirConGattBridge
 import com.spop.poverlay.dircon.DirConServer
 import com.spop.poverlay.dircon.toDirConService
@@ -1936,10 +1937,13 @@ class BleServer(
 
     /** Machine name for Device Information Model Number; see [com.spop.poverlay.util.machineModelNumber]. */
     val modelNumber: String by lazy {
+        // Advertise the same machine we selected at startup, even if the setting changes later.
+        val platform = if (context is GrupettoApplication) context.platform
+            else com.spop.poverlay.util.readPelotonPlatform(context)
         com.spop.poverlay.util.machineModelNumber(
             com.spop.poverlay.util.IsRunningOnPeloton,
             android.os.Build.MODEL ?: "",
-            com.spop.poverlay.util.readPelotonPlatform(context)
+            platform
         )
     }
 
