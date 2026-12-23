@@ -62,8 +62,8 @@ class GrupettoApplication : Application() {
         }
     }
 
-    // Titan and G700 share a native control interface. Only Bike+ supports these external controls.
-    internal val bikePlusTrainer get() = equipment?.bikeControl?.takeUnless { IsG700CrossTrainer }
+    // Keep the public Binder's control policy independent of ANT+ trainer support.
+    internal val afferFreeTrainer get() = equipment?.bikeControl?.takeUnless { IsG700CrossTrainer }
     lateinit var sensorInterface: SensorInterface
         private set
 
@@ -114,7 +114,7 @@ class GrupettoApplication : Application() {
             bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
         ) else bike
         bleServer = BleServer(this, bluetoothManager, sensorInterface)
-        antPlusServer = AntPlusServer(this, sensorInterface, fitnessControl = bikePlusTrainer)
+        antPlusServer = AntPlusServer(this, sensorInterface, fitnessControl = equipment?.antPlusTrainer)
     }
 
     private fun createSensorInterface(): SensorInterface {

@@ -30,7 +30,7 @@ class AfferFreeProviderService : Service() {
     private val streaming = MutableStateFlow(false)
     private val endpoints by lazy {
         listOf(AfferFree.ACTION_EQUIPMENT, AfferFree.ACTION_USB, IAfferFree.DESCRIPTOR).associateWith { action ->
-            AfferFreeApi(this, action != AfferFree.ACTION_EQUIPMENT, app.bikePlusTrainer, scope) {
+            AfferFreeApi(this, action != AfferFree.ACTION_EQUIPMENT, app.afferFreeTrainer, scope) {
                 when {
                     app.liveEquipment == null -> "No supported equipment selected"
                     app.equipment == null -> app.bikeServiceDiscovery.connection.value

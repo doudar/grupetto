@@ -63,6 +63,12 @@ one integer resistance argument, and the remote exception reply.
 
 ## ANT+ FE-C on Bike+
 
+On G700 and PLTN-ATR tablets, Grupetto enables the trainer when the platform
+is `titan` or, if the setting is blank, when it detects a Titan USB controller
+(`317e:a005`) at startup. The tablet model alone only qualifies for sensor
+broadcasts. FE-C uses the same controller across Affernet and both AfferFree
+readers. It accepts targets only while Bike+ readings are fresh.
+
 The ANT+ switch on the Connections card enables trainer device **4**. Pair it
 as an indoor trainer. The Bike+ opens the trainer channel first, then adds its
 power, speed/cadence and heart-rate channels as radio capacity permits.

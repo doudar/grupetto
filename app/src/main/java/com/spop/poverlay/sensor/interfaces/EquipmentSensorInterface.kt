@@ -121,6 +121,10 @@ internal class EquipmentSensorInterface(
     override val bikeControl = if (controlSupported && (machine == Machine.PLUS || native == SensorSelection.BikePlus))
         configuredBikeControl(context) { writer?.invoke(it) == true } else null
 
+    // A G700 can try the native Bike+ interface on an unidentified board. Only the
+    // Titan platform or its USB controller qualifies that shared trainer for FE-C.
+    internal val antPlusTrainer get() = bikeControl?.takeIf { machine == Machine.PLUS }
+
     // Shared by the console and overlay. A denial must survive activity recreation, service
     // rebinds and reader retries. Only a rider action may ask again in this app process.
     private val usbRequested = AtomicBoolean()
@@ -205,13 +209,13 @@ internal class EquipmentSensorInterface(
 
         // Only a telemetry timeout warrants a stop. A failed bind or descriptor check
         // should just advance to the next provider. The reader has unbound before retry.
-        private suspend fun readSerial(read: suspend () -> Unit, allowStop: Boolean = true) {
+        private suspend fun readSerial(read: suspend () -> Unit) {
             prepareSerial()
             try {
                 read()
             } catch (e: MissingBikeReadings) {
                 currentCoroutineContext().ensureActive()
-                if (!allowStop || requestedStop) throw e
+                if (requestedStop) throw e
                 val provider = mutableStatus.value.provider
                 clear()
                 bikeConnectionHistory.retrying()
@@ -231,7 +235,7 @@ internal class EquipmentSensorInterface(
             output.launch { diagnostics.capture(reason) }
         }
 
-        private suspend fun tryOriginal(candidate: V1ServiceCandidate, allowStopAffernet: Boolean = true) {
+        private suspend fun tryOriginal(candidate: V1ServiceCandidate, managed: Boolean = false) {
             val isSensorData = candidate.protocol == V1BikeService.SensorData
             val provider = if (isSensorData) EquipmentProvider.SensorData else EquipmentProvider.Affernet
             val protocol = if (isSensorData) BikeProtocol.SensorData else BikeProtocol.AffernetV1
@@ -242,8 +246,15 @@ internal class EquipmentSensorInterface(
                         expectReadings { monitor(provider, sensor, BikeServiceProfile(endpoint, protocol)) }
                     }
                 }
-                if (probeV1 && isSensorData) pauseDiscovery()
-                if (machine == Machine.BIKE && isSensorData) readSerial(read, allowStop = allowStopAffernet) else read()
+                when {
+                    !isSensorData -> read()
+                    probeV1 || managed -> {
+                        pauseDiscovery()
+                        read()
+                    }
+                    machine == Machine.BIKE -> readSerial(read)
+                    else -> read()
+                }
             }
         }
 
@@ -387,8 +398,8 @@ internal class EquipmentSensorInterface(
                 for (candidate in affernet) tryOriginal(candidate)
                 sensorData = serial
             }
-            // A standalone reader started at boot may already own the port. Subscribe
-            // before opening SensorData ourselves if it manages the stock binding.
+            // Check metadata only. A standalone reader started at boot may already
+            // manage Affernet, so give SensorData one bounded attempt without a hold or stop.
             val standalone = if (readerMachine == Machine.NONE) null else try {
                 installed()?.takeIf { !probeV1 || it.intent.action == AfferFree.ACTION_EQUIPMENT }
             } catch (e: Exception) {
@@ -400,17 +411,17 @@ internal class EquipmentSensorInterface(
             val standalonePermitted = standalone?.permissionGranted == true
             val standaloneDenied = standalone != null && !standalonePermitted
             val managed = standaloneManagesAffernet && standalonePermitted
-            // Never hold passive Affernet or open SensorData UART while standalone AfferFree is
-            // installed without permission: that would race standalone for the serial port or block
-            // its stop fallback. Read-only MetricsService remains safe to try.
-            if (!managed && !standaloneDenied) {
-                for (candidate in sensorData) tryOriginal(candidate, allowStopAffernet = !standaloneManagesAffernet)
+            // Never open SensorData while standalone AfferFree is installed without permission:
+            // that would race standalone for the serial port or block its stop fallback.
+            // Read-only MetricsService remains safe to try.
+            if (!standaloneDenied) {
+                for (candidate in sensorData) {
+                    tryOriginal(candidate, managed)
+                    if (managed) break
+                }
             }
             if (tryV1 && (readerMachine == Machine.BIKE || readerMachine == Machine.NONE)) tryMetrics()
             if (standalone != null && standalonePermitted) tryInstalled(standalone, managed)
-            if (managed && !standaloneAccessDenied) {
-                for (candidate in sensorData) tryOriginal(candidate)
-            }
             if (standaloneDenied || standaloneAccessDenied) {
                 return standalonePermissionBlocked()
             }
@@ -475,7 +486,8 @@ internal class EquipmentSensorInterface(
             write: (Int) -> Boolean) = coroutineScope {
             val sensor = AfferFreeSensorInterface(readerMachine, share = provider == EquipmentProvider.BuiltIn)
             val originalBike = readerMachine == Machine.BIKE
-            val canCalibrate = originalBike && !probeV1 && !IsG700CrossTrainer
+            val calibrationSupported = originalBike && !probeV1 && !IsG700CrossTrainer
+            var lastSource: String? = null
             var verified = false
             var failedRounds = 0
             val lock = Mutex()
@@ -535,19 +547,30 @@ internal class EquipmentSensorInterface(
                         } else if (lostConnection && !originalBike) stopAffernet()
                     }
                     is Reading -> {
-                        check(!probeV1 || event.sensorData) { "Expected Bike SensorData during G700 detection" }
+                        val sensorData = event.source == AfferFree.SENSOR_DATA
+                        val metrics = event.source == AfferFree.METRICS_SERVICE
+                        check(!probeV1 || sensorData || metrics) { "Expected internal Bike readings during G700 detection" }
+                        // A standalone service may switch readers on the same subscription,
+                        // even while we are holding the last SensorData reading across a gap.
+                        if (lastSource != null && lastSource != event.source) clear()
+                        lastSource = event.source
+                        val canCalibrate = calibrationSupported && !metrics
                         verified = true
                         failedRounds = 0
-                        if (passive != null && !event.sensorData) releasePassive()
+                        if (passive != null && !sensorData) releasePassive()
                         val corrected = if (originalBike) {
                             val received = event.receivedMs ?: SystemClock.elapsedRealtime()
-                            if (event.sensorData) holdSensorData(received) else releaseHold()
+                            if (sensorData) holdSensorData(received) else releaseHold()
                             powerCalibration?.takeIf { canCalibrate }?.afferFreePower(received, event.watts.toDouble(),
                                 event.rpm.toDouble(), event.resistance, event.adc)
                         } else null
                         sensor.publish(event, corrected)
                         if (!mutableStatus.value.connected) {
-                            val source = if (event.sensorData) "SensorData" else "USB"
+                            val source = when {
+                                sensorData -> "SensorData"
+                                metrics -> "MetricsService"
+                                else -> "USB"
+                            }
                             select(provider, sensor, write.takeIf { readerMachine == Machine.PLUS }, " · $source",
                                 calibration = canCalibrate)
                         }
