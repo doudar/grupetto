@@ -245,10 +245,7 @@ class CalibrationManualEditorTest {
         compose.onNodeWithText("Fit table").assertExists().performClick()
         compose.onNodeWithText("Close").performClick()
         compose.onNodeWithTag("manual-edit-discard-confirmation").assertIsDisplayed()
-        val screenshot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-        File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "manual-edit-confirmation.png")
-            .outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        screenshot.recycle()
+        saveCalibrationScreenshot("manual-edit-confirmation.png")
         compose.onNodeWithText("Keep editing").performClick()
         assertFalse(closed)
         compose.onNodeWithText("Close").performClick()

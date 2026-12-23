@@ -10,8 +10,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import android.graphics.Bitmap
-import java.io.File
 
 class CalibrationStreamSettingsUiTest {
     @get:Rule val compose = createComposeRule()
@@ -118,19 +116,11 @@ class CalibrationStreamSettingsUiTest {
                 assertTrue("$part $key clipped below viewport", bounds.bottom <= viewport.bottom)
             }
         }
-        val initialScreenshot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-        File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "stream-capture-settings-top.png")
-            .outputStream().use { initialScreenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        initialScreenshot.recycle()
+        saveCalibrationScreenshot("stream-capture-settings-top.png")
         compose.onNodeWithText("Resistance window (± % cell)").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Outlier tolerance (percentage points)").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("New level confirmation (readings)").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Save settings").assertIsDisplayed().assertIsEnabled()
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val screenshot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-        File(context.cacheDir, "stream-capture-settings.png").outputStream().use {
-            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
-        screenshot.recycle()
+        saveCalibrationScreenshot("stream-capture-settings.png")
     }
 }

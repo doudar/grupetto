@@ -15,16 +15,16 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import android.graphics.Bitmap
 
-class CalibrationStreamUiTest {
-    @get:Rule val compose = createComposeRule()
-    private val baseline = List(31) { 1000 + it * 100 }
-    private val sample = CalibrationSample(2000.0, 80.0, 200.0, 220.0, 10000)
+private val baseline = List(31) { 1000 + it * 100 }
+private val sample = CalibrationSample(2000.0, 80.0, 200.0, 220.0, 10000)
+private fun profile(points: List<CalibrationSample> = listOf(sample)) =
+    updateUnifiedCalibration(CalibrationCapture("stream-bike", "meter", 2040490L, baseline, points), null)
+
+// File migrations and round trips need Android storage and JSON, without an Activity per test.
+class CalibrationStreamPersistenceTest {
     private fun directory() = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
         "stream-${System.nanoTime()}").apply { mkdirs() }
-    private fun profile(points: List<CalibrationSample> = listOf(sample)) =
-        updateUnifiedCalibration(CalibrationCapture("stream-bike", "meter", 2040490L, baseline, points), null)
 
     @Test fun schemaThreeMigrationPreservesExactLegacyEvidenceGainsAndRecoveryCopy() {
         val directory = directory()
@@ -147,6 +147,10 @@ class CalibrationStreamUiTest {
         assertEquals(points.first(), decoded.draft.capture.samples.first())
         assertEquals(points.last(), decoded.saved.capture.samples.last())
     }
+}
+
+class CalibrationStreamUiTest {
+    @get:Rule val compose = createComposeRule()
 
     @Test fun fullStreamingTableKeepsBottomBucketAndActionsVisible() {
         val capture = CalibrationUiState(enabled = true, baseline = baseline, pedalWatts = 220,
@@ -168,12 +172,7 @@ class CalibrationStreamUiTest {
         assertTrue(bucket.bottom <= errors.top)
         listOf("Record", "Activate", "Capture settings", "Guided capture", "Calculate New Solution", "Done")
             .forEach { compose.onNodeWithText(it).assertIsDisplayed() }
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val screenshot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-        File(context.cacheDir, "stream-bucket-layout.png").outputStream().use {
-            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
-        screenshot.recycle()
+        saveCalibrationScreenshot("stream-bucket-layout.png")
     }
 
     @Test fun cadenceNormalizationNeverReplacesDisplayedPedalWatts() {
