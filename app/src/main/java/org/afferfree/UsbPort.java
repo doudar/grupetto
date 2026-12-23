@@ -48,8 +48,8 @@ final class UsbPort implements Transport {
 
     static UsbPort open(UsbManager manager, UsbDevice device) throws IOException {
         Machine type = Machine.usb(device.getVendorId(), device.getProductId());
-        if (type == Machine.NONE) throw new IOException("Unsupported USB device");
-        boolean ftdi = type == Machine.BIKE;
+        if (type == Machine.NONE || type.diagnosticsOnly()) throw new IOException("Unsupported USB device");
+        boolean ftdi = type.ftdi();
         UsbInterface control = ftdi ? null : usbInterface(device, UsbConstants.USB_CLASS_COMM);
         UsbInterface data = usbInterface(device, ftdi ? UsbConstants.USB_CLASS_VENDOR_SPEC : UsbConstants.USB_CLASS_CDC_DATA);
         UsbEndpoint in = endpoint(data, UsbConstants.USB_DIR_IN);
@@ -101,12 +101,14 @@ final class UsbPort implements Transport {
         this.io = io;
         try {
             if (layout.packetSize <= 0) throw new IOException("Invalid USB packet size");
-            if (machine != Machine.BIKE) controlClaimed = claim("control", layout.control);
+            if (machine == Machine.NONE || machine.diagnosticsOnly()) throw new IOException("Unsupported USB device");
+            if (!machine.ftdi()) controlClaimed = claim("control", layout.control);
             dataClaimed = claim("data", layout.data);
-            if (machine == Machine.BIKE) {
+            if (machine.ftdi()) {
                 ftdiRequest(0, 0); // Reset UART.
                 ftdiRequest(2, 0); // No flow control.
-                ftdiRequest(3, 0x809c); // 3 MHz / 156.25 = 19200 baud.
+                // 3 MHz / 156.25 for V1, nearest divisor to 115200 baud for FlatIron.
+                ftdiRequest(3, machine == Machine.FLATIRON ? 26 : 0x809c);
                 ftdiRequest(4, 8); // 8N1.
                 ftdiRequest(9, 2); // Flush short replies after 2 ms.
             } else {
@@ -153,7 +155,7 @@ final class UsbPort implements Transport {
         while (timeoutMs > 0) {
             int count = io.bulk(layout.in, buffer, size, timeoutMs);
             if (count < 0) throw new IOException("USB timeout or disconnect");
-            if (machine == Machine.BIKE) {
+            if (machine.ftdi()) {
                 if (count < 2 || (buffer[1] & 0x1e) != 0) throw new IOException("FTDI line error");
                 if (count > 2) {
                     System.arraycopy(buffer, 2, buffer, 0, count - 2);

@@ -88,7 +88,11 @@ internal suspend fun observeTreadMetrics(service: IBinder): TreadMetricsResult {
 
 /** Only a deliberate report request on Aurora may subscribe. No workout or controller commands. */
 internal suspend fun diagnoseTreadMetrics(context: Context): TreadMetricsResult {
-    if (!isAuroraPlatform(readPelotonPlatform(context))) return TreadMetricsResult("Platform changed · skipped")
+    val platform = readPelotonPlatform(context)
+    if (!isAuroraPlatform(platform) &&
+        !(platform.isNullOrBlank() && org.afferfree.attachedMachine(context) == org.afferfree.Machine.AURORA)) {
+        return TreadMetricsResult("Platform changed · skipped")
+    }
     return try {
         if (!WorkoutMetrics.accessible(context)) return TreadMetricsResult("Service unavailable")
         withBikeService(context, WorkoutMetrics::intent, ::observeTreadMetrics)

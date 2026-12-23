@@ -27,6 +27,7 @@ public final class AfferFree {
     public static final long METRICS_MAX_AGE_MS = 2500L;
     public static final String MACHINE = "machine"; // String
     public static final String BIKE = "bike", BIKE_PLUS = "bike_plus", TREAD = "tread";
+    public static final String FLATIRON = "flatiron";
     public static final String SOURCE = "source"; // String
     public static final String USB = "usb";
     public static final String SENSOR_DATA = "sensor_data";
@@ -39,6 +40,8 @@ public final class AfferFree {
     public static final String TARGET_RESISTANCE = "targetResistance"; // int, Bike+
     public static final String TARGET_WATTS = "targetWatts"; // int, Bike+ when active
     public static final String MOTOR_POSITION = "motorPosition"; // int, Bike+
+    public static final String BRAKE_POSITION = "brakePosition"; // int, FlatIron
+    public static final String SYSTEM_STATE = "systemState"; // int, FlatIron
     public static final String ADC = "adc"; // int, original Bike when available
     public static final String SPEED_MPH = "speedMph"; // double
     public static final String GRADE_PERCENT = "gradePercent"; // double

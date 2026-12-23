@@ -10,6 +10,7 @@ import io.mockk.unmockkStatic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.afferfree.Machine
 
 /**
  * Regression tests for the Bike+-misdetected-as-Tread bug: PLTN-TTR01 is the shared
@@ -82,11 +83,26 @@ class DeviceSensorSelectionTest {
     }
 
     @Test
-    fun `row does not select tread`() {
-        assertEquals(
-            SensorSelection.BikePlus,
-            selectSensorForDevice(true, model = "PLTN-TTR01", platform = "caesar")
+    fun `controller families beat the tablet model and suppress saved bike profiles`() {
+        val matrix = listOf(
+            Triple("caesar", 0xa006, SensorSelection.Caesar),
+            Triple(" AURORA-refresh ", 0xa008, SensorSelection.TreadPlus),
+            Triple("V3", 0xa007, SensorSelection.V3),
+            Triple("FlatIron", 0xa00b, SensorSelection.FlatIron),
+            Triple("PHOENIX", 0xa00d, SensorSelection.Phoenix),
+            Triple("prism-l", 0xa00e, SensorSelection.Tread),
+            Triple("prism-b", 0xa00f, SensorSelection.Tread),
+            Triple("caesar-fake", 0xa00c, SensorSelection.Unsupported),
         )
+        for (model in listOf("PLTN-TTR01", "G700", "PLTN-ATR01", "PLTN-RB1VQ")) {
+            for ((platform, pid, selection) in matrix) {
+                assertEquals(selection, selectSensorForDevice(true, model, platform, Machine.BIKE))
+                assertEquals(selection, selectSensorForDevice(true, model, null, Machine.usb(0x317e, pid)))
+                assertEquals(false, selection.acceptsBikeProfile)
+                if (selection.diagnostic != null) assertEquals(selection, selection.nativeReader(true))
+                assertEquals(false, com.spop.poverlay.control.supportsBikeControl(true, platform, model))
+            }
+        }
     }
 
     @Test

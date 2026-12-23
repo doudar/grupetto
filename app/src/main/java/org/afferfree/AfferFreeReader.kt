@@ -14,6 +14,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import org.afferfree.client.AfferFree
 import org.afferfree.protocol.BikeSession
+import org.afferfree.protocol.FlatironSession
 import org.afferfree.protocol.Prism
 import org.afferfree.protocol.Titan
 import org.afferfree.protocol.Transport
@@ -34,6 +35,7 @@ internal data class Reading(
     val actualResistance: Int = resistance, val motorPosition: Int? = null,
     val targetWatts: Int? = null, val adc: Int? = null, val tread: TreadStatus? = null,
     val receivedMs: Long? = null,
+    val brakePosition: Int? = null, val systemState: Int? = null,
 ) : EquipmentEvent
 
 internal class UsbPermissionRequired : IOException("USB access required")
@@ -103,6 +105,15 @@ internal class AfferFreeReader(
                     readBike(connected, false) { session.poll() }
                 }
             }
+            Machine.FLATIRON -> FlatironSession(open()).use { session ->
+                while (currentCoroutineContext().isActive) {
+                    val sample = session.poll()
+                    connected()
+                    emit(Reading(sample.watts.toFloat(), sample.rpm.toFloat(), sample.resistance,
+                        brakePosition = sample.brakePosition, systemState = sample.systemState))
+                    delay(FlatironSession.INTERVAL_MS.toLong())
+                }
+            }
             Machine.PLUS -> BikeSession(open()).use { session ->
                 session.connect()
                 titan = session
@@ -130,6 +141,7 @@ internal class AfferFreeReader(
                 }
             }
             Machine.NONE -> emit(Waiting("Connect one supported USB controller and restart Grupetto."))
+            else -> emit(Waiting("${machine.label} · diagnostics only"))
         }
     }
 

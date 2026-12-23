@@ -43,6 +43,23 @@ class AfferFreeReaderTest {
         assertEquals(1, port.closes)
     }
 
+    @Test fun flatironUsesOnlyTheRideReadAndClosesOnCancellation() = runBlocking {
+        val port = Port(hex("010304020a0650014a011301063b00"))
+        val reader = AfferFreeReader(Machine.FLATIRON) { port }
+        val sample = reader.events.onEach { assertFalse(reader.setResistance(60)) }.first()
+        assertEquals(Reading(275f, 80f, 52, brakePosition = 330, systemState = 1), sample)
+        assertEquals(64, port.writes.single().size)
+        assertEquals(1, port.closes)
+    }
+
+    @Test fun diagnosticControllersNeverOpenUsb() = runBlocking {
+        for (controller in Machine.entries.filter { it.diagnosticsOnly() }) {
+            val reader = AfferFreeReader(controller) { error("unexpected USB open") }
+            assertTrue(reader.events.first() is Waiting)
+            assertFalse(reader.setResistance(30))
+        }
+    }
+
     @Test fun partialRoundDoesNotPublishBikeData() = runBlocking {
         val port = Port(hex("f14103363830d3f6"))
         assertEquals(Waiting("Detached"), AfferFreeReader(Machine.BIKE) { port }.events.first())
@@ -165,9 +182,11 @@ class AfferFreeReaderTest {
         assertEquals(Machine.BIKE, directMachine("v1") { error("unexpected scan") })
         assertEquals(Machine.PLUS, directMachine("titan") { error("unexpected scan") })
         assertEquals(Machine.TREAD, directMachine("prism-l") { error("unexpected scan") })
-        for (platform in listOf("caesar", "aurora", " AURORA-refresh ", "other")) {
-            assertEquals(Machine.NONE, directMachine(platform) { error("unexpected scan") })
-        }
+        assertEquals(Machine.CAESAR, directMachine("caesar") { error("unexpected scan") })
+        assertEquals(Machine.PHOENIX, directMachine("Phoenix") { error("unexpected scan") })
+        assertEquals(Machine.FLATIRON, directMachine(" FLATIRON ") { error("unexpected scan") })
+        assertEquals(Machine.AURORA, directMachine(" AURORA-refresh ") { error("unexpected scan") })
+        assertEquals(Machine.NONE, directMachine("other") { error("unexpected scan") })
         assertEquals(Machine.TREAD, directMachine(null) { Machine.usb(0x317e, 0xa004) })
         assertEquals(Machine.PLUS, Machine.usb(0x317e, 0xa005))
         assertEquals(Machine.BIKE, Machine.usb(0x0403, 0x6015))

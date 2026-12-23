@@ -7,8 +7,9 @@ import java.util.Arrays;
 /** Peloton Tread (Prism) discovery and command framing. */
 public final class Prism {
     public static final int VENDOR = 0x317e, PRODUCT = 0xa004, BAUD = 115200;
+    public static final int PRODUCT_L = 0xa00e, PRODUCT_B = 0xa00f;
     public static final int SIZE = 256, LEGACY_SIZE = 206, INTERVAL_MS = 50, TIMEOUT_MS = 150;
-    public static final int VALID_FOOTERS = 3, SLEEP_LOCK = 7;
+    public static final int VALID_FOOTERS = 3, SLEEP_LOCK = 7, DUAL_KNOB = 8, ADC_CALIBRATION = 9;
     public final int major, minor, statusSize;
     private final byte[] features;
 

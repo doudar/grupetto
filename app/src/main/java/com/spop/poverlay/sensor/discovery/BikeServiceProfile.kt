@@ -2,8 +2,7 @@ package com.spop.poverlay.sensor.discovery
 
 import android.content.ComponentName
 import android.content.Intent
-import com.spop.poverlay.util.isAuroraPlatform
-import com.spop.poverlay.util.isTreadPlatform
+import org.afferfree.Machine
 
 internal const val SENSOR_DATA_BIKE_CATEGORY = "com.peloton.sensor.category.BIKE"
 
@@ -111,7 +110,6 @@ internal fun probeEndpoints(services: List<InstalledBikeService>): List<BikeServ
 
 /** Affernet can expose bike binders even on other machines; an interface name is not hardware identity. */
 internal fun knownNonBikePlatform(platform: String?): Boolean {
-    val normalized = platform?.trim()?.lowercase() ?: return false
-    return isTreadPlatform(normalized) || isAuroraPlatform(normalized) ||
-        normalized == "caesar" || normalized.startsWith("caesar-")
+    val type = Machine.platform(platform)
+    return type.diagnosticsOnly() || type == Machine.TREAD || type == Machine.FLATIRON
 }

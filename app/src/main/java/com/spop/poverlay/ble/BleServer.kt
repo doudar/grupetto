@@ -644,6 +644,7 @@ class BleServer(
 
     @Synchronized
     fun start() {
+        if (sensorInterface.diagnosticsOnly) return
         if (isServerStarted) {
             Timber.d("BLE server already started, ignoring duplicate start()")
             return
@@ -920,6 +921,7 @@ class BleServer(
 
     @Synchronized
     fun startDirConOnly() {
+        if (sensorInterface.diagnosticsOnly) return
         if (!dirConTransportEnabled || isServerStarted) {
             return
         }

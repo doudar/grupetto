@@ -455,7 +455,7 @@ class EquipmentFallbackTest {
         directMachine(platform) { usb }.let { machine ->
             EquipmentSensorInterface(this, CoroutineScope(owner), machine ?: Machine.NONE,
                 supportsBikeControl(true, platform, model, titanAttached = machine == Machine.PLUS),
-                native = selectSensorForDevice(true, model, platform).nativeReader(preferAfferFree),
+                native = selectSensorForDevice(true, model, platform, machine).nativeReader(preferAfferFree),
                 allowV1Fallback = org.afferfree.canProbeG700Bike(model, platform, machine),
                 discover = { emptyList() }, installed = { AfferFreeEndpoint(AfferFree.intent()) },
                 metricsAvailable = { false })
@@ -519,6 +519,65 @@ class EquipmentFallbackTest {
             assertEquals(ControlMode.Manual, stopped.mode)
             assertNull(stopped.externalControl)
         }
+    }
+
+    @Test fun diagnosticsNeverOpenOrStopServicesEvenWhenIdentifiedOnlyByUsb() = runBlocking {
+        val fixture = Fixture()
+        val owner = SupervisorJob()
+        try {
+            for (prefer in listOf(false, true)) {
+                for (controller in listOf(Machine.CAESAR, Machine.PHOENIX, Machine.V3, Machine.UNSUPPORTED)) {
+                    for (platform in listOf(null, controller.name.takeUnless { controller == Machine.UNSUPPORTED })) {
+                        val sensor = fixture.sharedTablet(owner, "G700", platform, controller, prefer)
+                        assertEquals(DeviceType.Diagnostics, sensor.deviceType)
+                        assertTrue(sensor.diagnosticsOnly)
+                        assertNull(sensor.bikeControl)
+                        assertNull(sensor.antPlusTrainer)
+                        assertFalse(sensor.probeV1)
+                        assertNull(withTimeoutOrNull(80) { sensor.power.first() })
+                        assertEquals(controller, sensor.status.value.controller)
+                        sensor.requestUsbAccess()
+                    }
+                }
+            }
+            assertTrue(fixture.calls.toString(), fixture.calls.isEmpty())
+        } finally {
+            owner.cancelAndJoin()
+        }
+    }
+
+    @Test fun flatironStockSnapshotCannotExposeTitanControl() = runBlocking {
+        val fixture = Fixture(plus = true)
+        val owner = SupervisorJob()
+        try {
+            val sensor = fixture.sharedTablet(owner, "G700", "flatiron", Machine.FLATIRON)
+            assertNull(sensor.bikeControl)
+            assertNull(sensor.antPlusTrainer)
+            assertEquals(1234.5f, withTimeout(4000) { sensor.power.first() })
+            assertEquals(Machine.FLATIRON, sensor.status.value.controller)
+            assertFalse(sensor.status.value.calibrationAvailable)
+            assertNull(sensor.status.value.profile)
+        } finally {
+            owner.cancelAndJoin()
+        }
+        assertEquals(listOf("bind Bike+", "release Bike+"), fixture.calls.toList())
+    }
+
+    @Test fun flatironBundlesRequireUsbAndValidatedRawFields() {
+        val packet = flatironFrame(AfferFree.USB, 275f, 80, 52, 330, 1)
+        assertEquals(AfferFree.FLATIRON, packet.getString(AfferFree.MACHINE))
+        assertFalse(packet.containsKey(AfferFree.TARGET_RESISTANCE))
+        val sample = checkNotNull(equipmentReading(Machine.FLATIRON, packet))
+        assertEquals(275f, sample.watts)
+        assertEquals(330, sample.brakePosition)
+        assertEquals(1, sample.systemState)
+        assertNull(equipmentReading(Machine.PLUS, packet))
+        assertNull(equipmentReading(Machine.BIKE, packet))
+        packet.putInt(AfferFree.BRAKE_POSITION, 641)
+        assertNull(equipmentReading(Machine.FLATIRON, packet))
+        packet.putInt(AfferFree.BRAKE_POSITION, 330)
+        packet.putString(AfferFree.SOURCE, AfferFree.SENSOR_DATA)
+        assertNull(equipmentReading(Machine.FLATIRON, packet))
     }
 
     @Test fun sharedTabletNeverAdvertisesAntTrainerWithoutTitanIdentification() = runBlocking {

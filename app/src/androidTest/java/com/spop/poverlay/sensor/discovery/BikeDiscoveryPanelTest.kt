@@ -55,6 +55,19 @@ class BikeDiscoveryPanelTest {
         assertTrue(choices.isEmpty())
     }
 
+    @Test fun rowAndPhoenixHaveOnlyControllerSpecificChecks() {
+        status.value = EquipmentStatus.diagnostics(org.afferfree.Machine.CAESAR)
+        showPanel()
+        compose.onNodeWithText("Row detected", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("ICaesarInterface", substring = true).assertIsDisplayed()
+        compose.runOnIdle { status.value = EquipmentStatus.diagnostics(org.afferfree.Machine.PHOENIX) }
+        compose.onNodeWithText("Phoenix detected", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("IPhoenixInterface", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Request USB access").assertDoesNotExist()
+        assertEquals(0, scans)
+        assertEquals(0, usb)
+    }
+
     private fun showPanel(width: Int = 992) {
         compose.setContent {
             PTONOverlayTheme {

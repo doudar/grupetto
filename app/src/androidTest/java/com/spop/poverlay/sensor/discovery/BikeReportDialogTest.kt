@@ -40,13 +40,14 @@ class BikeReportDialogTest {
                 ("Inventory" to "3 related / 257 total · DUMP no · READ_LOGS no"),
             services = listOf(service.reportLine(treadPlus = true)),
             messages = listOf("USB FTDI 0403:6015 no grant, 0E8D:7961 no grant",
-                "Metrics Both fields come from one callback.", "Reader Keep the belt stopped."),
+                "Callback Received · Aurora · 79 fields · raw speed 0 · raw incline 0", "Reader Keep the belt stopped."),
             details = "$stock.IAuroraInterface", treadPlus = true)
         compose.setContent { PTONOverlayTheme { GenerateReportButton { sample } } }
         compose.onNodeWithText("Generate Report").performClick()
         compose.onNodeWithText("Tread+ & tablet").assertIsDisplayed()
         assertFullyVisible(listOf(sample.status, "IAuroraInterface", "ITreadInterface", "1.4.1598 · grant yes",
-            "speed.current", "incline.current", result.outcome, sample.messages.first().substringAfter(' ')))
+            "speed.current", "incline.current", result.outcome, sample.messages.first().substringAfter(' '),
+            sample.messages[1].substringAfter(' ')))
         assertTrue(sample.text().contains("$stock.IAuroraInterface"))
         assertFalse(sample.text().contains("Bike services"))
         compose.onNodeWithText("Copy details").performClick()

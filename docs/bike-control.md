@@ -8,8 +8,8 @@ transports, rather than merging the older branch wholesale.
 ## Device gating
 
 Physical motor control requires Peloton hardware with the confirmed `titan`
-platform, or a G700/PLTN-ATR CrossTrainer model. Known Tread, Tread+, Row and
-original Bike platforms are excluded. A generic Topaz/PLTN-TTR01 tablet with
+platform, or a G700/PLTN-ATR CrossTrainer model. Known Tread, Tread+, Row,
+Phoenix, V3, FlatIron and original Bike platforms are excluded. A generic Topaz/PLTN-TTR01 tablet with
 an unknown platform is not sufficient. Controls appear only after valid, fresh
 telemetry arrives. CrossTrainer uses the existing Affernet sensor connection.
 The motor writer uses interface token `SERVICE_ACTION`, binder transaction 7,

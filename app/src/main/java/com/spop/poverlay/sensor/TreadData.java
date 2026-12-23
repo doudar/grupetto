@@ -9,8 +9,8 @@ import android.os.Parcelable;
  *
  * <p>Mirrors the style of {@link BikeData}: a hand-wired Parcelable whose field
  * read order IS the wire format. The fields are read in the exact order the
- * service writes them. The trailing reserved int MUST be read
- * or the parcel is left misaligned.
+ * service writes them. The callback ends after 68, 74, 76 or 79 fields depending
+ * on the service version. Do not read optional fields from an exhausted parcel.
  *
  * <p>Reads only. This type never writes any control/motion value back to the tread.
  *
@@ -121,7 +121,9 @@ public class TreadData implements Parcelable {
     private final String scBootloaderVersion;
     private final int sleepLockState;
     private final int targetResistance;
-    private final int reservedTrailing;
+    private final int currentResistance;
+    private final int adcLow, adcHigh, adcCalibrated;
+    private final int fieldCount;
 
     /**
      * Reads all fields in wire order. This is the single definition of the field
@@ -182,6 +184,7 @@ public class TreadData implements Parcelable {
         this.mcbPersonPresentTimer = p.readInt();
         this.mcbSpeedControllerVersion = p.readString();
         this.mcbInclineControllerVersion = p.readString();
+        if (p.dataAvail() < 14 * 4) throw new IllegalArgumentException("Incomplete TreadData");
         this.actionStopState = p.readInt();
         this.manualSwitchState = p.readInt();
         this.countdownTimeout = p.readInt();
@@ -196,16 +199,35 @@ public class TreadData implements Parcelable {
         this.keyAdcValue = p.readInt();
         this.treadControlFlags = p.readInt();
         this.lastInteractiveMs = p.readInt();
-        this.systemHealthStatus = p.readInt();
-        this.outPacketCount = p.readInt();
-        this.inPacketCount = p.readInt();
-        this.hardwareType = p.readInt();
-        this.scBootloaderVersion = p.readString();
-        this.sleepLockState = p.readInt();
-        this.targetResistance = p.readInt();
-        // Trailing reserved int. Always 0 on the wire; MUST be consumed or the
-        // parcel is left misaligned (dataAvail() != 0).
-        this.reservedTrailing = p.readInt();
+        boolean extended = p.dataAvail() != 0;
+        if (extended && p.dataAvail() < 24) throw new IllegalArgumentException("Incomplete TreadData status");
+        this.systemHealthStatus = extended ? p.readInt() : 0;
+        this.outPacketCount = extended ? p.readInt() : 0;
+        this.inPacketCount = extended ? p.readInt() : 0;
+        this.hardwareType = extended ? p.readInt() : 0;
+        this.scBootloaderVersion = extended ? p.readString() : null;
+        if (extended && p.dataAvail() < 4) throw new IllegalArgumentException("Missing sleep lock state");
+        this.sleepLockState = extended ? p.readInt() : -1;
+        this.fieldCount = switch (p.dataAvail()) {
+            case 0 -> extended ? 74 : 68;
+            case 8 -> 76;
+            case 20 -> 79;
+            default -> throw new IllegalArgumentException("Unexpected TreadData tail");
+        };
+        this.targetResistance = fieldCount >= 76 ? p.readInt() : 0;
+        this.currentResistance = fieldCount >= 76 ? p.readInt() : 0;
+        this.adcLow = fieldCount == 79 ? p.readInt() : 0;
+        this.adcHigh = fieldCount == 79 ? p.readInt() : 0;
+        this.adcCalibrated = fieldCount == 79 ? p.readInt() : 0;
+    }
+
+    public int getFieldCount() { return fieldCount; }
+    public int getCurrentResistance() { return currentResistance; }
+    public int getTargetResistance() { return targetResistance; }
+    public int getAdcLow() { return adcLow; }
+    public int getAdcHigh() { return adcHigh; }
+    public boolean isAdcCalibrated() {
+        return adcCalibrated != 0;
     }
 
     public long getPacketTime() {
@@ -359,14 +381,20 @@ public class TreadData implements Parcelable {
         parcel.writeInt(keyAdcValue);
         parcel.writeInt(treadControlFlags);
         parcel.writeInt(lastInteractiveMs);
+        if (fieldCount == 68) return;
         parcel.writeInt(systemHealthStatus);
         parcel.writeInt(outPacketCount);
         parcel.writeInt(inPacketCount);
         parcel.writeInt(hardwareType);
         parcel.writeString(scBootloaderVersion);
         parcel.writeInt(sleepLockState);
+        if (fieldCount == 74) return;
         parcel.writeInt(targetResistance);
-        parcel.writeInt(reservedTrailing);
+        parcel.writeInt(currentResistance);
+        if (fieldCount == 76) return;
+        parcel.writeInt(adcLow);
+        parcel.writeInt(adcHigh);
+        parcel.writeInt(adcCalibrated);
     }
 
     /** {@link ParcelSource} backed by a real Android {@link Parcel} (on-device). */

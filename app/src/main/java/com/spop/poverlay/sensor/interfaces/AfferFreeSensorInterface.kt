@@ -11,7 +11,6 @@ import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.tread.inclinePercentFromRaw
 import com.spop.poverlay.sensor.tread.mphFromRaw
 import com.spop.poverlay.sensor.tread.treadPower
-import com.spop.poverlay.util.isTreadPlatform
 import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.BufferOverflow
@@ -28,17 +27,9 @@ import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
 import org.afferfree.client.IMetricsListener
 
-/** Only verified direct readers. Aurora stays NONE, even with a previously granted FTDI adapter. */
-internal fun directMachine(platform: String?, attached: () -> Machine?): Machine? {
-    val value = platform?.trim()?.lowercase()
-    return when {
-        value == "v1" -> Machine.BIKE
-        value == "titan" -> Machine.PLUS
-        isTreadPlatform(value) -> Machine.TREAD
-        value.isNullOrEmpty() -> attached()
-        else -> Machine.NONE
-    }
-}
+/** The platform wins over any adapter, including previously granted generic FTDI devices. */
+internal fun directMachine(platform: String?, attached: () -> Machine?): Machine? =
+    if (platform.isNullOrBlank()) attached() else Machine.platform(platform)
 
 internal data class AfferFreeEndpoint(val intent: Intent, val managesAffernet: Boolean = false)
 
@@ -63,12 +54,19 @@ internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
         return Reading(speedTenths = (mph * 10).roundToInt(), inclineTenths = (grade * 10).roundToInt())
     }
     val plus = machine == Machine.PLUS && reported == AfferFree.BIKE_PLUS
-    if (!plus && !(machine == Machine.BIKE && reported == AfferFree.BIKE)) return null
+    val flat = machine == Machine.FLATIRON && reported == AfferFree.FLATIRON
+    if (!plus && !flat && !(machine == Machine.BIKE && reported == AfferFree.BIKE)) return null
     val watts = sample.getDouble(AfferFree.WATTS, Double.NaN)
     val rpm = sample.getInt(AfferFree.RPM, -1)
     val actual = sample.getInt(AfferFree.RESISTANCE, -1)
     val level = if (plus) sample.getInt(AfferFree.TARGET_RESISTANCE, -1) else actual
     if (actual !in 0..100 || level !in 0..100 || watts !in 0.0..2500.0 || rpm !in 0..250) return null
+    if (flat) {
+        val brake = sample.getInt(AfferFree.BRAKE_POSITION, -1)
+        val state = sample.getInt(AfferFree.SYSTEM_STATE, -1)
+        if (brake !in 0..640 || state !in 0..255) return null
+        return Reading(watts.toFloat(), rpm.toFloat(), level, brakePosition = brake, systemState = state)
+    }
     if (!plus && (watts > 2000.0 || rpm > 199)) return null
     if (plus) return Reading(watts.toFloat(), rpm.toFloat(), level)
     // Keep the original sample time for pairing with pedals, including time spent in Binder's queue.
@@ -153,6 +151,9 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
             if (tread != null) {
                 treadFrame(AfferFree.USB, tread.speed, tread.incline, tread.targetSpeed, tread.targetIncline,
                     tread.maxSpeed, tread.maxIncline, tread.rpm, tread.key, tread.person)
+            } else if (machine == Machine.FLATIRON) {
+                flatironFrame(sample.source, watts, sample.rpm.roundToInt(), sample.actualResistance,
+                    sample.brakePosition, sample.systemState)
             } else {
                 bikeFrame(sample.source,
                     watts, sample.rpm.roundToInt(), sample.actualResistance,

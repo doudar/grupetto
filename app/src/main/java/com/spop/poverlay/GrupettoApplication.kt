@@ -43,7 +43,15 @@ class GrupettoApplication : Application() {
     }
     // Use one detection result for both Bluetooth and every overlay instance.
     internal val platform by lazy { readPelotonPlatform(this) }
-    val sensorSelection by lazy { selectSensorForCurrentDevice(platform) }
+    private val directController by lazy {
+        directMachine(platform) {
+            val usb = org.afferfree.attachedMachine(this)
+            if (usb == Machine.NONE && org.afferfree.isOriginalBike(Build.MODEL)) Machine.BIKE else usb
+        }
+    }
+    val sensorSelection by lazy {
+        selectSensorForCurrentDevice(platform, directController, bikeServiceDiscovery.useAfferFree)
+    }
     val bikeServiceDiscovery by lazy { com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this) }
     internal var liveEquipment: LiveEquipment? = null
         private set
@@ -106,7 +114,7 @@ class GrupettoApplication : Application() {
         }
         val bike = createSensorInterface()
         liveEquipment = bike as? LiveEquipment
-        sensorInterface = if (emulatedModel == null) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
+        sensorInterface = if (emulatedModel == null && !bike.diagnosticsOnly) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
             bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
         ) else bike
         bleServer = BleServer(this, bluetoothManager, sensorInterface)
@@ -115,7 +123,7 @@ class GrupettoApplication : Application() {
 
     private fun createSensorInterface(): SensorInterface {
         emulatedModel?.let { return com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface(it) }
-        bikeServiceDiscovery.selectedProfile()?.takeUnless { sensorSelection == SensorSelection.TreadPlus }?.let { profile ->
+        bikeServiceDiscovery.selectedProfile()?.takeIf { sensorSelection.acceptsBikeProfile }?.let { profile ->
             return com.spop.poverlay.sensor.discovery.DiscoveredBikeSensorInterface(this, profile,
                 bikeServiceDiscovery::connectionStatus)
         }
@@ -136,9 +144,7 @@ class GrupettoApplication : Application() {
         )
         val forced = bikeServiceDiscovery.useAfferFree
         if (!forced && selection == SensorSelection.Dummy) return DummySensorInterface()
-        val machine = directMachine(platform) {
-            if (org.afferfree.isOriginalBike(Build.MODEL)) Machine.BIKE else org.afferfree.attachedMachine(this)
-        }
+        val machine = directController
         return EquipmentSensorInterface(this, sensorScope, machine ?: Machine.NONE,
             com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL,
                 titanAttached = machine == Machine.PLUS),

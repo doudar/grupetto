@@ -3,6 +3,7 @@ package com.spop.poverlay.util
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import org.afferfree.Machine
 import timber.log.Timber
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -39,9 +40,6 @@ internal fun isTreadModel(model: String): Boolean {
 /** `Settings.Global` key that `affernetservice` writes after USB VID/PID detection. */
 private const val PelotonPlatformSetting = "peloton_platform"
 
-/** Tread (PRISM) platform value; variants such as `prism-l` / `prism-b` also occur. */
-private const val TreadPlatform = "prism"
-
 /**
  * The machine discriminator: `Settings.Global["peloton_platform"]`, written by
  * `affernetservice` (`PlatformGlobal.java`) from the USB VID/PID of the attached
@@ -66,16 +64,10 @@ fun readPelotonPlatform(context: Context): String? = try {
  * variant into `peloton_platform` as well as `peloton_platform_variant`; the separator is
  * required so unrelated values that merely start with "prism" do not match.
  */
-fun isTreadPlatform(platform: String?): Boolean {
-    val value = platform?.trim()?.lowercase() ?: return false
-    return value == TreadPlatform || value.startsWith("$TreadPlatform-")
-}
+fun isTreadPlatform(platform: String?): Boolean = Machine.platform(platform) == Machine.TREAD
 
 /** Tread+ has a separate service contract. Never route it through the Prism reader. */
-internal fun isAuroraPlatform(platform: String?): Boolean {
-    val value = platform?.trim()?.lowercase() ?: return false
-    return value == "aurora" || value.startsWith("aurora-")
-}
+internal fun isAuroraPlatform(platform: String?): Boolean = Machine.platform(platform) == Machine.AURORA
 
 /**
  * All Peloton bikes start with model "PLTN-T". Treadmills and Rows share that tablet
@@ -103,14 +95,20 @@ const val GenericModelNumber = "Grupetto FTMS"
  */
 fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: String?): String {
     if (!isRunningOnPeloton) return GenericModelNumber
-    if (isAuroraPlatform(platform)) return "Peloton Tread+"
-    if (isTreadPlatform(platform)) return "Peloton Tread"
+    when (Machine.platform(platform)) {
+        Machine.AURORA -> return "Peloton Tread+"
+        Machine.TREAD -> return "Peloton Tread"
+        Machine.CAESAR -> return "Peloton Row"
+        Machine.FLATIRON -> return "Peloton FlatIron"
+        Machine.PHOENIX -> return "Peloton Phoenix"
+        Machine.V3, Machine.UNSUPPORTED -> return GenericModelNumber
+        else -> Unit
+    }
     if (isG700CrossTrainerModel(model) && !isG700OriginalBike(model, platform)) return "Peloton Cross Trainer"
     val machine = platform?.trim()?.lowercase()
     return when {
         machine == "titan" -> "Peloton Bike+"
         machine == "v1" -> "Peloton Bike"
-        machine == "caesar" -> "Peloton Row"
         machine.isNullOrEmpty() && !isBikePlusModel(model) -> "Peloton Bike"
         else -> GenericModelNumber
     }

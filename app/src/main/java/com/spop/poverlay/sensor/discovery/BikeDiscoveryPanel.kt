@@ -25,6 +25,8 @@ import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.components.SensorPickerScanEffect
 import com.spop.poverlay.ui.theme.greyscale
+import org.afferfree.ControllerProbe
+import org.afferfree.Machine
 
 private val secondary = Color(0xFFBAC6D3)
 private val connected = Color(0xFF6EE7B7)
@@ -40,17 +42,27 @@ internal fun BikeDiscoveryPanel(
     val state by discovery
     val status by equipment
     val enabled = !preview && !changing && !state.scanning
-    if (!preview && status == EquipmentStatus.TreadPlus) {
-        Text(EquipmentStatus.TreadPlus.message, fontWeight = FontWeight.Bold)
-        Text("Grupetto has no verified Aurora reader yet. Leave the belt stopped and USB permissions unchanged.")
-        Text("Generate Report checks available services and listens to MetricsService for three seconds. " +
-            "It records field types only and never starts a workout.")
+    val controller = status?.controller
+    if (!preview && controller?.diagnosticsOnly() == true) {
+        Text(EquipmentStatus.diagnostics(controller).message, fontWeight = FontWeight.Bold)
+        when (controller) {
+            Machine.AURORA -> {
+                Text("Leave the belt stopped and USB permissions unchanged.")
+                Text("Generate Report checks one Aurora callback and listens to MetricsService for three seconds. " +
+                    "It includes raw speed and incline if available. No workout is started.")
+            }
+            Machine.CAESAR, Machine.PHOENIX -> {
+                val action = ControllerProbe.action(controller).substringAfterLast('.')
+                Text("Generate Report checks one $action callback. Leave USB permissions and Peloton services unchanged.")
+            }
+            else -> Text("Generate Report checks installed services and USB access. No equipment commands are sent.")
+        }
         if (state.useAfferFree) {
-            Detail("Prefer AfferFree is saved. Both selections use the same read-only check on Tread+.")
+            Detail("Prefer AfferFree is saved. Both selections use the same read-only check.")
             var confirm by remember { mutableStateOf(false) }
             OutlinedButton({ confirm = true }, actionSize, enabled = enabled) { Text("Use automatic") }
             if (confirm) ConfirmServiceChange(BikeServiceChoice.Automatic, state.saved, onCancel = { confirm = false },
-                aurora = true) { confirm = false; onChoose(BikeServiceChoice.Automatic) }
+                diagnostic = true) { confirm = false; onChoose(BikeServiceChoice.Automatic) }
         }
         return
     }
@@ -58,7 +70,7 @@ internal fun BikeDiscoveryPanel(
     val pausedFor = if (afferFree) "AfferFree" else status?.provider?.takeIf {
         it == EquipmentProvider.SensorData || it == EquipmentProvider.Metrics
     }?.label
-    val scansPaused = preview || pausedFor != null
+    val scansPaused = preview || pausedFor != null || controller == Machine.FLATIRON
     var pending by remember(enabled, afferFree) { mutableStateOf<BikeServiceChoice?>(null) }
     var details by remember(state.scanning) { mutableStateOf(false) }
     val verified = remember(state.results) { state.results.filter { it.profile != null } }
@@ -76,6 +88,10 @@ internal fun BikeDiscoveryPanel(
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (controller == Machine.FLATIRON) {
+            Text("FlatIron · read-only", fontWeight = FontWeight.Bold)
+            Text("Cadence, power and resistance are available. Brake and power meter calibration are disabled.")
+        }
         CurrentService(state, status, preview, changing, enabled, afferFree) { pending = it }
         if (!preview && status?.usbPermissionFor != null) {
             ServiceRow("USB access needed", "Grant access only to your equipment or its dedicated Bike adapter.") {
@@ -90,7 +106,7 @@ internal fun BikeDiscoveryPanel(
                 }
             }
         }
-        if (!preview && state.useAfferFree) state.saved?.let { saved ->
+        if (!preview && state.useAfferFree && controller != Machine.FLATIRON) state.saved?.let { saved ->
             ServiceRow("Saved service", "${saved.protocol.label}  ·  ${saved.endpoint.packageName}") {
                 OutlinedButton({ pending = BikeServiceChoice.RestoreSaved }, actionSize, enabled = enabled) {
                     Text("Restore saved service")
@@ -101,6 +117,7 @@ internal fun BikeDiscoveryPanel(
 
         val summary = when {
             preview -> "Exit model emulation to change services or scan."
+            controller == Machine.FLATIRON -> "FlatIron uses a dedicated reader. Bike service scans are disabled."
             pausedFor != null -> "Service scans are paused while $pausedFor is in use."
             else -> state.message.ifBlank { "Checking installed services…" }
         }
@@ -262,7 +279,7 @@ private fun ScanDetails(state: BikeDiscoveryState) {
 
 @Composable
 private fun ConfirmServiceChange(
-    choice: BikeServiceChoice, saved: BikeServiceProfile?, onCancel: () -> Unit, aurora: Boolean = false, onConfirm: () -> Unit,
+    choice: BikeServiceChoice, saved: BikeServiceProfile?, onCancel: () -> Unit, diagnostic: Boolean = false, onConfirm: () -> Unit,
 ) {
     val profile = when (choice) {
         is BikeServiceChoice.Verified -> choice.result.profile
@@ -280,7 +297,7 @@ private fun ConfirmServiceChange(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (choice) {
-                    BikeServiceChoice.Automatic -> Text(if (aurora) "Grupetto will clear your saved reader preference. Aurora diagnostics will stay available."
+                    BikeServiceChoice.Automatic -> Text(if (diagnostic) "Grupetto will clear your saved reader preference. Diagnostics will stay available."
                         else if (saved == null) "Grupetto will try Peloton’s services first."
                         else "Grupetto will forget your saved service and try Peloton’s services first.")
                     BikeServiceChoice.AfferFree -> Text("Grupetto will try installed AfferFree, then the built-in version. On the original Bike, it may stop Affernet if sensor readings time out.")
