@@ -3,6 +3,7 @@ package com.spop.poverlay.calibration
 import android.content.Context
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
+import com.spop.poverlay.GrupettoApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -61,8 +62,9 @@ class CalibrationUpgradeVerificationTest {
         }
 
         withContext(Dispatchers.Main) {
-            // exportBackup awaits manager initialization but does not trigger a save.
-            val manager = GrupettoCalibrationManager(context)
+            // Application startup already owns the migration. A second simultaneous load can
+            // choose a different legacy cutoff and race the first atomic save.
+            val manager = (context.applicationContext as GrupettoApplication).grupettoCalibration
             val loaded = CalibrationBackup.decode(manager.exportBackup())
             assertTrue("The existing activation preference should survive the upgrade", manager.state.value.active)
             assertFalse("A fresh process still requires bike identity verification", manager.state.value.verified)

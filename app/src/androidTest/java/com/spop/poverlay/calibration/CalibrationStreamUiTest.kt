@@ -130,11 +130,12 @@ class CalibrationStreamUiTest {
     }
 
     @Test fun maximumCapacityDualProfileBackupRemainsBoundedAndReadable() {
-        val points = (0 until 496).flatMap { cell -> (0 until 100).map { second ->
-            val time = (cell * 100L + second) * 1000
+        val points = List(496 * 100) { index ->
+            val cell = index / 100
+            val time = index * 1000L
             sample.copy(ad = baseline[cell / 16].toDouble(), rpm = 45.0 + cell % 16 * 5,
                 capturedAt = 1000000 + time, observation = CalibrationObservation(time, time))
-        } }
+        }
         val full = updateUnifiedCalibration(CalibrationCapture("R00000000000000", "meter", 2040490L,
             baseline, points), null) // Exercise reference normalization at maximum capacity too.
         val text = CalibrationBackup(full, full).encode()

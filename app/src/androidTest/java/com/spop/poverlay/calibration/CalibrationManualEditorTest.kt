@@ -9,6 +9,7 @@ import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.darkColors
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -112,22 +113,13 @@ class CalibrationManualEditorTest {
         File(directory, "$name.txt").writeText(report.toString())
     }
 
-    private fun clickAfterKeyboardLayoutSettles(label: String) {
-        var lastBounds: androidx.compose.ui.geometry.Rect? = null
-        var stableSince = android.os.SystemClock.uptimeMillis()
-        compose.waitUntil(5000) {
-            val bounds = compose.onNodeWithText(label).fetchSemanticsNode().boundsInWindow
-            val now = android.os.SystemClock.uptimeMillis()
-            if (bounds != lastBounds) { lastBounds = bounds; stableSince = now }
-            now - stableSince >= 300
-        }
-        try { compose.onNodeWithText(label).assertIsDisplayed().performClick() }
-        catch (error: AssertionError) {
-            throw AssertionError("Action ${compose.onNodeWithText(label).fetchSemanticsNode().boundsInWindow}; " +
-                "editor ${compose.onNodeWithTag("power-table-studio").fetchSemanticsNode().boundsInWindow}; " +
-                "toolbar present ${compose.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()}", error)
-        }
+    private fun submitCorrection() {
+        // The keyboard can still be moving the window. Invoke the displayed, enabled button's
+        // real action on the UI thread without polling layout coordinates from the test thread.
+        compose.onNodeWithText("Set correction").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
     }
+
     private fun table(): GrupettoCalibrationTable {
         val baseline = List(31) { 1000 + it * 100 }
         val samples = (8..16 step 2).flatMap { x -> listOf(65, 80, 95).map { rpm ->
@@ -214,7 +206,7 @@ class CalibrationManualEditorTest {
         compose.onNodeWithText("Correction (%)").performTextReplacement("50.1")
         compose.onNodeWithText("Set correction").assertIsNotEnabled()
         compose.onNodeWithText("Correction (%)").performTextReplacement("-12.5")
-        clickAfterKeyboardLayoutSettles("Set correction")
+        submitCorrection()
         compose.onNodeWithText("Set 1 selected cell", substring = true).assertExists()
         compose.onNodeWithText("Correction (%)").assertIsNotFocused()
         compose.waitUntil(5000) { compose.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
@@ -237,8 +229,9 @@ class CalibrationManualEditorTest {
     @Test fun quickFixesAreVisibleWithoutScrollingAndDiscardStaysLocal() {
         var saves = 0
         var closed = false
+        val original = table()
         compose.setContent { MaterialTheme(colors = darkColors()) {
-            CalibrationManualEditor(table(), true, { _, _ -> saves++ }, { closed = true })
+            CalibrationManualEditor(original, true, { _, _ -> saves++ }, { closed = true })
         } }
         listOf("Fill all gaps", "Smooth whole table", "Reduce all 20%", "Reset corrections").forEach {
             compose.onNodeWithText(it).assertIsDisplayed()
@@ -303,7 +296,7 @@ class CalibrationManualEditorTest {
             CalibrationManualEditor(original, false, { _, _ -> }, {}, history)
         } }
         compose.onNodeWithText("Correction (%)").assertIsDisplayed().performTextReplacement("-8")
-        clickAfterKeyboardLayoutSettles("Set correction")
+        submitCorrection()
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithContentDescription("Point 15, 80 rpm, -8.0%, manual").assertExists()
         compose.onNodeWithText("Undo").performClick()
@@ -311,8 +304,9 @@ class CalibrationManualEditorTest {
     }
 
     @Test fun inspectorPagesExposeEveryActionWithoutScrolling() {
+        val original = table()
         compose.setContent { MaterialTheme(colors = darkColors()) {
-            CalibrationManualEditor(table(), false, { _, _ -> }, {})
+            CalibrationManualEditor(original, false, { _, _ -> }, {})
         } }
         listOf("Correction (%)", "Set correction", "-1%", "+1%").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
         compose.onNodeWithText("Scope").performClick()
@@ -327,8 +321,9 @@ class CalibrationManualEditorTest {
     }
 
     @Test fun fullscreenFitShowsAllCornersAndCadenceLabelsIncludingAfterZooming() {
+        val original = table()
         compose.setContent { MaterialTheme(colors = darkColors()) {
-            CalibrationManualEditor(table(), false, { _, _ -> }, {})
+            CalibrationManualEditor(original, false, { _, _ -> }, {})
         } }
         val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
         val display = android.util.DisplayMetrics()

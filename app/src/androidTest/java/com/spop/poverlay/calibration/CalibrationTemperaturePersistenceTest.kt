@@ -141,18 +141,20 @@ class CalibrationTemperaturePersistenceTest {
     @Test fun fullThermalBucketsFitBackupBoundAndReloadOnTabletHeap() {
         val directory = directory()
         try {
-            val points = (0 until 496).flatMap { cell -> (0 until 100).map { second ->
-                val at = (cell * 100L + second + 1) * 1000
+            val points = List(496 * 100) { index ->
+                val cell = index / 100
+                val at = (index + 1L) * 1000
                 sample.copy(ad = baseline[cell / 16].toDouble(), rpm = 45.0 + cell % 16 * 5,
                     capturedAt = at, observation = CalibrationObservation(at, at),
                     temperature = temperature.copy(estimatedAt = at))
-            } }
+            }
             val capture = CalibrationCapture("thermal-bike", "pedals", 2040490, baseline, points)
             val p = updateUnifiedCalibration(capture, null)
             val backup = CalibrationBackup(p, p)
-            val encoded = backup.encode()
-            assertTrue(encoded.toByteArray().size < CalibrationBackup.MAX_BYTES)
             CalibrationBackupStore(directory).save(backup)
+            // Measure the actual UTF-8 backup. Avoid retaining a second 49,600-sample export.
+            val bytes = File(directory, "grupetto-calibration.json").length()
+            assertTrue("Backup size was $bytes bytes", bytes in 1L until CalibrationBackup.MAX_BYTES.toLong())
             val restored = CalibrationBackupStore(directory).load()
             assertEquals(49600, restored.saved!!.capture.samples.size)
             assertEquals(496, restored.saved.table!!.thermalCells.size)
