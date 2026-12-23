@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
@@ -462,7 +463,155 @@ class EquipmentFallbackTest {
                 metricsAvailable = { false })
         }
 
-    @Test fun g700AuroraNeverOpensOrStopsServicesEvenWithAnAdapterOrSavedPreference() = runBlocking {
+    private fun auroraSample(time: Long, speed: Int = 60) = org.afferfree.AuroraReader.Sample(
+        org.afferfree.ControllerCallback.Aurora(3006002, 79, time, 0, 125, 150, speed, 50, 65, 55),
+        SystemClock.elapsedRealtime())
+
+    private fun auroraBundle(time: Long, speed: Int = 60) = Bundle().apply {
+        auroraSample(time, speed).writeTo(this)
+        putLong(AfferFree.SEQUENCE, time)
+    }
+
+    private fun Fixture.auroraSensor(owner: Job, route: AuroraTelemetry, supported: Boolean = true) =
+        EquipmentSensorInterface(this, CoroutineScope(owner), Machine.AURORA, controlSupported = true,
+            native = SensorSelection.TreadPlus, aurora = route, allowV1Fallback = true,
+            installed = { AfferFreeEndpoint(AfferFree.intent(), auroraTelemetry = supported) },
+            discover = { error("Unexpected Bike scan") }, internalBike = { error("Unexpected serial probe") },
+            metricsAvailable = { error("Unexpected MetricsService fallback") })
+
+    @Test fun auroraInstalledStreamsUntilDisconnectThenReleasesBeforeStock() = runBlocking {
+        val fixture = Fixture()
+        fixture.installedSample = { auroraBundle(100) }
+        val identity = MutableStateFlow(true)
+        val stock = flow {
+            fixture.calls += "open Aurora"
+            try {
+                emit(auroraSample(10, 41).reading())
+                awaitCancellation()
+            } finally {
+                fixture.calls += "release Aurora"
+            }
+        }
+        val route = AuroraTelemetry(true, identity, stock)
+        testSession({ fixture.auroraSensor(it, route) }) { sensor ->
+            assertEquals(6f, sensor.speed.first(), 0.001f)
+            assertEquals(5f, sensor.incline.first(), 0.001f)
+            assertEquals(311.4f, sensor.nativePower.first(), 0.2f)
+            assertEquals(DeviceType.Tread, sensor.deviceType)
+            assertNull(sensor.bikeControl)
+            assertNull(sensor.antPlusTrainer)
+            sensor.requestUsbAccess(automatic = true)
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertTrue(sensor.auroraReport().orEmpty().contains("targets 65/55"))
+            val listener = checkNotNull(fixture.listener)
+            listener.onMetrics(auroraBundle(101, 42))
+            sensor.speed.first { it == 4.2f }
+            assertEquals(listOf("bind installed", "subscribe"), fixture.calls.toList())
+            listener.onDisconnected()
+            sensor.speed.first { it == 4.1f }
+            assertEquals(EquipmentProvider.Affernet, sensor.status.value.provider)
+            assertEquals(listOf("bind installed", "subscribe", "unsubscribe", "release installed", "open Aurora"),
+                fixture.calls.toList())
+            assertNull(fixture.listener)
+            assertNull(fixture.installedDeath)
+            listener.onMetrics(auroraBundle(102, 105))
+            assertEquals(4.1f, sensor.speed.first(), 0.001f)
+            identity.value = false
+            sensor.speed.first { it == 0f }
+            assertFalse(sensor.status.value.connected)
+            assertNull(sensor.auroraReport())
+            assertEquals("release Aurora", fixture.calls.last())
+            // Reconnection is a new subscription with a fresh sequence and controller clock.
+            fixture.installedSample = { auroraBundle(1, 30) }
+            identity.value = true
+            sensor.speed.first { it == 3f }
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+        }
+        assertEquals(2, fixture.calls.count { it == "unsubscribe" })
+        assertFalse(fixture.calls.contains("stop Affernet"))
+    }
+
+    @Test fun auroraAutomaticSharesStockAndClearsBeforeInstalledFallback() = runBlocking {
+        val fixture = Fixture()
+        val change = CompletableDeferred<Unit>()
+        val lost = CompletableDeferred<Unit>()
+        fixture.installedSample = { auroraBundle(100, 53) }
+        val stock = flow {
+            fixture.calls += "open Aurora"
+            try {
+                emit(auroraSample(5, 48).reading())
+                change.await()
+                emit(auroraSample(6, 55).reading())
+                lost.await()
+                throw java.io.IOException("stock died")
+            } finally {
+                fixture.calls += "release Aurora"
+            }
+        }
+        testSession({ fixture.auroraSensor(it, AuroraTelemetry(false, MutableStateFlow(true), stock)) }) { sensor ->
+            assertEquals(4.8f, sensor.speed.first(), 0.001f)
+            assertEquals(EquipmentProvider.Affernet, sensor.status.value.provider)
+            change.complete(Unit)
+            sensor.speed.first { it == 5.5f }
+            lost.complete(Unit)
+            sensor.speed.first { it == 5.3f }
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
+            assertEquals(listOf("open Aurora", "release Aurora", "bind installed", "subscribe"), fixture.calls.toList())
+        }
+        assertEquals("release installed", fixture.calls.last())
+    }
+
+    @Test fun missingOrBlockedStockAndOldInstalledNeverStartOtherServices() = runBlocking {
+        for (blocked in listOf(true, false)) {
+            val fixture = Fixture()
+            val stock = flow<Reading> {
+                fixture.calls += "open Aurora"
+                if (blocked) throw SecurityException("test")
+                else throw java.io.IOException("Stock service unavailable")
+            }
+            val route = AuroraTelemetry(true, MutableStateFlow(true), stock)
+            testSession({ fixture.auroraSensor(it, route, supported = false) }) { sensor ->
+                sensor.status.first { it.message.contains("unavailable") }
+                assertFalse(sensor.status.value.connected)
+                assertNull(sensor.bikeControl)
+                assertEquals(listOf("open Aurora"), fixture.calls.toList())
+            }
+        }
+    }
+
+    @Test fun installedAuroraRejectsRepeatedControllerTimeAndUnverifiedUnits() = runBlocking {
+        for (bad in listOf(AfferFree.CONTROLLER_TIME, AfferFree.SPEED_UNIT_RAW, AfferFree.STOCK_VERSION)) {
+            val fixture = Fixture()
+            fixture.installedSample = { auroraBundle(1, 50) }
+            val stock = flow {
+                emit(auroraSample(2, 31).reading())
+                awaitCancellation()
+            }
+            testSession({ fixture.auroraSensor(it, AuroraTelemetry(true, MutableStateFlow(true), stock)) }) { sensor ->
+                assertEquals(5f, sensor.speed.first(), 0.001f)
+                checkNotNull(fixture.listener).onMetrics(auroraBundle(2, 100).apply {
+                    if (bad == AfferFree.CONTROLLER_TIME) putLong(bad, 1) else putInt(bad, 1)
+                })
+                sensor.speed.first { it == 3.1f }
+                assertEquals(EquipmentProvider.Affernet, sensor.status.value.provider)
+                assertNull(fixture.listener)
+            }
+        }
+    }
+
+    @Test fun sharedAuroraFramesPreserveTargetsAndNeverBecomeUsbOrPrism() = runBlocking {
+        val reader = AfferFreeSensorInterface(Machine.AURORA, share = true)
+        val received = async(start = CoroutineStart.UNDISPATCHED) { reader.frames.first() }
+        reader.publish(auroraSample(6, 55).reading())
+        val frame = withTimeout(2_000) { received.await() }
+        assertEquals(AfferFree.AURORA_STOCK, frame.getString(AfferFree.SOURCE))
+        assertEquals(55, frame.getInt(AfferFree.SPEED_RAW))
+        assertEquals(65, frame.getInt(AfferFree.TARGET_SPEED_RAW))
+        assertNull(equipmentReading(Machine.TREAD, frame))
+        assertNull(equipmentReading(Machine.BIKE, frame))
+    }
+
+    @Test fun g700WithoutAConfirmedAuroraRouteNeverBindsEvenWithAnAdapterOrSavedPreference() = runBlocking {
         val fixture = Fixture()
         val owner = SupervisorJob()
         try {

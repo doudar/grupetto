@@ -25,6 +25,17 @@ public final class AfferFree {
     public static final long MAX_AGE_MS = 500L;
     public static final long SENSOR_DATA_MAX_AGE_MS = 1000L;
     public static final long METRICS_MAX_AGE_MS = 2500L;
+    public static final long AURORA_MAX_AGE_MS = 2500L;
+    public static final String TREAD_PLUS = "tread_plus";
+    public static final String AURORA_STOCK = "aurora_stock";
+    public static final String STOCK_VERSION = "stockVersion"; // int
+    public static final String CONTROLLER_TIME = "controllerTime"; // long, source clock, never wall time
+    public static final String SPEED_UNIT_RAW = "speedUnitRaw"; // int, zero may be unset
+    public static final String SPEED_UNIT_CONFIRMED = "speedUnitConfirmed"; // boolean
+    public static final String SPEED_RAW = "speedRaw"; // int
+    public static final String GRADE_RAW = "gradeRaw"; // int
+    public static final String TARGET_SPEED_RAW = "targetSpeedRaw"; // int
+    public static final String TARGET_GRADE_RAW = "targetGradeRaw"; // int
     public static final String MACHINE = "machine"; // String
     public static final String BIKE = "bike", BIKE_PLUS = "bike_plus", TREAD = "tread";
     public static final String FLATIRON = "flatiron";
@@ -67,6 +78,7 @@ public final class AfferFree {
     public static final String MOTOR_RPM = "motorRpm"; // int, Tread
 
     public static long maxAgeMs(String source) {
+        if (AURORA_STOCK.equals(source)) return AURORA_MAX_AGE_MS;
         if (METRICS_SERVICE.equals(source)) return METRICS_MAX_AGE_MS;
         return SENSOR_DATA.equals(source) ? SENSOR_DATA_MAX_AGE_MS : MAX_AGE_MS;
     }

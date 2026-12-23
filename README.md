@@ -21,12 +21,13 @@ for the graph by default. Bike power, cadence, resistance, and cycling calorie
 estimates remain on the bike display. With no platform setting, dedicated USB
 controller IDs take precedence over shared tablet models.
 
-**Tread+ (Aurora) has diagnostics only.** Grupetto recognizes the treadmill even
-on a shared G700 with **Prefer AfferFree** selected. With the belt stopped, tap
-**Generate Report** in **Advanced settings → Diagnostics** and photograph the
-[Tread+ report](docs/bike-service-discovery.md#tread-aurora). Leave USB permissions,
-Peloton services and reader selection unchanged. Live telemetry and controls
-remain unavailable.
+**Tread+ (Aurora) has experimental read-only telemetry.** On confirmed Aurora
+tablets including the G700, Diagnostics shows live speed, grade and estimated
+power from the stock service. The mph interpretation needs console validation.
+Leave Peloton services and USB permissions unchanged. With the belt stopped,
+tap **Generate Report** in **Advanced settings → Diagnostics** and review the
+[Tread+ report](docs/bike-service-discovery.md#tread-aurora). No belt or
+incline controls are available.
 
 **Row (Caesar) and Phoenix** have [read-only diagnostics](docs/bike-service-discovery.md#other-controllers).
 **FlatIron** has experimental cadence, power and resistance readings through

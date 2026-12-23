@@ -59,6 +59,23 @@ public enum Machine {
         return UNSUPPORTED;
     }
 
+    /** Live stock telemetry needs an explicit platform. A tablet model or an action is insufficient. */
+    public static boolean confirmedAurora(String name) {
+        if (name == null) return false;
+        String value = name.trim();
+        return "aurora".equalsIgnoreCase(value) || "aurora-refresh".equalsIgnoreCase(value);
+    }
+
+    /** Do not resolve a conflicting or simulated variant into a live hardware identity. */
+    static boolean liveAurora(SettingsReader reader) {
+        String name = setting(reader, PLATFORM);
+        String variant = setting(reader, VARIANT);
+        boolean primary = name != null && !name.trim().isEmpty();
+        boolean secondary = variant != null && !variant.trim().isEmpty();
+        return (primary || secondary) && (!primary || confirmedAurora(name))
+                && (!secondary || confirmedAurora(variant));
+    }
+
     public static Machine platform(String name) {
         if (name == null) return NONE;
         String value = name.trim().toLowerCase(Locale.ROOT);

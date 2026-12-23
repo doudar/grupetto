@@ -124,7 +124,10 @@ internal fun InstalledBikeService.reportLine(treadPlus: Boolean = false): String
         .filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
-internal fun EquipmentStatus?.summary(): String {
+internal fun EquipmentStatus?.summary(diagnostic: Machine? = null): String {
+    if (diagnostic != null && !(diagnostic == Machine.AURORA && this?.controller == diagnostic && connected)) {
+        return EquipmentStatus.diagnostics(diagnostic).message
+    }
     if (this == null) return "No active equipment reader"
     val source = provider?.label ?: profile?.protocol?.label
     return when {
@@ -284,7 +287,9 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             "Selection" to mode,
             "Readings" to if (status?.connected == true || preview != null) readings else "No verified readings",
         ) + if (diagnostic != null) listOf(
-            "Reader" to "Diagnostics only",
+            "Reader" to if (aurora && equipment?.liveAurora == true)
+                "Read only · ${status?.provider?.label ?: mode} · provisional mph · estimated power"
+                else "Diagnostics only",
             "USB access" to "Grupetto grants shown below",
         ) else listOf(
             "USB" to usbSummary(),
@@ -318,18 +323,20 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         val limited = inventory?.notes?.any {
             it.startsWith("Package visibility") || it.startsWith("Installed-service inventory capped")
         } == true
-        // Only the explicit Generate Report path can briefly register a diagnostic listener.
+        // A report shares active telemetry, including the installed provider. A separate
+        // diagnostic registration is only appropriate when there is no current reader.
         val messages = if (diagnostic != null) buildList {
             add("USB ${usbSummary(treadPlus = true)}")
             if (action != null) {
                 val current = readPelotonPlatform(this@generateBikeReport)
                 val detected = directMachine(current) { attachedMachine(this@generateBikeReport) }
                 val observation = if (detected == diagnostic) runInterruptible {
-                    ControllerProbe.inspect(this@generateBikeReport, diagnostic)
+                    val live = if (aurora) equipment?.auroraReport() else null
+                    live ?: ControllerProbe.inspect(this@generateBikeReport, diagnostic)
                 } else "Platform changed · skipped"
                 add("Callback $observation")
             }
-            add(if (aurora) "Reader Leave the belt stopped and USB permissions unchanged."
+            add(if (aurora) "Reader Leave Affernet running. Verify mph against the console. No USB access needed."
                 else "Reader Diagnostics only. Leave USB permissions and Peloton services unchanged.")
         } else recentBikeMessages()
         val checks = if (controller != null) listOf(
@@ -381,8 +388,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                 }
             }
         }
-        val summary = if (diagnostic != null) EquipmentStatus.diagnostics(diagnostic).message else
-            preview?.let { "Simulated readings · $it" } ?: status.summary()
+        val summary = preview?.let { "Simulated readings · $it" } ?: status.summary(diagnostic)
         BikeReport(time, summary, status?.connected == true, device, checks + inventoryCheck, rows, messages, details,
             aurora, controller)
     }

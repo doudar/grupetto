@@ -60,6 +60,14 @@ class BikeReportTest {
         assertEquals("Selected service · permission denied", EquipmentStatus("Selected service unavailable: Permission Denial: secret").summary())
     }
 
+    @Test fun liveTreadPlusReportHasTheActiveProviderInTheHeader() {
+        val aurora = org.afferfree.Machine.AURORA
+        val status = EquipmentStatus.TreadPlus.copy(message = "Affernet connected · Tread+ read only", connected = true)
+        assertEquals(status.message, status.summary(aurora))
+        assertEquals(EquipmentStatus.TreadPlus.message, status.copy(connected = false).summary(aurora))
+        assertEquals(EquipmentStatus.TreadPlus.message, status.copy(controller = null).summary(aurora))
+    }
+
     @Test fun prioritizesWorkoutMetricsEvenWhenBlockedAndIgnoresUnrelatedMetricsApps() {
         val metrics = service(WorkoutMetrics.PACKAGE_NAME, "com.onepeloton.workoutservices.metrics.MetricsService",
             ServiceAction(WorkoutMetrics.ACTION)).copy(permission = WorkoutMetrics.PERMISSION, permissionGranted = false)

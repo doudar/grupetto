@@ -8,6 +8,7 @@ import com.spop.poverlay.antplus.AntPlusServer
 import com.spop.poverlay.ble.BleServer
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
+import com.spop.poverlay.sensor.interfaces.auroraTelemetry
 import com.spop.poverlay.sensor.interfaces.LiveEquipment
 import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.interfaces.DummySensorInterface
@@ -150,6 +151,8 @@ class GrupettoApplication : Application() {
         return EquipmentSensorInterface(this, sensorScope, machine ?: Machine.NONE,
             com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL, machine),
             native = selection.nativeReader(forced),
+            aurora = if (selection == SensorSelection.TreadPlus && Machine.confirmedAurora(platform))
+                auroraTelemetry(forced) else null,
             allowV1Fallback = selection == SensorSelection.BikePlus && canProbeG700Bike(Build.MODEL, platform, machine),
             powerCalibration = grupettoCalibration,
             pauseScans = bikeServiceDiscovery::pauseScans,

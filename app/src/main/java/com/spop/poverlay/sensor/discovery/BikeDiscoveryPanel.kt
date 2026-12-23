@@ -44,12 +44,23 @@ internal fun BikeDiscoveryPanel(
     val enabled = !preview && !changing && !state.scanning
     val controller = status?.controller
     if (!preview && controller?.diagnosticsOnly() == true) {
-        Text(EquipmentStatus.diagnostics(controller).message, fontWeight = FontWeight.Bold)
+        Text(status?.message ?: EquipmentStatus.diagnostics(controller).message, fontWeight = FontWeight.Bold)
         when (controller) {
             Machine.AURORA -> {
+                if (status?.provider != null) {
+                    Text("* Speed in mph is provisional. Check the console units. Power is estimated.")
+                    Text("Leave Affernet running. Generate Report includes raw readings when available.")
+                    val choice = if (state.useAfferFree) BikeServiceChoice.Automatic else BikeServiceChoice.AfferFree
+                    var confirm by remember { mutableStateOf(false) }
+                    OutlinedButton({ confirm = true }, actionSize, enabled = enabled) {
+                        Text(if (state.useAfferFree) "Use automatic" else "Prefer AfferFree")
+                    }
+                    if (confirm) ConfirmServiceChange(choice, state.saved, onCancel = { confirm = false },
+                        aurora = true) { confirm = false; onChoose(choice) }
+                    return
+                }
                 Text("Leave the belt stopped and USB permissions unchanged.")
-                Text("Generate Report checks one Aurora callback and listens to MetricsService for three seconds. " +
-                    "It includes raw speed and incline if available. No workout is started.")
+                Text("Generate Report checks stock services and includes raw speed and incline when available.")
             }
             Machine.CAESAR, Machine.PHOENIX -> {
                 val action = ControllerProbe.action(controller).substringAfterLast('.')
@@ -282,7 +293,8 @@ private fun ScanDetails(state: BikeDiscoveryState) {
 
 @Composable
 private fun ConfirmServiceChange(
-    choice: BikeServiceChoice, saved: BikeServiceProfile?, onCancel: () -> Unit, diagnostic: Boolean = false, onConfirm: () -> Unit,
+    choice: BikeServiceChoice, saved: BikeServiceProfile?, onCancel: () -> Unit, diagnostic: Boolean = false,
+    aurora: Boolean = false, onConfirm: () -> Unit,
 ) {
     val profile = when (choice) {
         is BikeServiceChoice.Verified -> choice.result.profile
@@ -300,10 +312,13 @@ private fun ConfirmServiceChange(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (choice) {
-                    BikeServiceChoice.Automatic -> Text(if (diagnostic) "Grupetto will clear your saved reader preference. Diagnostics will stay available."
+                    BikeServiceChoice.Automatic -> Text(if (aurora) "Grupetto will try Affernet first, then installed AfferFree. Both read Tread+ data without controlling the belt."
+                        else if (diagnostic) "Grupetto will clear your saved reader preference. Diagnostics will stay available."
                         else if (saved == null) "Grupetto will try Peloton’s services first."
                         else "Grupetto will forget your saved service and try Peloton’s services first.")
-                    BikeServiceChoice.AfferFree -> Text("Grupetto will try installed AfferFree, then the built-in version. On the original Bike, it may stop Affernet if sensor readings time out.")
+                    BikeServiceChoice.AfferFree -> Text(if (aurora)
+                        "Grupetto will try installed AfferFree first, then read directly from Affernet. Both keep Affernet running."
+                        else "Grupetto will try installed AfferFree, then the built-in version. On the original Bike, it may stop Affernet if sensor readings time out.")
                     else -> {
                         profile?.let { Text(it.endpoint.description()) }
                         Text("This service provides readings only. Trainer control and calibration are unavailable.")

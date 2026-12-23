@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.afferfree.AfferFreeService
+import org.afferfree.AuroraReader
 import org.afferfree.EquipmentEvent
 import org.afferfree.Machine
 import org.afferfree.Reading
@@ -102,6 +103,7 @@ internal class EquipmentSensorInterface(
     private val pauseScans: suspend (Boolean) -> Unit = {},
     private val onCalibrationLost: suspend () -> Unit = {},
     private val metricsAvailable: () -> Boolean = { WorkoutMetrics.available(context) },
+    private val aurora: AuroraTelemetry? = null,
 ) : LiveEquipment {
     internal val probeV1 = allowV1Fallback && machine == Machine.NONE &&
         (native == SensorSelection.BikePlus || native == null)
@@ -109,7 +111,27 @@ internal class EquipmentSensorInterface(
     private val nativeCalibration = native == SensorSelection.BikeV1 && !IsG700CrossTrainer
     private val diagnostic = native?.diagnostic ?: machine.takeIf { it.diagnosticsOnly() }
     private val flatiron = machine.takeIf { it == Machine.FLATIRON }
+    internal val liveAurora = machine == Machine.AURORA && diagnostic == Machine.AURORA && aurora != null
+    private val controller = diagnostic ?: flatiron
+    // Provisional Tread+ units are displayed locally. Keep the existing restrictions on
+    // automatic startup, overlay permissions and broadcasts that cannot carry unit confidence.
     override val diagnosticsOnly = diagnostic != null
+    @Volatile private var latestAurora: AuroraReader.Sample? = null
+
+    internal fun auroraReport(): String? {
+        val reading = latestAurora
+        if (reading != null && SystemClock.elapsedRealtime() - reading.receivedMs() in 0 until AfferFree.AURORA_MAX_AGE_MS) {
+            return reading.summary()
+        }
+        // A report must not start another stock registration while a provider owns the reader.
+        val current = status.value
+        return when {
+            !liveAurora -> null
+            current.connected -> "Tread+ readings expired"
+            current.message.startsWith("Connecting to ") -> current.message
+            else -> null
+        }
+    }
     override val deviceType = when {
         diagnostic == Machine.AURORA -> DeviceType.Tread
         diagnosticsOnly -> DeviceType.Diagnostics
@@ -118,7 +140,7 @@ internal class EquipmentSensorInterface(
     }
     private val diagnostics = BikeServiceDiagnostics(context)
     private val idle = diagnostic?.let { EquipmentStatus.diagnostics(it) }
-        ?: EquipmentStatus("Waiting for equipment", controller = flatiron)
+        ?: EquipmentStatus("Waiting for equipment", controller = controller)
     private val mutableStatus = MutableStateFlow(idle)
     val status = mutableStatus.asStateFlow()
     @Volatile internal var metricsResult = "Not tried"
@@ -127,7 +149,7 @@ internal class EquipmentSensorInterface(
         private set
     @Volatile private var local: AfferFreeService.LocalBinder? = null
     @Volatile private var writer: ((Int) -> Boolean)? = null
-    override val bikeControl = if (!diagnosticsOnly && flatiron == null && controlSupported &&
+    override val bikeControl = if (diagnostic == null && flatiron == null && controlSupported &&
         (machine == Machine.PLUS || native == SensorSelection.BikePlus))
         configuredBikeControl(context) { writer?.invoke(it) == true } else null
 
@@ -316,12 +338,13 @@ internal class EquipmentSensorInterface(
                         // Standalone may be in its 8 s backoff or trying its own stop fallback.
                         val timeout = if (managed) 15.seconds else 10.seconds
                         expectReadings {
-                            readDirect(EquipmentProvider.Installed, client.events.timeout(timeout), client::setResistance)
+                            if (liveAurora) readDirect(EquipmentProvider.Installed, client.events.freshAurora())
+                            else readDirect(EquipmentProvider.Installed, client.events.timeout(timeout), client::setResistance)
                         }
                     }
                 }
                 when {
-                    managed || probeV1 -> read()
+                    managed || probeV1 || liveAurora -> read()
                     machine == Machine.BIKE && endpoint.intent.action == AfferFree.ACTION_EQUIPMENT && internalBike() ->
                         readSerial(read)
                     else -> {
@@ -342,8 +365,45 @@ internal class EquipmentSensorInterface(
             mutableStatus.value = EquipmentStatus("Native service unavailable. No supported AfferFree controller detected.")
         }
 
+        // Never enter the USB, serial, bike discovery or stop paths for an Aurora tablet.
+        // Cancelling collectLatest releases the entire current session on a platform change.
+        private suspend fun connectAurora(route: AuroraTelemetry) {
+            suspend fun standalone() {
+                val endpoint = try {
+                    installed()
+                } catch (denied: SecurityException) {
+                    null
+                }
+                if (endpoint?.auroraTelemetry == true && endpoint.intent.action == AfferFree.ACTION_EQUIPMENT) {
+                    tryInstalled(endpoint, managed = false)
+                }
+            }
+            try {
+                route.confirmed.collectLatest { confirmed ->
+                    if (!confirmed) {
+                        mutableStatus.value = idle
+                        return@collectLatest
+                    }
+                    var retry = 1_000L
+                    while (currentCoroutineContext().isActive) {
+                        val started = SystemClock.elapsedRealtime()
+                        if (route.preferInstalled) standalone()
+                        attempt(EquipmentProvider.Affernet) {
+                            readDirect(EquipmentProvider.Affernet, route.stock)
+                        }
+                        if (!route.preferInstalled) standalone()
+                        if (SystemClock.elapsedRealtime() - started >= 30_000) retry = 1_000L
+                        delay(retry)
+                        retry = (retry * 2).coerceAtMost(30_000)
+                    }
+                }
+            } catch (blocked: SecurityException) {
+                mutableStatus.value = EquipmentStatus("Tread+ platform check blocked", controller = machine)
+            }
+        }
+
         suspend fun connect() {
-            // Only the user's report action may request a diagnostic callback.
+            if (liveAurora) return connectAurora(checkNotNull(aurora))
             if (diagnosticsOnly) return
             metricsResult = "Not tried"
             when (native) {
@@ -432,7 +492,7 @@ internal class EquipmentSensorInterface(
         private suspend fun attempt(provider: EquipmentProvider, name: String = provider.label,
             protocol: BikeProtocol? = null, run: suspend () -> Unit) {
             currentCoroutineContext().ensureActive()
-            mutableStatus.value = EquipmentStatus("Connecting to ${provider.label}…", provider = provider, controller = flatiron)
+            mutableStatus.value = EquipmentStatus("Connecting to ${provider.label}…", provider = provider, controller = controller)
             var failure: EquipmentStatus? = null
             try {
                 run()
@@ -442,7 +502,7 @@ internal class EquipmentSensorInterface(
                 val reason = if (e is TimeoutCancellationException) "telemetry timed out" else e.message ?: e.javaClass.simpleName
                 bikeConnectionHistory.problem(provider, if (e is SecurityException) "access denied" else reason, protocol)
                 reportFailure("$name unavailable: $reason")
-                failure = EquipmentStatus("${provider.label} unavailable · $reason", provider = provider, controller = flatiron)
+                failure = EquipmentStatus("${provider.label} unavailable · $reason", provider = provider, controller = controller)
             } finally {
                 clear()
             }
@@ -462,8 +522,9 @@ internal class EquipmentSensorInterface(
         }
 
         private suspend fun readDirect(provider: EquipmentProvider, events: Flow<EquipmentEvent>,
-            write: (Int) -> Boolean) = coroutineScope {
-            val sensor = AfferFreeSensorInterface(readerMachine, share = provider == EquipmentProvider.BuiltIn)
+            write: ((Int) -> Boolean)? = null) = coroutineScope {
+            val sensor = AfferFreeSensorInterface(readerMachine, share = provider == EquipmentProvider.BuiltIn ||
+                (liveAurora && provider == EquipmentProvider.Affernet))
             val originalBike = readerMachine == Machine.BIKE
             val calibrationSupported = originalBike && !probeV1 && !IsG700CrossTrainer
             var lastSource: String? = null
@@ -477,7 +538,7 @@ internal class EquipmentSensorInterface(
                 clear()
                 bikeConnectionHistory.problem(provider, event.reason, waiting = true)
                 mutableStatus.value = EquipmentStatus("${provider.label} · ${event.reason}",
-                    usbPermissionFor = machine.takeIf { event.needsPermission }, provider = provider, controller = flatiron)
+                    usbPermissionFor = machine.takeIf { event.needsPermission }, provider = provider, controller = controller)
             }
 
             fun releaseHold() {
@@ -543,9 +604,11 @@ internal class EquipmentSensorInterface(
                             powerCalibration?.takeIf { canCalibrate }?.afferFreePower(received, event.watts.toDouble(),
                                 event.rpm.toDouble(), event.resistance, event.adc)
                         } else null
+                        if (liveAurora) latestAurora = checkNotNull(event.aurora)
                         sensor.publish(event, corrected)
                         if (!mutableStatus.value.connected) {
                             val source = when {
+                                liveAurora -> "Tread+ read only · provisional mph · estimated power"
                                 sensorData -> "SensorData"
                                 metrics -> "MetricsService"
                                 else -> "USB"
@@ -565,6 +628,7 @@ internal class EquipmentSensorInterface(
                 }
             } finally {
                 releaseHold()
+                if (liveAurora) clear()
             }
         }
 
@@ -575,11 +639,12 @@ internal class EquipmentSensorInterface(
             bikeConnectionHistory.connected(provider, profile?.protocol, detail)
             if (provider == EquipmentProvider.Metrics) metricsResult = "Live"
             mutableStatus.value = EquipmentStatus("${provider.label} connected$detail", connected = true,
-                provider = provider, calibrationAvailable = calibration, profile = profile, controller = flatiron)
+                provider = provider, calibrationAvailable = calibration, profile = profile, controller = controller)
             output.send(sensor)
         }
 
         suspend fun clear() {
+            latestAurora = null
             holdReadingsUntilMs = 0L
             writer = null
             ticks?.cancel()
@@ -600,7 +665,7 @@ internal class EquipmentSensorInterface(
     /** Explicit stop is idempotent and never starts an absent service. Android can retain a
      * service bound by another client, so successful telemetry is still required after the stop. */
     private suspend fun stopAffernet() {
-        if (diagnosticsOnly || flatiron != null) return
+        if (diagnostic != null || flatiron != null) return
         try {
             if (!context.stopService(stockAffernet())) return
             bikeConnectionHistory.stopRequested(denied = false)

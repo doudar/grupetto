@@ -55,6 +55,7 @@ Binding shares Grupetto's [current sensor selection](bike-service-discovery.md),
 | `sensor_data` | Original Bike SensorData, including the built-in serial path | 1,000 ms |
 | `metrics_service` | Original Bike workout metrics without raw sensor or control data | 2,500 ms |
 | `grupetto_native` | Grupetto's native Affernet connection | 500 ms |
+| `aurora_stock` | Read-only Tread+ via the stock Aurora callback | 2,500 ms |
 
 Each update represents one complete reading. Bike metrics include watts, cadence and actual resistance. Bike+ also reports target resistance and, when available, motor position in reported counts. Check for `MOTOR_POSITION` before reading it. The built-in reader preserves the hardware sample time. Titan 5.11 can also supply raw driver and load-cell IDs, power mode, target watts and the separate floating-point power-follow resistance. Fresh external power takes priority over bike watts. Tread speed is in mph and grade is a percentage. Check for optional fields before using them. A zero measurement can be valid.
 
@@ -66,7 +67,9 @@ When standalone takes over, every subscribed listener receives `onDisconnected()
 
 Also unbind and repeat discovery after an AfferFree package change, null binding or binding death. Handle `SecurityException` if access changes between discovery and binding.
 
-On supported original Prism controllers, the built-in reader reports `TREAD_HEALTH` independently of `TREAD_LOCKED`. A missing lock value means unknown. Optional event and watchdog counters require checked, matching 2.50 or 2.74 firmware. The L/B products use a separate layout. Aurora remains diagnostics-only.
+On supported original Prism controllers, the built-in reader reports `TREAD_HEALTH` independently of `TREAD_LOCKED`. A missing lock value means unknown. Optional event and watchdog counters require checked, matching 2.50 or 2.74 firmware. The L/B products use a separate layout. Tread+ uses a separate read-only source.
+
+When `MACHINE=tread_plus` and `SOURCE=aurora_stock`, `SPEED_RAW` and `GRADE_RAW` are current readings. `TARGET_SPEED_RAW` and `TARGET_GRADE_RAW` are targets. Values are in tenths. The clock in `CONTROLLER_TIME` is only comparable within a session. Use `RECEIVED_MS` to expire cached data. Preserve `STOCK_VERSION` and `SPEED_UNIT_RAW` for diagnostics. `SPEED_UNIT_CONFIRMED` is false. Speed in mph is provisional even when the raw unit is zero. Power on the diagnostic screen is estimated. The equipment API supplies no measured watts or safety state for Tread+. USB-only clients receive no Aurora data. Grupetto never republishes an installed AfferFree subscription.
 
 ## Bike+ resistance
 

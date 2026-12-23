@@ -2,27 +2,38 @@
 
 ## Tread+ (Aurora)
 
-On Peloton tablets, `aurora`, its hyphenated variants and Aurora Refresh USB
-`317e:a008` identify Tread+ before a shared tablet can select Bike+. The FTDI
-IDs `0403:6001` and `0403:6015` alone cannot identify the machine. Automatic and
-Prefer AfferFree leave the saved preference intact. Neither starts a ride reader
-or requests a USB grant on Tread+.
+Grupetto identifies Tread+ before using the tablet model or a saved bike
+profile. A G700 can advertise both `IAuroraInterface` and `ITreadInterface`.
+Only the former supplies Tread+ telemetry. An explicit `aurora` or
+`aurora-refresh` platform is required. Aurora Refresh USB `317e:a008` alone
+allows diagnostics. An FTDI adapter alone cannot identify a Tread+.
 
-With the belt stopped, open Grupetto and tap **Generate Report** in **Advanced
-settings → Diagnostics**. On a diagnostic-only controller this page opens
-automatically, without asking for overlay, Bluetooth or background permissions.
-Wait for the Tread+ report and photograph the whole
-screen. **Copy details** includes the action names. Review the text before sharing.
-USB grants shown here apply only to Grupetto. Leave services and permissions
-unchanged. A silent controller at rest gives an inconclusive result.
+**Automatic** tries the stock service first, followed by compatible installed
+AfferFree. **Prefer AfferFree** reverses that order. A compatible installation
+advertises `org.afferfree.AURORA_TELEMETRY` on the equipment service. Both
+paths leave Affernet running. Neither starts SensorData, opens a serial port,
+requests a USB grant, changes the lock or sends equipment or workout commands.
 
-The report checks whether the stock package offers `IAuroraInterface` and
-`ITreadInterface`. Only the Aurora interface can supply a Tread+ callback.
-One check reports the observed TreadData layout and raw speed and incline.
-A separate three-second MetricsService listener reports whether
-`metrics_tread_map` appeared and the types and recognized units of
-`speed.current` and `incline.current` from one update. It discards metric values.
-Neither check starts a workout. Live Aurora telemetry remains unverified.
+Open **Advanced settings → Diagnostics**. On Tread+ it opens automatically
+without asking for overlay, Bluetooth or background permissions. Speed,
+grade and estimated watts update when the stock controller clock advances.
+Speed in mph is provisional. The raw unit field can be unset. Check the
+console units. Power uses current speed and grade, independent of the targets.
+These readings remain local to the display and the [equipment API](afferfree-provider.md).
+Automatic overlay and broadcasting stay off.
+
+Stock builds 2.4.444, 2.4.490, 3.0.1, 3.4.1 and 3.6.2 use verified callback
+layouts. An unsupported version, unrecognized unit, invalid packet or service
+loss leaves the display blank. A controller clock that stops advancing for
+2.5 seconds also clears the display. No reading while idle is inconclusive.
+
+With the belt stopped, tap **Generate Report**. The report uses the active
+subscription or tries one callback when no reader is available. It includes
+the provider, layout, raw speed and grade when available, and both treadmill
+actions. A separate three-second MetricsService check reports recognized
+field types and units without starting a workout. USB grants apply only to
+Grupetto. Photograph the report or review **Copy details** before sharing.
+Confirm registration, idle behavior and displayed units on a real console.
 
 ## Other controllers
 
@@ -176,7 +187,8 @@ If you dismissed the prompt or started with the overlay alone, tap
 
 For other equipment, use **Request USB access** in Diagnostics when prompted.
 Grant access only to your equipment or its dedicated adapter. A permitted
-adapter takes priority when the reader opens. Tread+, Row and Phoenix have diagnostics only.
+adapter takes priority when the reader opens. Tread+ uses stock callbacks only.
+Row and Phoenix have diagnostics only.
 Disconnecting disarms trainer control. Reconnecting never replays a target.
 
 ### Releasing Affernet

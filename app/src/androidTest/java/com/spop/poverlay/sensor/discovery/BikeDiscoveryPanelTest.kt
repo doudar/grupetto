@@ -68,6 +68,37 @@ class BikeDiscoveryPanelTest {
         assertEquals(0, usb)
     }
 
+    @Test fun liveAuroraCanChangeReaderWithoutAUsbOrBikeScan() {
+        status.value = EquipmentStatus("Tread+ read only", connected = true,
+            provider = EquipmentProvider.Affernet, controller = Machine.AURORA)
+        showPanel(tread = true)
+        compose.onNodeWithText("Tread+ read only").assertIsDisplayed()
+        compose.onNodeWithText("Speed in mph is provisional", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Request USB access").assertDoesNotExist()
+        compose.onNodeWithText("Prefer AfferFree").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Both keep Affernet running", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Switch & restart").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(BikeServiceChoice.AfferFree), choices)
+            assertEquals(0, scans)
+            assertEquals(0, usb)
+        }
+    }
+
+    @Test fun auroraMetricsClearEvenBeforeAStaleUiCollectorSeesTheNextSample() {
+        val connected = mutableStateOf(true)
+        compose.setContent {
+            PTONOverlayTheme {
+                com.spop.poverlay.AuroraMetrics(connected.value, 6f, 5f, 311.4f)
+            }
+        }
+        compose.onNodeWithText("EST. POWER").assertIsDisplayed()
+        compose.onNodeWithText("311").assertIsDisplayed()
+        compose.runOnIdle { connected.value = false }
+        compose.onNodeWithText("311").assertDoesNotExist()
+        compose.onAllNodesWithText("—").assertCountEquals(3)
+    }
+
     @Test fun prismNeverShowsAPendingBikeScanOrOldBikeReport() {
         state.value = BikeDiscoveryState(reportAvailable = true, results = listOf(native))
         showPanel(tread = true)

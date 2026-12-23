@@ -7,8 +7,22 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Consume a single stock callback. Retain only field counts and non-identifying numeric readings. */
-final class ControllerCallback extends Binder {
+/** Parse the verified stock callbacks without retaining strings, identifiers or packet arrays. */
+public final class ControllerCallback extends Binder {
+    public record Aurora(int version, int fields, long packetTime, int unit, int maxSpeed, int maxGrade,
+                         int speed, int grade, int targetSpeed, int targetGrade) {
+        public String summary() {
+            return "Aurora · " + fields + " fields · raw speed " + speed + " · raw incline " + grade;
+        }
+    }
+
+    interface Listener {
+        void onRegistered();
+        void onReading(Aurora frame);
+        void onEnd(String reason);
+    }
+
+    private final Listener listener;
     private final Machine machine;
     private final int version;
     private final String descriptor;
@@ -16,6 +30,11 @@ final class ControllerCallback extends Binder {
     private final AtomicReference<String> result = new AtomicReference<>();
 
     ControllerCallback(Machine machine, int version) {
+        this(machine, version, null);
+    }
+
+    ControllerCallback(Machine machine, int version, Listener listener) {
+        this.listener = listener;
         this.machine = machine;
         this.version = version;
         descriptor = ControllerProbe.action(machine).replace("Interface", "Callback");
@@ -23,7 +42,16 @@ final class ControllerCallback extends Binder {
     }
 
     void finish(String value) {
-        if (result.compareAndSet(null, value)) ready.countDown();
+        if (result.compareAndSet(null, value)) {
+            if (listener != null) listener.onEnd(value);
+            ready.countDown();
+        }
+    }
+
+    boolean finished() { return result.get() != null; }
+
+    void registered() {
+        if (listener != null && !finished()) listener.onRegistered();
     }
 
     String await(long millis) throws InterruptedException {
@@ -42,9 +70,16 @@ final class ControllerCallback extends Binder {
         if (result.get() != null) return true;
         try {
             require(in.dataAvail() <= 65536 && readInt(in) == 1);
-            String summary = machine == Machine.PHOENIX ? phoenix(in) : equipment(in);
-            require(in.dataAvail() == 0);
-            finish("Received · " + summary);
+            if (machine == Machine.AURORA) {
+                Aurora frame = aurora(in);
+                require(in.dataAvail() == 0);
+                if (listener == null) finish("Received · " + frame.summary());
+                else if (result.get() == null) listener.onReading(frame);
+            } else {
+                String summary = machine == Machine.PHOENIX ? phoenix(in) : row(in);
+                require(in.dataAvail() == 0);
+                finish("Received · " + summary);
+            }
         } catch (RuntimeException invalid) {
             finish("Received · unexpected callback layout");
         }
@@ -90,44 +125,55 @@ final class ControllerCallback extends Binder {
         return summary;
     }
 
-    private String equipment(Parcel in) {
-        boolean row = machine == Machine.CAESAR;
-        int fields = row ? 84 : switch (version) {
+    static int auroraFields(int version) {
+        return switch (version) {
             case 2040444 -> 68;
             case 2040490 -> 74;
             case 3000001 -> 76;
-            default -> 79;
+            case 3004001, 3006002 -> 79;
+            default -> throw new IllegalArgumentException("Unknown Aurora layout");
         };
-        int first = 0, second = 0;
-        for (int field = 1; field <= fields; field++) {
-            // All other fields occupy one word (int, float or boolean).
-            if (row) {
-                switch (field) {
-                    case 4 -> array(in, 4, 0);
-                    case 12, 14, 34, 49, 50, 51, 60 -> array(in, 2, 2);
-                    case 16 -> array(in, 1, 0);
-                    case 17 -> skip(in, 8);
-                    case 18 -> first = readInt(in);
-                    case 25 -> second = readInt(in);
-                    default -> skip(in, 4);
-                }
-            } else {
-                switch (field) {
-                    case 1, 11, 23, 24, 30 -> skip(in, 8);
-                    case 2, 3, 4, 5, 8, 10, 25, 26, 27, 45, 46, 53, 54, 73 -> array(in, 2, 2);
-                    case 7, 29 -> array(in, 4, 0);
-                    case 41 -> array(in, 1, 0);
-                    case 17 -> first = readInt(in);
-                    case 18 -> second = readInt(in);
-                    default -> skip(in, 4);
-                }
+    }
+
+    private Aurora aurora(Parcel in) {
+        int fields = auroraFields(version);
+        require(in.dataAvail() >= 8);
+        long time = in.readLong();
+        int unit = 0, maxSpeed = 0, maxGrade = 0, speed = 0, grade = 0, targetSpeed = 0, targetGrade = 0;
+        for (int field = 2; field <= fields; field++) {
+            switch (field) {
+                case 11, 23, 24, 30 -> skip(in, 8);
+                case 2, 3, 4, 5, 8, 10, 25, 26, 27, 45, 46, 53, 54, 73 -> array(in, 2, 2);
+                case 7, 29 -> array(in, 4, 0);
+                case 41 -> array(in, 1, 0);
+                case 12 -> unit = readInt(in);
+                case 14 -> maxSpeed = readInt(in);
+                case 15 -> maxGrade = readInt(in);
+                case 17 -> speed = readInt(in);
+                case 18 -> grade = readInt(in);
+                case 19 -> targetSpeed = readInt(in);
+                case 20 -> targetGrade = readInt(in);
+                default -> skip(in, 4);
             }
         }
-        if (row) {
-            float power = Float.intBitsToFloat(first);
-            require(!Float.isNaN(power) && !Float.isInfinite(power));
-            return "Caesar · 84 fields · power " + power + " · stroke rate " + second;
+        return new Aurora(version, fields, time, unit, maxSpeed, maxGrade, speed, grade, targetSpeed, targetGrade);
+    }
+
+    private String row(Parcel in) {
+        int first = 0, second = 0;
+        for (int field = 1; field <= 84; field++) {
+            switch (field) {
+                case 4 -> array(in, 4, 0);
+                case 12, 14, 34, 49, 50, 51, 60 -> array(in, 2, 2);
+                case 16 -> array(in, 1, 0);
+                case 17 -> skip(in, 8);
+                case 18 -> first = readInt(in);
+                case 25 -> second = readInt(in);
+                default -> skip(in, 4);
+            }
         }
-        return "Aurora · " + fields + " fields · raw speed " + first + " · raw incline " + second;
+        float power = Float.intBitsToFloat(first);
+        require(!Float.isNaN(power) && !Float.isInfinite(power));
+        return "Caesar · 84 fields · power " + power + " · stroke rate " + second;
     }
 }

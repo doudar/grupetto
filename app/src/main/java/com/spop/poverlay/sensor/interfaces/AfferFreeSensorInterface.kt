@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+import org.afferfree.AuroraReader
 import org.afferfree.Machine
 import org.afferfree.Reading
 import org.afferfree.Waiting
@@ -36,14 +37,17 @@ internal fun directMachine(platform: String?, attached: () -> Machine?): Machine
     return Machine.controller(platform, usb)
 }
 
-internal data class AfferFreeEndpoint(val intent: Intent, val managesAffernet: Boolean = false)
+internal data class AfferFreeEndpoint(
+    val intent: Intent, val managesAffernet: Boolean = false, val auroraTelemetry: Boolean = false,
+)
 
 /** Newer standalone readers own the passive binding. A second owner would block their stop fallback. */
 internal fun installedAfferFree(context: Context): AfferFreeEndpoint? =
     listOf(AfferFree.intent(), AfferFree.usbIntent()).firstNotNullOfOrNull { intent ->
         val service = context.packageManager.resolveService(intent, PackageManager.GET_META_DATA)?.serviceInfo
         if (service?.exported != true) null else AfferFreeEndpoint(intent,
-            service.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true)
+            service.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true,
+            service.metaData?.getBoolean("org.afferfree.AURORA_TELEMETRY") == true)
     }
 
 /** Preserve absence and signed position counts. A missing or mistyped value is never position zero. */
@@ -53,7 +57,13 @@ private fun Bundle.optionalInt(key: String) = get(key) as? Int
 internal fun Reading.bikeSample() = BikeSample(watts, rpm, resistance,
     receivedMs ?: SystemClock.elapsedRealtime(), actualResistance, motorPosition, powerMode, targetWatts)
 
+internal fun AuroraReader.Sample.reading() = Reading(
+    speedTenths = frame().speed(), inclineTenths = frame().grade(), receivedMs = receivedMs(),
+    source = AfferFree.AURORA_STOCK, aurora = this,
+)
+
 internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
+    if (machine == Machine.AURORA) return AuroraReader.Sample.fromBundle(sample)?.reading()
     if (!AfferFree.isFresh(sample)) return null
     val source = sample.getString(AfferFree.SOURCE) ?: return null
     if (source != AfferFree.USB && (machine != Machine.BIKE ||
@@ -129,6 +139,7 @@ internal class InstalledAfferFree(
         }
     }.buffer(32, BufferOverflow.DROP_OLDEST)
 
+    private var lastPacketTime = 0L
     private var lastSequence = -1L
     private var lastWasInternal = false
     val events = packets.mapNotNull { sample ->
@@ -144,7 +155,15 @@ internal class InstalledAfferFree(
         }
         val sequence = sample.getLong(AfferFree.SEQUENCE, -1)
         if (sequence <= lastSequence) return@mapNotNull null
-        equipmentReading(machine, sample)?.also {
+        val reading = equipmentReading(machine, sample)
+        if (machine == Machine.AURORA) {
+            val live = reading?.aurora ?: throw IOException("Invalid or stale Tread+ readings")
+            if (live.frame().packetTime() <= lastPacketTime || live.receivedMs() < received) {
+                throw IOException("Tread+ readings stopped advancing")
+            }
+            lastPacketTime = live.frame().packetTime()
+        }
+        reading?.also {
             lastSequence = sequence
             lastWasInternal = it.source != AfferFree.USB
             received = if (it.targetWatts != null || (it.powerMode ?: 0) != 0) -1L
@@ -162,7 +181,7 @@ internal class InstalledAfferFree(
 
 /** Both AfferFree implementations already supply complete, coherent measurements. */
 internal class AfferFreeSensorInterface(private val machine: Machine, private val share: Boolean) : EquipmentReader() {
-    override val deviceType = if (machine == Machine.TREAD) DeviceType.Tread else DeviceType.Bike
+    override val deviceType = if (machine == Machine.TREAD || machine == Machine.AURORA) DeviceType.Tread else DeviceType.Bike
     private val readings = MutableSharedFlow<Reading>(replay = 1, extraBufferCapacity = 32,
         onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val originalBikePower = if (machine == Machine.BIKE) MutableSharedFlow<PowerDisplay>(
@@ -177,7 +196,9 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
         if (!share) return
         publishFrame {
             val tread = sample.tread
-            if (tread != null) {
+            if (sample.aurora != null) {
+                Bundle().also(sample.aurora::writeTo)
+            } else if (tread != null) {
                 treadFrame(AfferFree.USB, tread.speed, tread.incline, tread.targetSpeed, tread.targetIncline,
                     tread.maxSpeed, tread.maxIncline, tread.rpm, tread.key, tread.person,
                     if (tread.sleepLock() < 0) null else tread.sleepLock() != 0).apply {

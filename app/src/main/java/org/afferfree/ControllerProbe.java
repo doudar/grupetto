@@ -17,8 +17,9 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
-/** One opt-in stock callback check. Never start this from a sensor loop or the main thread. */
+/** One stock callback registration at a time, shared by diagnostics and the live reader. */
 public final class ControllerProbe implements ServiceConnection {
     private static final String STOCK = "com.onepeloton.affernetservice";
     private static final ComponentName SERVICE = new ComponentName(STOCK, STOCK + ".AffernetService");
@@ -26,6 +27,7 @@ public final class ControllerProbe implements ServiceConnection {
     // of outstanding sessions. A late registration still goes through the unregister path.
     private static final ThreadPoolExecutor IO = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS,
             new SynchronousQueue<>());
+    private static final AtomicReference<AuroraReader> active = new AtomicReference<>();
     private final CountDownLatch connected = new CountDownLatch(1);
     private final ControllerCallback callback;
     private volatile IBinder remote;
@@ -50,12 +52,39 @@ public final class ControllerProbe implements ServiceConnection {
         };
     }
 
+    static void start(Context app, AuroraReader reader) {
+        if (active.compareAndSet(null, reader)) {
+            try {
+                IO.execute(() -> {
+                    try {
+                        reader.onEnd(bind(app, Machine.AURORA, reader));
+                    } catch (InterruptedException | RuntimeException unavailable) {
+                        reader.onEnd("Stock callback unavailable");
+                    } finally {
+                        active.compareAndSet(reader, null);
+                        reader.detached();
+                    }
+                });
+                return;
+            } catch (RejectedExecutionException busy) {
+                active.compareAndSet(reader, null);
+            }
+        }
+        reader.onEnd("Callback check already running");
+        reader.detached();
+    }
+
     public static String inspect(Context context, Machine machine) {
         if (action(machine) == null) return "No verified callback";
+        if (machine == Machine.AURORA && !AuroraReader.identified(context)) {
+            return "Unconfirmed Tread+ platform · skipped";
+        }
+        AuroraReader live = active.get();
+        if (machine == Machine.AURORA && live != null) return live.summary();
         Context app = context.getApplicationContext();
         Future<String> task;
         try {
-            task = IO.submit(() -> bind(app, machine));
+            task = IO.submit(() -> bind(app, machine, null));
         } catch (RejectedExecutionException busy) {
             return "Callback check already running";
         }
@@ -74,7 +103,7 @@ public final class ControllerProbe implements ServiceConnection {
     }
 
     @SuppressWarnings("deprecation")
-    private static String bind(Context context, Machine machine) throws InterruptedException {
+    private static String bind(Context context, Machine machine, AuroraReader live) throws InterruptedException {
         PackageManager pm = context.getPackageManager();
         try {
             int version = pm.getPackageInfo(STOCK, 0).versionCode;
@@ -85,7 +114,8 @@ public final class ControllerProbe implements ServiceConnection {
                     || !SERVICE.equals(new ComponentName(match.serviceInfo.packageName, match.serviceInfo.name))) {
                 return "Stock action unavailable";
             }
-            ControllerProbe connection = new ControllerProbe(new ControllerCallback(machine, version));
+            ControllerProbe connection = new ControllerProbe(new ControllerCallback(machine, version, live));
+            if (live != null && !live.attach(connection.callback)) return "Reader stopped";
             try {
                 if (!context.bindService(intent.setComponent(SERVICE), connection, Context.BIND_AUTO_CREATE)) {
                     return "Stock binding refused";
@@ -94,7 +124,7 @@ public final class ControllerProbe implements ServiceConnection {
                     return "Stock service did not connect";
                 }
                 return observe(connection.remote, machine, version, context.getPackageName(),
-                        connection.callback, 1800);
+                        connection.callback, live == null ? 1800 : Long.MAX_VALUE);
             } finally {
                 try { context.unbindService(connection); } catch (IllegalArgumentException ignored) {}
             }
@@ -115,12 +145,20 @@ public final class ControllerProbe implements ServiceConnection {
         }
         if (Thread.interrupted()) throw new InterruptedException();
         String name = version == 2040444 ? null : client;
+        IBinder.DeathRecipient death = () -> callback.finish("Stock service disconnected");
+        service.linkToDeath(death, 0);
         try {
-            if (!registration(service, action, callback, name, true)) return "Registration unsupported";
-            return callback.await(timeout);
+            if (callback.finished()) return "Reader stopped";
+            try {
+                if (!registration(service, action, callback, name, true)) return "Registration unsupported";
+                callback.registered();
+                return callback.await(timeout);
+            } finally {
+                callback.finish("Check ended");
+                registration(service, action, callback, name, false);
+            }
         } finally {
-            callback.finish("Check ended");
-            registration(service, action, callback, name, false);
+            service.unlinkToDeath(death, 0);
         }
     }
 

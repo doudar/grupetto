@@ -39,6 +39,7 @@ internal data class Reading(
     val brakePosition: Int? = null, val systemState: Int? = null,
     val powerMode: Int? = null, val powerTargetResistance: Float? = null,
     val motorDriverId: Int? = null, val loadCellId: Int? = null,
+    val aurora: AuroraReader.Sample? = null,
 ) : EquipmentEvent
 
 internal class UsbPermissionRequired : IOException("USB access required")

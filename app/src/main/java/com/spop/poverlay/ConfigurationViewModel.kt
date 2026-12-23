@@ -37,6 +37,7 @@ class ConfigurationViewModel(
     val isPreview get() = emulatedModel != null
     // A diagnostic report needs neither a floating window nor a broadcast session.
     val diagnosticsOnly = (application as GrupettoApplication).sensorInterface.diagnosticsOnly
+    val liveAurora = (application as GrupettoApplication).equipment?.liveAurora == true
     fun emulateModel(model: com.spop.poverlay.sensor.interfaces.EmulatedModel?) {
         val app = getApplication<Application>() as GrupettoApplication
         app.stopService(Intent(app, OverlayService::class.java))

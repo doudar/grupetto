@@ -16,7 +16,7 @@ import static org.junit.Assert.*;
 
 public class ControllerProbeTest {
     // Ordered writes from the five comparison layouts. No production parcel writer is used.
-    private static final String TREAD = "LSSSSIASISLIIIIIIIIIIILLSSSIALIIIIIIIIIIBIIISSIIIIIISSIIIIIIIIIIIIIIIIIISIIIIII";
+    static final String TREAD = "LSSSSIASISLIIIIIIIIIIILLSSSIALIIIIIIIIIIBIIISSIIIIIISSIIIIIIIIIIIIIIIIIISIIIIII";
     private static final String ROW = "IFFAIIFIFFISFSFBLFIFIIIFIFIIIFIFISIFIIIIIIIIIIIISSSIIIIIIIISIIIIIIIIIIIIIIIIIIFFIIII";
 
     private static void fixture(Parcel p, String fields) {
