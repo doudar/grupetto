@@ -9,10 +9,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.UiTestDiagnostics
 import com.spop.poverlay.overlay.OverlayService
+import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.metrics.TreadMetricsResult
 import com.spop.poverlay.ui.theme.PTONOverlayTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +54,28 @@ class BikeReportDialogTest {
         assertFalse(sample.text().contains("Bike services"))
         compose.onNodeWithText("Copy details").performClick()
         compose.onNodeWithText("Copied").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+    }
+
+    @Test fun prismReportUsesTheDedicatedReaderAndLeavesBikeDiscoveryAlone() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as GrupettoApplication
+        val before = app.bikeServiceDiscovery.state.value
+        val report = runBlocking { app.generateBikeReport(null, "", SensorSelection.Tread) }
+        assertEquals("Tread", report.machine)
+        assertEquals("Tread · Prism", report.device.toMap()["Detection"])
+        assertEquals("Dedicated reader", report.device.toMap()["Scan"])
+        assertTrue("ITreadInterface" in report.checks.toMap())
+        assertFalse("IAuroraInterface" in report.checks.toMap())
+        assertFalse("SensorData" in report.checks.toMap())
+        assertTrue(report.text().contains("Tread services"))
+        assertFalse(report.text().contains("eligible readers"))
+        assertFalse(report.text().contains("Bike services"))
+        assertSame(before, app.bikeServiceDiscovery.state.value)
+        compose.setContent { PTONOverlayTheme { GenerateReportButton { report } } }
+        compose.onNodeWithText("Generate Report").performClick()
+        compose.onNodeWithText("Tread report", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Tread & tablet").assertIsDisplayed()
+        compose.onNodeWithText("ITreadInterface").assertIsDisplayed()
         compose.onNodeWithText("Close").performClick()
     }
 

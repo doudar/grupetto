@@ -34,7 +34,10 @@ tablet model. Denied settings are handled independently.
 
 Standard Tread and FlatIron skip bike service scans and ignore saved bike
 profiles. Diagnostics still shows the current reader and lets you generate a
-report. The saved bike profile remains available when returning to a bike.
+report. The standard Tread report shows the Prism interface (`ITreadInterface`)
+and excludes bike service candidates and prior scan results. It does not
+register an Aurora listener. The saved bike profile remains available when
+returning to a bike.
 
 | Platform | Dedicated USB | Reader |
 | --- | --- | --- |

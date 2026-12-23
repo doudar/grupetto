@@ -221,7 +221,7 @@ private fun Context.resolveStockAction(action: String): String? {
 }
 
 internal suspend fun GrupettoApplication.generateBikeReport(
-    status: EquipmentStatus?, readings: String,
+    status: EquipmentStatus?, readings: String, selection: SensorSelection = sensorSelection,
 ): BikeReport {
     val state = bikeServiceDiscovery.state.value
     val paused = bikeServiceDiscovery.scansPaused
@@ -230,19 +230,27 @@ internal suspend fun GrupettoApplication.generateBikeReport(
     return withContext(Dispatchers.IO) {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)
         val preview = emulatedModel?.label
-        val diagnostic = sensorSelection.diagnostic?.takeIf { preview == null }
-        val flatiron = preview == null && sensorSelection == SensorSelection.FlatIron
+        val controller = if (preview != null) null else when (selection) {
+            SensorSelection.Tread -> Machine.TREAD
+            SensorSelection.FlatIron -> Machine.FLATIRON
+            else -> selection.diagnostic
+        }
+        val diagnostic = controller?.takeIf { it.diagnosticsOnly() }
         val aurora = diagnostic == Machine.AURORA
-        val action = diagnostic?.let { ControllerProbe.action(it) }
+        val action = when (controller) {
+            Machine.TREAD -> PRISM_ACTION
+            Machine.FLATIRON -> BikeProtocol.AffernetBikePlus.action
+            else -> diagnostic?.let { ControllerProbe.action(it) }
+        }
         val mode = when {
             preview != null -> "Preview · $preview"
             state.useAfferFree -> "Prefer AfferFree"
-            state.selected != null && sensorSelection.acceptsBikeProfile -> "Manual · ${state.selected?.protocol?.label}"
+            state.selected != null && selection.acceptsBikeProfile -> "Manual · ${state.selected?.protocol?.label}"
             else -> "Automatic"
         }
         val scan = when {
             preview != null -> "Preview"
-            flatiron || sensorSelection == SensorSelection.Tread -> "Dedicated reader"
+            controller != null -> "Dedicated reader"
             state.scanning -> "In progress"
             state.useAfferFree || paused -> "Paused for reader"
             state.message.isEmpty() -> "Not run"
@@ -269,8 +277,9 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             "Detection" to when {
                 aurora -> "Tread+ · Aurora"
                 diagnostic == Machine.CAESAR -> "Row · Caesar"
-                flatiron -> "FlatIron · read-only"
-                else -> sensorSelection.name + if (equipment?.probeV1 == true) " · V1 probe" else ""
+                controller == Machine.FLATIRON -> "FlatIron · read-only"
+                controller == Machine.TREAD -> "Tread · Prism"
+                else -> selection.name + if (equipment?.probeV1 == true) " · V1 probe" else ""
             },
             "Selection" to mode,
             "Readings" to if (status?.connected == true || preview != null) readings else "No verified readings",
@@ -280,11 +289,11 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         ) else listOf(
             "USB" to usbSummary(),
             "Access" to "Sensor ${grant("onepeloton.permission.ACCESS_SENSOR_SERVICE")} · AfferFree ${grant("org.afferfree.permission.BIKE")}",
-            "Scan" to if (state.results.isEmpty()) scan else "$scan · ${state.results.count { it.profile != null }}/${state.results.size} verified",
+            "Scan" to if (controller != null || state.results.isEmpty()) scan else "$scan · ${state.results.count { it.profile != null }}/${state.results.size} verified",
         )
         fun lookup(probe: Boolean) = checked { sensorDataAvailable(this@generateBikeReport, probe)?.yn() ?: "n/a" }
         var matches = emptyList<V1ServiceCandidate>()
-        val candidates = if (diagnostic != null || flatiron) "" else checked {
+        val candidates = if (controller != null) "" else checked {
             matches = discoverV1BikeServices(this@generateBikeReport).filterNot { it.packageName == "$packageName.test" }
             val available = selectV1BikeServices(matches)
             val v1 = available.count { it.protocol == V1BikeService.Affernet }
@@ -302,7 +311,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             failure = e.javaClass.simpleName
             null
         }
-        val services = if (diagnostic != null || flatiron) inventory?.services.orEmpty().filter {
+        val services = if (controller != null) inventory?.services.orEmpty().filter {
             it.packageName == AFFERNET_PACKAGE || it.isWorkoutMetrics() || it.packageName == STANDALONE
         }.sortedByDescending { it.actions.any { a -> a.name == action || (aurora && a.name == PRISM_ACTION) } }
         else inventory?.let { reportServices(it, state) }.orEmpty()
@@ -323,14 +332,13 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             add(if (aurora) "Reader Leave the belt stopped and USB permissions unchanged."
                 else "Reader Diagnostics only. Leave USB permissions and Peloton services unchanged.")
         } else recentBikeMessages()
-        val checks = if (diagnostic != null || flatiron) listOf(
+        val checks = if (controller != null) listOf(
             "Affernet" to version(AFFERNET_PACKAGE),
             "MetricsService" to "${version(WorkoutMetrics.PACKAGE_NAME)} · grant ${grant(WorkoutMetrics.PERMISSION)}",
             "AfferFree app" to "${version(STANDALONE)} · $standalone",
         ) + when {
             aurora -> treadServiceChecks(inventory, diagnoseTreadMetrics(this@generateBikeReport), ::resolveStockAction)
             action != null -> listOf(action.substringAfterLast('.') to (resolveStockAction(action) ?: "not visible"))
-            flatiron -> listOf("IBikeInterface" to (resolveStockAction(BikeProtocol.AffernetBikePlus.action) ?: "not visible"))
             else -> emptyList()
         } else listOf(
             "SensorData" to "${version(SENSOR_PACKAGE)} · component ${lookup(false)} · BIKE filter ${lookup(true)}",
@@ -344,22 +352,24 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                     "DUMP ${grant("android.permission.DUMP")} · READ_LOGS ${grant("android.permission.READ_LOGS")}",
         )
         // A failed full package listing must not hide providers Android resolved by intent.
-        val rows = services.take(100).map { it.reportLine(diagnostic != null || flatiron) }.ifEmpty {
+        val rows = services.take(100).map { it.reportLine(controller != null) }.ifEmpty {
             matches.take(100).map {
                 "${it.component.identifier()} · ${it.protocol} · ${if (it.accessible) "accessible" else "blocked"}"
             }
         }
         val details = buildString {
             appendLine("Product ${Build.PRODUCT} · hardware ${Build.HARDWARE} · board ${Build.BOARD}")
-            state.selected?.let { appendLine("Selected ${it.endpoint.component.identifier()}") }
-            status?.profile?.let { appendLine("Active ${it.endpoint.component.identifier()}") }
-            for (result in state.results) {
-                val profile = result.profile ?: continue
-                appendLine("Scan verified ${profile.protocol.label} · ${profile.endpoint.component.identifier()}")
+            if (controller == null) {
+                state.selected?.let { appendLine("Selected ${it.endpoint.component.identifier()}") }
+                status?.profile?.let { appendLine("Active ${it.endpoint.component.identifier()}") }
+                for (result in state.results) {
+                    val profile = result.profile ?: continue
+                    appendLine("Scan verified ${profile.protocol.label} · ${profile.endpoint.component.identifier()}")
+                }
             }
             for (service in services.take(100)) {
                 appendLine("${service.component.identifier()} · permission ${service.permission?.identifier() ?: "none"}")
-                val actions = if (diagnostic != null) service.actions.sortedByDescending {
+                val actions = if (controller != null) service.actions.sortedByDescending {
                     it.name == action || (aurora && it.name == PRISM_ACTION)
                 } else service.actions
                 for (entry in actions.take(12)) {
@@ -374,6 +384,6 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         val summary = if (diagnostic != null) EquipmentStatus.diagnostics(diagnostic).message else
             preview?.let { "Simulated readings · $it" } ?: status.summary()
         BikeReport(time, summary, status?.connected == true, device, checks + inventoryCheck, rows, messages, details,
-            aurora, diagnostic ?: Machine.FLATIRON.takeIf { flatiron })
+            aurora, controller)
     }
 }
