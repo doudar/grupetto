@@ -31,6 +31,7 @@ final class UsbPort implements Transport {
     private final Io io;
     private final Layout layout;
     private final Machine machine;
+    final int productId;
     private boolean controlClaimed, dataClaimed;
 
     static UsbDevice find(UsbManager manager) throws IOException {
@@ -75,7 +76,7 @@ final class UsbPort implements Transport {
             }
             @Override public void close() { connection.close(); }
         };
-        return new UsbPort(type, layout, io);
+        return new UsbPort(type, layout, io, device.getProductId());
     }
 
     private static UsbInterface usbInterface(UsbDevice d, int kind) throws IOException {
@@ -96,6 +97,11 @@ final class UsbPort implements Transport {
     }
 
     UsbPort(Machine machine, Layout layout, Io io) throws IOException {
+        this(machine, layout, io, machine == Machine.TREAD ? Prism.PRODUCT : 0);
+    }
+
+    private UsbPort(Machine machine, Layout layout, Io io, int productId) throws IOException {
+        this.productId = productId;
         this.machine = machine;
         this.layout = layout;
         this.io = io;

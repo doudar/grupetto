@@ -554,8 +554,7 @@ internal class EquipmentSensorInterface(
                                 calibration = canCalibrate)
                         }
                         if (readerMachine == Machine.PLUS) {
-                            bikeControl?.acceptSample(BikeSample(event.watts, event.rpm, event.resistance,
-                                SystemClock.elapsedRealtime()))
+                            bikeControl?.acceptSample(event.bikeSample())
                         }
                     }
                 }

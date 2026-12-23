@@ -56,7 +56,7 @@ Binding shares Grupetto's [current sensor selection](bike-service-discovery.md),
 | `metrics_service` | Original Bike workout metrics without raw sensor or control data | 2,500 ms |
 | `grupetto_native` | Grupetto's native Affernet connection | 500 ms |
 
-Each update represents one complete reading. Bike metrics include watts, cadence and actual resistance. Bike+ also reports target resistance. Fresh external power takes priority over bike watts. Tread speed is in mph and grade is a percentage. Check for optional fields before using them. A zero measurement can be valid.
+Each update represents one complete reading. Bike metrics include watts, cadence and actual resistance. Bike+ also reports target resistance and, when available, motor position in reported counts. Check for `MOTOR_POSITION` before reading it. The built-in reader preserves the hardware sample time. Titan 5.11 can also supply raw driver and load-cell IDs, power mode, target watts and the separate floating-point power-follow resistance. Fresh external power takes priority over bike watts. Tread speed is in mph and grade is a percentage. Check for optional fields before using them. A zero measurement can be valid.
 
 Use `subscribe` for new readings and `getLatest()` for a snapshot. Check `AfferFree.isFresh` at the point of use. A null snapshot means the reading has expired or the reader is offline. Check `getConnectionError()` for status. Clear local values on `onDisconnected()` and always unsubscribe and unbind when finished.
 
@@ -65,6 +65,8 @@ Android can still list the Grupetto component when standalone is installed. Grup
 When standalone takes over, every subscribed listener receives `onDisconnected()`, even before the first reading or after an earlier sensor disconnect. Check for standalone on that callback. If it now resolves, unbind and repeat discovery. A sensor disconnect alone can resolve on the same subscription.
 
 Also unbind and repeat discovery after an AfferFree package change, null binding or binding death. Handle `SecurityException` if access changes between discovery and binding.
+
+On supported original Prism controllers, the built-in reader reports `TREAD_HEALTH` independently of `TREAD_LOCKED`. A missing lock value means unknown. Optional event and watchdog counters require checked, matching 2.50 or 2.74 firmware. The L/B products use a separate layout. Aurora remains diagnostics-only.
 
 ## Bike+ resistance
 

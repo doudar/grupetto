@@ -178,7 +178,7 @@ class AfferFreeService : Service() {
         if (machine.diagnosticsOnly()) return null
         connection?.let { return it }
         val source = EquipmentSource(this, machine, intent.getBooleanExtra("probeSensorData", false))
-        val reader = AfferFreeReader(machine, source::sensorData, source::open)
+        val reader = AfferFreeReader(machine, source::sensorData, open = source::open)
         return LocalBinder(scope, reader, source::requestAccess).also { connection = it }
     }
 

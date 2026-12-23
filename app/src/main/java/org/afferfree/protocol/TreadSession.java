@@ -6,14 +6,17 @@ import java.io.IOException;
 public final class TreadSession implements AutoCloseable {
     private final Transport port;
     private final Exchange.Clock now;
+    private final boolean variant;
     private Prism platform;
     private boolean closed;
 
-    public TreadSession(Transport port) { this(port, System::nanoTime); }
+    public TreadSession(Transport port) { this(port, Prism.PRODUCT); }
 
-    TreadSession(Transport port, Exchange.Clock now) {
+    public TreadSession(Transport port, int product) {
         this.port = port;
-        this.now = now;
+        this.now = System::nanoTime;
+        variant = product == Prism.PRODUCT_L || product == Prism.PRODUCT_B;
+        if (product != Prism.PRODUCT && !variant) throw new IllegalArgumentException("Unknown Prism product");
     }
 
     public synchronized Prism connect() throws IOException {
@@ -32,7 +35,7 @@ public final class TreadSession implements AutoCloseable {
         if (platform == null || closed) throw new IOException("No identified Prism controller");
         try {
             byte[] reply = Exchange.request(port, Prism.poll(), platform.statusSize, Prism.TIMEOUT_MS, now);
-            return new TreadStatus(reply, platform.supports(Prism.VALID_FOOTERS));
+            return new TreadStatus(reply, platform, variant);
         } catch (IOException | IllegalArgumentException e) {
             platform = null;
             throw new IOException(e.getMessage(), e);

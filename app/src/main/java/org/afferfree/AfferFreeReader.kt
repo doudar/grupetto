@@ -1,6 +1,7 @@
 package org.afferfree
 
 import android.os.Build
+import android.os.SystemClock
 import java.io.IOException
 import java.net.ProtocolException
 import java.net.SocketTimeoutException
@@ -36,14 +37,17 @@ internal data class Reading(
     val targetWatts: Int? = null, val adc: Int? = null, val tread: TreadStatus? = null,
     val receivedMs: Long? = null,
     val brakePosition: Int? = null, val systemState: Int? = null,
+    val powerMode: Int? = null, val powerTargetResistance: Float? = null,
+    val motorDriverId: Int? = null, val loadCellId: Int? = null,
 ) : EquipmentEvent
 
 internal class UsbPermissionRequired : IOException("USB access required")
 
 /** A failed session closes its transport before the next identification attempt. */
-internal class AfferFreeReader(
+internal class AfferFreeReader @JvmOverloads constructor(
     private val machine: Machine,
     private val sensorData: (() -> SensorDataLink?)? = null,
+    private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,
     private val open: () -> Transport,
 ) {
     @Volatile private var titan: BikeSession? = null
@@ -124,14 +128,22 @@ internal class AfferFreeReader(
                         // Grupetto uses target resistance for its knob and command feedback.
                         emit(Reading(sample.powerRaw / 100f, sample.rpm.toFloat(), sample.target,
                             actualResistance = sample.resistance, motorPosition = sample.position,
-                            targetWatts = sample.targetWatts))
+                            targetWatts = sample.targetWatts, receivedMs = elapsedMs(),
+                            powerMode = sample.powerMode.takeIf { sample.motorDriverId >= 0 },
+                            powerTargetResistance = sample.powerTargetResistance.takeIf {
+                                sample.motorDriverId >= 0 && sample.targetWatts != null && it.isFinite()
+                            },
+                            motorDriverId = sample.motorDriverId.takeIf { it >= 0 },
+                            loadCellId = sample.loadCellId.takeIf { it >= 0 }))
                         delay(Titan.INTERVAL_MS.toLong())
                     }
                 } finally {
                     titan = null
                 }
             }
-            Machine.TREAD -> TreadSession(open()).use { session ->
+            Machine.TREAD -> open().let { port ->
+                TreadSession(port, (port as? UsbPort)?.productId ?: Prism.PRODUCT)
+            }.use { session ->
                 session.connect()
                 while (currentCoroutineContext().isActive) {
                     val sample = session.poll()

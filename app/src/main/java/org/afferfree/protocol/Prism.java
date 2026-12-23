@@ -38,6 +38,13 @@ public final class Prism {
         return bit >= 0 && bit < 128 && (features[bit / 8] & (1 << (bit % 8))) != 0;
     }
 
+    /** The original controller must identify itself consistently in two checked replies. */
+    boolean checkedOriginalStatus(ByteBuffer status) {
+        return supports(VALID_FOOTERS) && major == 2 && (minor == 50 || minor == 74)
+                && Short.reverseBytes(status.getShort(108)) == major
+                && Short.reverseBytes(status.getShort(110)) == minor;
+    }
+
     public static byte[] identify() { return Titan.identify(); }
 
     /** A zero payload leaves the machine's inactivity timer alone. */
