@@ -9,6 +9,7 @@ import android.os.UserManager
 import com.spop.poverlay.BuildConfig
 import com.spop.poverlay.GrupettoApplication
 import com.spop.poverlay.sensor.SensorSelection
+import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.interfaces.installedAfferFree
@@ -229,6 +230,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
     val state = bikeServiceDiscovery.state.value
     val paused = bikeServiceDiscovery.scansPaused
     val metricsResult = equipment?.metricsResult ?: "Not tried"
+    val captured = if (selection == SensorSelection.TreadPlus && emulatedModel == null) equipment?.auroraSnapshot() else null
     val now = Date()
     return withContext(Dispatchers.IO) {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)
@@ -285,10 +287,18 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                 else -> selection.name + if (equipment?.probeV1 == true) " · V1 probe" else ""
             },
             "Selection" to mode,
-            "Readings" to if (status?.connected == true || preview != null) readings else "No verified readings",
+            "Readings" to when {
+                status?.treadMetrics == true -> captured?.callback ?: "No verified readings"
+                status?.connected == true || preview != null -> readings
+                else -> "No verified readings"
+            },
         ) + if (diagnostic != null) listOf(
-            "Reader" to if (aurora && equipment?.liveAurora == true)
-                "Read only · ${status?.provider?.label ?: mode} · provisional mph · estimated power"
+            "Reader" to if (aurora && status?.treadMetrics == true)
+                "Read only · " + if (status.provider == EquipmentProvider.Installed) "AfferFree via MetricsService" else "MetricsService"
+                else if (aurora && status?.localAuroraSteps == true) "Affernet · local adjustments require safety checks"
+                else if (aurora && equipment?.liveAurora == true && status?.connected == true)
+                "Read only · ${status.provider?.label ?: mode} · provisional mph · estimated power"
+                else if (aurora && equipment?.liveAurora == true) "Waiting for live readings"
                 else "Diagnostics only",
             "USB access" to "Grupetto grants shown below",
         ) else listOf(
@@ -306,7 +316,14 @@ internal suspend fun GrupettoApplication.generateBikeReport(
         }
         val standalone = checked {
             val endpoint = installedAfferFree(this@generateBikeReport)
-            if (endpoint == null) "no endpoint" else if (endpoint.managesAffernet) "manages Affernet" else "available"
+            when {
+                endpoint == null -> "no endpoint"
+                aurora && !endpoint.auroraTelemetry -> "no Tread+ support"
+                aurora && !endpoint.accessible(this@generateBikeReport) -> "Tread+ access denied"
+                aurora -> "Tread+ capable"
+                endpoint.managesAffernet -> "manages Affernet"
+                else -> "available"
+            }
         }
         var failure = "timed out"
         val inventory = try {
@@ -331,12 +348,13 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                 val current = readPelotonPlatform(this@generateBikeReport)
                 val detected = directMachine(current) { attachedMachine(this@generateBikeReport) }
                 val observation = if (detected == diagnostic) runInterruptible {
-                    val live = if (aurora) equipment?.auroraReport() else null
-                    live ?: ControllerProbe.inspect(this@generateBikeReport, diagnostic)
+                    if (captured != null) captured.callback ?: "Waiting for Tread+ readings"
+                    else ControllerProbe.inspect(this@generateBikeReport, diagnostic)
                 } else "Platform changed · skipped"
                 add("Callback $observation")
             }
-            add(if (aurora) "Reader Leave Affernet running. Verify mph against the console. No USB access needed."
+            captured?.let { add("Affernet ${it.affernet}") }
+            add(if (aurora) "Reader Leave Affernet running. Compare units with the console. No USB access needed."
                 else "Reader Diagnostics only. Leave USB permissions and Peloton services unchanged.")
         } else recentBikeMessages()
         val checks = if (controller != null) listOf(
@@ -344,7 +362,8 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             "MetricsService" to "${version(WorkoutMetrics.PACKAGE_NAME)} · grant ${grant(WorkoutMetrics.PERMISSION)}",
             "AfferFree app" to "${version(STANDALONE)} · $standalone",
         ) + when {
-            aurora -> treadServiceChecks(inventory, diagnoseTreadMetrics(this@generateBikeReport), ::resolveStockAction)
+            aurora -> treadServiceChecks(inventory, captured?.metrics
+                ?: diagnoseTreadMetrics(this@generateBikeReport), ::resolveStockAction)
             action != null -> listOf(action.substringAfterLast('.') to (resolveStockAction(action) ?: "not visible"))
             else -> emptyList()
         } else listOf(

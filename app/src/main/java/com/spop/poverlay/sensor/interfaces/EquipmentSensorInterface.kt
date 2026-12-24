@@ -19,6 +19,8 @@ import com.spop.poverlay.sensor.discovery.firstBikeSample
 import com.spop.poverlay.sensor.discovery.monitorBikeFrames
 import com.spop.poverlay.sensor.discovery.readBikeDescriptor
 import com.spop.poverlay.sensor.metrics.MetricsSensor
+import com.spop.poverlay.sensor.metrics.TreadFields
+import com.spop.poverlay.sensor.metrics.TreadMetricsResult
 import com.spop.poverlay.sensor.metrics.WorkoutMetrics
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.PowerDisplay
@@ -37,10 +39,12 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.afferfree.AfferFreeService
+import org.afferfree.AuroraAdjustments
 import org.afferfree.AuroraReader
 import org.afferfree.EquipmentEvent
 import org.afferfree.Machine
 import org.afferfree.Reading
+import org.afferfree.TreadMetrics
 import org.afferfree.Waiting
 import org.afferfree.canProbeSensorData
 import org.afferfree.client.AfferFree
@@ -68,11 +72,15 @@ internal enum class EquipmentProvider(val label: String) {
     val afferFree get() = this == Installed || this == BuiltIn
 }
 
+/** One observation taken before report generation starts doing package I/O. */
+internal data class AuroraSnapshot(val callback: String?, val metrics: TreadMetricsResult, val affernet: String)
+
 internal data class EquipmentStatus(
     val message: String, val usbPermissionFor: Machine? = null, val connected: Boolean = false,
     val provider: EquipmentProvider? = null, val calibrationAvailable: Boolean = false,
     val profile: BikeServiceProfile? = null,
     val controller: Machine? = null,
+    val treadMetrics: Boolean = false, val localAuroraSteps: Boolean = false,
 ) {
     val needsBikePlusUsb get() = provider == EquipmentProvider.BuiltIn && usbPermissionFor == Machine.PLUS
 
@@ -118,20 +126,37 @@ internal class EquipmentSensorInterface(
     override val diagnosticsOnly = diagnostic != null
     @Volatile private var latestAurora: AuroraReader.Sample? = null
 
-    internal fun auroraReport(): String? {
-        val reading = latestAurora
-        if (reading != null && SystemClock.elapsedRealtime() - reading.receivedMs() in 0 until AfferFree.AURORA_MAX_AGE_MS) {
-            return reading.summary()
-        }
-        // A report must not start another stock registration while a provider owns the reader.
+    private val currentTreadMetrics = MutableStateFlow<TreadMetrics?>(null)
+    val liveTreadMetrics = currentTreadMetrics.asStateFlow()
+    @Volatile private var auroraStockResult = "Not tried"
+
+    /** Reuse the active reader. Never combine a new update with an older report's readings. */
+    internal fun auroraSnapshot(): AuroraSnapshot? {
+        if (!liveAurora) return null
         val current = status.value
-        return when {
-            !liveAurora -> null
+        val stock = auroraStockResult
+        val update = currentTreadMetrics.value
+        val reading = latestAurora
+        val now = SystemClock.elapsedRealtime()
+        if (current.connected && current.treadMetrics) {
+            val age = update?.let { now - it.receivedMs() }
+            if (update == null || age == null || age !in 0 until AfferFree.METRICS_MAX_AGE_MS) {
+                return AuroraSnapshot("Tread+ readings expired", TreadMetricsResult("Expired"), stock)
+            }
+            val fields = TreadFields(update.speedUnit().ifEmpty { "raw" }, update.inclineUnit().ifEmpty { "raw" }, 2)
+            return AuroraSnapshot(update.summary(),
+                TreadMetricsResult("${update.updates()} updates · ${age} ms ago", fields), stock)
+        }
+        val callback = when {
+            current.connected && reading != null && now - reading.receivedMs() in 0 until AfferFree.AURORA_MAX_AGE_MS ->
+                reading.summary()
             current.connected -> "Tread+ readings expired"
-            current.message.startsWith("Connecting to ") -> current.message
+            current.provider != null -> current.message
             else -> null
         }
+        return AuroraSnapshot(callback, aurora?.metrics?.report() ?: TreadMetricsResult(metricsResult), stock)
     }
+
     override val deviceType = when {
         diagnostic == Machine.AURORA -> DeviceType.Tread
         diagnosticsOnly -> DeviceType.Diagnostics
@@ -370,7 +395,7 @@ internal class EquipmentSensorInterface(
         private suspend fun connectAurora(route: AuroraTelemetry) {
             suspend fun standalone() {
                 val endpoint = try {
-                    installed()
+                    installed()?.takeIf { it.accessible(context) }
                 } catch (denied: SecurityException) {
                     null
                 }
@@ -380,6 +405,9 @@ internal class EquipmentSensorInterface(
             }
             try {
                 route.confirmed.collectLatest { confirmed ->
+                    auroraStockResult = "Not tried"
+                    metricsResult = "Not tried"
+                    route.metrics?.clear()
                     if (!confirmed) {
                         mutableStatus.value = idle
                         return@collectLatest
@@ -388,8 +416,17 @@ internal class EquipmentSensorInterface(
                     while (currentCoroutineContext().isActive) {
                         val started = SystemClock.elapsedRealtime()
                         if (route.preferInstalled) standalone()
+                        auroraStockResult = "Connecting"
                         attempt(EquipmentProvider.Affernet) {
                             readDirect(EquipmentProvider.Affernet, route.stock)
+                        }
+                        // The stock descriptor can be inaccessible to both apps. Try the
+                        // independent workout stream before repeating that path in standalone.
+                        route.metrics?.let { reader ->
+                            metricsResult = "Connecting"
+                            attempt(EquipmentProvider.Metrics) {
+                                readDirect(EquipmentProvider.Metrics, reader.readings.map { it.reading() }.freshAurora())
+                            }
                         }
                         if (!route.preferInstalled) standalone()
                         if (SystemClock.elapsedRealtime() - started >= 30_000) retry = 1_000L
@@ -501,6 +538,10 @@ internal class EquipmentSensorInterface(
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
                 val reason = if (e is TimeoutCancellationException) "telemetry timed out" else e.message ?: e.javaClass.simpleName
                 bikeConnectionHistory.problem(provider, if (e is SecurityException) "access denied" else reason, protocol)
+                if (liveAurora) {
+                    if (provider == EquipmentProvider.Affernet) auroraStockResult = reason
+                    if (provider == EquipmentProvider.Metrics) metricsResult = reason
+                }
                 reportFailure("$name unavailable: $reason")
                 failure = EquipmentStatus("${provider.label} unavailable · $reason", provider = provider, controller = controller)
             } finally {
@@ -524,7 +565,7 @@ internal class EquipmentSensorInterface(
         private suspend fun readDirect(provider: EquipmentProvider, events: Flow<EquipmentEvent>,
             write: ((Int) -> Boolean)? = null) = coroutineScope {
             val sensor = AfferFreeSensorInterface(readerMachine, share = provider == EquipmentProvider.BuiltIn ||
-                (liveAurora && provider == EquipmentProvider.Affernet))
+                (liveAurora && (provider == EquipmentProvider.Affernet || provider == EquipmentProvider.Metrics)))
             val originalBike = readerMachine == Machine.BIKE
             val calibrationSupported = originalBike && !probeV1 && !IsG700CrossTrainer
             var lastSource: String? = null
@@ -604,10 +645,19 @@ internal class EquipmentSensorInterface(
                             powerCalibration?.takeIf { canCalibrate }?.afferFreePower(received, event.watts.toDouble(),
                                 event.rpm.toDouble(), event.resistance, event.adc)
                         } else null
-                        if (liveAurora) latestAurora = checkNotNull(event.aurora)
+                        if (liveAurora) {
+                            check(event.aurora != null || event.treadMetrics != null)
+                            latestAurora = event.aurora
+                            currentTreadMetrics.value = event.treadMetrics
+                            if (provider == EquipmentProvider.Affernet) auroraStockResult = "Live"
+                        }
                         sensor.publish(event, corrected)
                         if (!mutableStatus.value.connected) {
                             val source = when {
+                                liveAurora && metrics -> if (provider == EquipmentProvider.Installed)
+                                    "Tread+ via MetricsService · read only" else "Tread+ read only"
+                                liveAurora && provider == EquipmentProvider.Affernet && AuroraAdjustments.supported() ->
+                                    "Tread+ · provisional mph · estimated power"
                                 liveAurora -> "Tread+ read only · provisional mph · estimated power"
                                 sensorData -> "SensorData"
                                 metrics -> "MetricsService"
@@ -639,12 +689,15 @@ internal class EquipmentSensorInterface(
             bikeConnectionHistory.connected(provider, profile?.protocol, detail)
             if (provider == EquipmentProvider.Metrics) metricsResult = "Live"
             mutableStatus.value = EquipmentStatus("${provider.label} connected$detail", connected = true,
-                provider = provider, calibrationAvailable = calibration, profile = profile, controller = controller)
+                provider = provider, calibrationAvailable = calibration, profile = profile, controller = controller,
+                treadMetrics = currentTreadMetrics.value != null,
+                localAuroraSteps = liveAurora && provider == EquipmentProvider.Affernet && AuroraAdjustments.supported())
             output.send(sensor)
         }
 
         suspend fun clear() {
             latestAurora = null
+            currentTreadMetrics.value = null
             holdReadingsUntilMs = 0L
             writer = null
             ticks?.cancel()

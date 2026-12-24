@@ -1,5 +1,6 @@
 package com.spop.poverlay.sensor.discovery
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -25,6 +27,7 @@ import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.components.SensorPickerScanEffect
 import com.spop.poverlay.ui.theme.greyscale
+import org.afferfree.AuroraAdjustments
 import org.afferfree.ControllerProbe
 import org.afferfree.Machine
 
@@ -48,7 +51,18 @@ internal fun BikeDiscoveryPanel(
         when (controller) {
             Machine.AURORA -> {
                 if (status?.provider != null) {
-                    Text("* Speed in mph is provisional. Check the console units. Power is estimated.")
+                    if (status?.treadMetrics == true) {
+                        Text("Compare readings with the console. Values marked raw have no units.")
+                        Text("Controls unavailable. Tread Lock and the safety key cannot be verified.")
+                    } else if (status?.connected == true) {
+                        Text("* Speed in mph is provisional. Check the console units. Power is estimated.")
+                        if (status?.provider == EquipmentProvider.Affernet && status?.localAuroraSteps == true) {
+                            val screen = LocalContext.current as? Activity
+                            if (screen != null) OutlinedButton({ AuroraAdjustments.show(screen) }, actionSize, enabled = enabled) {
+                                Text("Adjust speed or incline")
+                            }
+                        }
+                    }
                     Text("Leave Affernet running. Generate Report includes raw readings when available.")
                     val choice = if (state.useAfferFree) BikeServiceChoice.Automatic else BikeServiceChoice.AfferFree
                     var confirm by remember { mutableStateOf(false) }
@@ -312,12 +326,12 @@ private fun ConfirmServiceChange(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (choice) {
-                    BikeServiceChoice.Automatic -> Text(if (aurora) "Grupetto will try Affernet first, then installed AfferFree. Both read Tread+ data without controlling the belt."
+                    BikeServiceChoice.Automatic -> Text(if (aurora) "Grupetto will try Affernet, MetricsService, then compatible installed AfferFree. Changing readers leaves Affernet running."
                         else if (diagnostic) "Grupetto will clear your saved reader preference. Diagnostics will stay available."
                         else if (saved == null) "Grupetto will try Peloton’s services first."
                         else "Grupetto will forget your saved service and try Peloton’s services first.")
                     BikeServiceChoice.AfferFree -> Text(if (aurora)
-                        "Grupetto will try installed AfferFree first, then read directly from Affernet. Both keep Affernet running."
+                        "Automatic tries Affernet and MetricsService first. Prefer AfferFree tries the installed app first. Both keep Affernet running."
                         else "Grupetto will try installed AfferFree, then the built-in version. On the original Bike, it may stop Affernet if sensor readings time out.")
                     else -> {
                         profile?.let { Text(it.endpoint.description()) }
