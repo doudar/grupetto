@@ -72,6 +72,9 @@ internal enum class EquipmentProvider(val label: String) {
     val afferFree get() = this == Installed || this == BuiltIn
 }
 
+/** One observation taken before report generation starts doing package I/O. */
+internal data class AuroraSnapshot(val callback: String?, val metrics: TreadMetricsResult, val affernet: String)
+
 internal data class EquipmentStatus(
     val message: String, val usbPermissionFor: Machine? = null, val connected: Boolean = false,
     val provider: EquipmentProvider? = null, val calibrationAvailable: Boolean = false,
@@ -125,40 +128,35 @@ internal class EquipmentSensorInterface(
 
     private val currentTreadMetrics = MutableStateFlow<TreadMetrics?>(null)
     val liveTreadMetrics = currentTreadMetrics.asStateFlow()
-    @Volatile var auroraStockResult = "Not tried"
-        private set
+    @Volatile private var auroraStockResult = "Not tried"
 
-    /** A running Tread+ route owns the only subscription, even during recovery. */
-    internal fun treadMetricsReport(): TreadMetricsResult? {
+    /** Reuse the active reader. Never combine a new update with an older report's readings. */
+    internal fun auroraSnapshot(): AuroraSnapshot? {
         if (!liveAurora) return null
-        val value = currentTreadMetrics.value
-        if (value != null) {
-            val age = SystemClock.elapsedRealtime() - value.receivedMs()
-            if (age !in 0 until AfferFree.METRICS_MAX_AGE_MS) return TreadMetricsResult("Expired")
-            return TreadMetricsResult("${value.updates()} updates · ${age} ms ago",
-                TreadFields(value.speedUnit().ifEmpty { "raw" }, value.inclineUnit().ifEmpty { "raw" }, 2))
-        }
-        return aurora?.metrics?.report() ?: TreadMetricsResult(metricsResult)
-    }
-
-    internal fun auroraReport(): String? {
-        val update = currentTreadMetrics.value
-        if (update != null && SystemClock.elapsedRealtime() - update.receivedMs() in 0 until AfferFree.METRICS_MAX_AGE_MS) {
-            return update.summary()
-        }
-        val reading = latestAurora
-        if (reading != null && SystemClock.elapsedRealtime() - reading.receivedMs() in 0 until AfferFree.AURORA_MAX_AGE_MS) {
-            return reading.summary()
-        }
-        // A report must not start another stock registration while a provider owns the reader.
         val current = status.value
-        return when {
-            !liveAurora -> null
+        val stock = auroraStockResult
+        val update = currentTreadMetrics.value
+        val reading = latestAurora
+        val now = SystemClock.elapsedRealtime()
+        if (current.connected && current.treadMetrics) {
+            val age = update?.let { now - it.receivedMs() }
+            if (update == null || age == null || age !in 0 until AfferFree.METRICS_MAX_AGE_MS) {
+                return AuroraSnapshot("Tread+ readings expired", TreadMetricsResult("Expired"), stock)
+            }
+            val fields = TreadFields(update.speedUnit().ifEmpty { "raw" }, update.inclineUnit().ifEmpty { "raw" }, 2)
+            return AuroraSnapshot(update.summary(),
+                TreadMetricsResult("${update.updates()} updates · ${age} ms ago", fields), stock)
+        }
+        val callback = when {
+            current.connected && reading != null && now - reading.receivedMs() in 0 until AfferFree.AURORA_MAX_AGE_MS ->
+                reading.summary()
             current.connected -> "Tread+ readings expired"
             current.provider != null -> current.message
             else -> null
         }
+        return AuroraSnapshot(callback, aurora?.metrics?.report() ?: TreadMetricsResult(metricsResult), stock)
     }
+
     override val deviceType = when {
         diagnostic == Machine.AURORA -> DeviceType.Tread
         diagnosticsOnly -> DeviceType.Diagnostics

@@ -522,7 +522,7 @@ class EquipmentFallbackTest {
             sendMetrics(callback, 250.0)
             sendTread(callback, 0.0, 0.0)
             assertFalse(sensor.status.value.connected)
-            assertTrue(sensor.treadMetricsReport()!!.outcome.contains("snapshot only"))
+            assertTrue(sensor.auroraSnapshot()!!.metrics.outcome.contains("snapshot only"))
             delay(120)
             sendTread(callback, 1.3, null)
             assertNull(sensor.liveTreadMetrics.value)
@@ -535,16 +535,20 @@ class EquipmentFallbackTest {
             assertFalse(pair.hasUnits())
             assertNull(sensor.bikeControl)
             assertNull(sensor.antPlusTrainer)
-            assertTrue(sensor.auroraReport().orEmpty().contains("1.300 raw"))
-            repeat(3) { assertTrue(sensor.treadMetricsReport()!!.outcome.contains("2 updates")) }
+            val report = checkNotNull(sensor.auroraSnapshot())
+            assertTrue(report.callback.orEmpty().contains("1.300 raw"))
+            assertTrue(report.metrics.outcome.contains("2 updates"))
             delay(5)
             sendTread(callback, 2.2, 1.0)
             sensor.liveTreadMetrics.first { it?.speed() == 2.2 }
             assertEquals(1.0, sensor.liveTreadMetrics.value!!.incline(), 0.0)
+            assertTrue(report.callback.orEmpty().contains("2 updates"))
+            assertTrue(sensor.auroraSnapshot()!!.metrics.outcome.contains("3 updates"))
             identity.value = false
             sensor.status.first { !it.connected }
             while ("release Metrics" !in fixture.calls) delay(5)
             assertNull(sensor.liveTreadMetrics.value)
+            assertNull(sensor.auroraSnapshot()?.callback)
             sendTread(callback, 7.0, 7.0)
             assertNull(sensor.liveTreadMetrics.value)
             assertNull(fixture.metricsCallback)
@@ -565,12 +569,16 @@ class EquipmentFallbackTest {
             sendTread(callback, 6.0, 5.0, true)
             assertEquals(311.4f, sensor.nativePower.first(), 0.2f)
             delay(5)
-            sendTread(callback, 6.0, 5.0)
-            sensor.status.first { it.connected && it.provider == EquipmentProvider.Installed }
+            // Status and the shared reading flow advance independently. Observe the actual
+            // handoff, including the disconnect reset, on one continuous subscription.
+            val speeds = sensor.speed.onEach {
+                if (it == 6f) sendTread(callback, 9.0, 5.0)
+            }.take(3).toList()
+            assertEquals(listOf(6f, 0f, 3.2f), speeds)
+            assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
             assertEquals("MetricsService units changed", sensor.metricsResult)
             assertNull(sensor.liveTreadMetrics.value)
             assertNull(fixture.metricsCallback)
-            assertEquals(3.2f, sensor.speed.first(), 0.001f)
         }
     }
 
@@ -613,7 +621,7 @@ class EquipmentFallbackTest {
             assertEquals(5.1f, sensor.speed.first(), 0.001f)
             assertTrue(sensor.status.value.treadMetrics)
             assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
-            assertNotNull(sensor.treadMetricsReport()?.fields)
+            assertNotNull(sensor.auroraSnapshot()?.metrics?.fields)
             assertEquals(listOf("bind installed", "subscribe"), fixture.calls.toList())
             checkNotNull(fixture.listener).onMetrics(fixture.installedSample().apply { putLong(AfferFree.SEQUENCE, 8) })
             fixture.waitForMetrics()
@@ -683,7 +691,7 @@ class EquipmentFallbackTest {
             assertNull(sensor.antPlusTrainer)
             sensor.requestUsbAccess(automatic = true)
             assertEquals(EquipmentProvider.Installed, sensor.status.value.provider)
-            assertTrue(sensor.auroraReport().orEmpty().contains("targets 65/55"))
+            assertTrue(sensor.auroraSnapshot()?.callback.orEmpty().contains("targets 65/55"))
             val listener = checkNotNull(fixture.listener)
             listener.onMetrics(auroraBundle(101, 42))
             sensor.speed.first { it == 4.2f }
@@ -700,7 +708,7 @@ class EquipmentFallbackTest {
             identity.value = false
             sensor.speed.first { it == 0f }
             assertFalse(sensor.status.value.connected)
-            assertNull(sensor.auroraReport())
+            assertNull(sensor.auroraSnapshot()?.callback)
             assertEquals("release Aurora", fixture.calls.last())
             // Reconnection is a new subscription with a fresh sequence and controller clock.
             fixture.installedSample = { auroraBundle(1, 30) }

@@ -230,6 +230,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
     val state = bikeServiceDiscovery.state.value
     val paused = bikeServiceDiscovery.scansPaused
     val metricsResult = equipment?.metricsResult ?: "Not tried"
+    val captured = if (selection == SensorSelection.TreadPlus && emulatedModel == null) equipment?.auroraSnapshot() else null
     val now = Date()
     return withContext(Dispatchers.IO) {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)
@@ -286,7 +287,11 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                 else -> selection.name + if (equipment?.probeV1 == true) " · V1 probe" else ""
             },
             "Selection" to mode,
-            "Readings" to if (status?.connected == true || preview != null) readings else "No verified readings",
+            "Readings" to when {
+                status?.treadMetrics == true -> captured?.callback ?: "No verified readings"
+                status?.connected == true || preview != null -> readings
+                else -> "No verified readings"
+            },
         ) + if (diagnostic != null) listOf(
             "Reader" to if (aurora && status?.treadMetrics == true)
                 "Read only · " + if (status.provider == EquipmentProvider.Installed) "AfferFree via MetricsService" else "MetricsService"
@@ -342,12 +347,12 @@ internal suspend fun GrupettoApplication.generateBikeReport(
                 val current = readPelotonPlatform(this@generateBikeReport)
                 val detected = directMachine(current) { attachedMachine(this@generateBikeReport) }
                 val observation = if (detected == diagnostic) runInterruptible {
-                    val live = if (aurora) equipment?.auroraReport() else null
-                    live ?: ControllerProbe.inspect(this@generateBikeReport, diagnostic)
+                    if (captured != null) captured.callback ?: "Waiting for Tread+ readings"
+                    else ControllerProbe.inspect(this@generateBikeReport, diagnostic)
                 } else "Platform changed · skipped"
                 add("Callback $observation")
             }
-            if (aurora) equipment?.takeIf { it.liveAurora }?.let { add("Affernet ${it.auroraStockResult}") }
+            captured?.let { add("Affernet ${it.affernet}") }
             add(if (aurora) "Reader Leave Affernet running. Compare units with the console. No USB access needed."
                 else "Reader Diagnostics only. Leave USB permissions and Peloton services unchanged.")
         } else recentBikeMessages()
@@ -356,7 +361,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             "MetricsService" to "${version(WorkoutMetrics.PACKAGE_NAME)} · grant ${grant(WorkoutMetrics.PERMISSION)}",
             "AfferFree app" to "${version(STANDALONE)} · $standalone",
         ) + when {
-            aurora -> treadServiceChecks(inventory, equipment?.treadMetricsReport()
+            aurora -> treadServiceChecks(inventory, captured?.metrics
                 ?: diagnoseTreadMetrics(this@generateBikeReport), ::resolveStockAction)
             action != null -> listOf(action.substringAfterLast('.') to (resolveStockAction(action) ?: "not visible"))
             else -> emptyList()

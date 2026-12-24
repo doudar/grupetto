@@ -210,9 +210,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         SettingsTile(current.second, Modifier.weight(1f).fillMaxHeight(), Color(0xFFFBBF24),
                             action = {
                                 if (current.first == "diagnostics") GenerateReportButton {
-                                    val readings = if (equipment?.treadMetrics == true)
-                                        viewModel.treadMetrics?.value?.summary() ?: "Readings expired"
-                                    else if (viewModel.liveAurora)
+                                    val readings = if (viewModel.liveAurora)
                                         "${displayMetric(speed, 1)} mph (provisional) · ${displayMetric(incline, 1)}% · ${displayMetric(watts)} W (estimated)"
                                     else if (viewModel.isTread)
                                         "${displayMetric(speed, 1)} mph · ${displayMetric(incline, 1)}% incline"

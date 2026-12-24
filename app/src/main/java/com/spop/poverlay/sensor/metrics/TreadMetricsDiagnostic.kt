@@ -54,20 +54,22 @@ internal fun treadFields(event: Any?): TreadFields? {
 
 internal data class TreadMetricsResult(val outcome: String, val fields: TreadFields? = null)
 
-private class TreadObservation(private val stream: TreadMetrics.Stream? = null) {
+private class TreadObservation(private val live: Boolean = false) {
     private var callbacks = 0
     private var unreadable = 0
     private var best: TreadFields? = null
     private var receivedAt = 0L
 
+    private var snapshotSeen = false
     private var sustained = false
 
-    @Synchronized fun receive(data: Parcel): TreadMetrics? {
+    @Synchronized fun receive(data: Parcel, stream: TreadMetrics.Stream? = null): TreadMetrics? {
         callbacks++
         try {
             val received = SystemClock.elapsedRealtime()
             val event = data.metricsEvent()
             val sample = stream?.receive(event, received)
+            if (!snapshotSeen && stream?.last() != null) snapshotSeen = true
             // After the first complete live pair, keep only the count, labels and receipt time.
             if (sample != null) {
                 if (sustained) {
@@ -91,10 +93,10 @@ private class TreadObservation(private val stream: TreadMetrics.Stream? = null) 
     @Synchronized fun result(): TreadMetricsResult {
         val count = if (callbacks == 1) "1 callback" else "$callbacks callbacks"
         val outcome = when {
-            callbacks == 0 -> if (stream == null) "No callbacks in 3 s · inconclusive" else "No callbacks yet"
-            stream != null && !sustained && stream.last() != null ->
+            callbacks == 0 -> if (live) "No callbacks yet" else "No callbacks in 3 s · inconclusive"
+            live && !sustained && snapshotSeen ->
                 "$count · snapshot only · waiting for repeated speed and incline"
-            stream != null && !sustained && best?.numeric == 2 -> "$count · invalid values or units"
+            live && !sustained && best?.numeric == 2 -> "$count · invalid values or units"
             best != null -> "$count · map ${SystemClock.elapsedRealtime() - receivedAt} ms ago"
             else -> "$count · no tread map"
         }
@@ -117,18 +119,20 @@ internal class LiveTreadMetrics(
         withBikeService(context, WorkoutMetrics::intent) { service ->
             check(readBikeDescriptor(service) == WorkoutMetrics.ACTION) { "Unexpected MetricsService interface" }
             val updates = Channel<TreadMetrics>(Channel.CONFLATED)
-            val active = TreadObservation(TreadMetrics.Stream())
+            // The callback owns all sample data. Only diagnostic metadata survives disconnects.
+            val stream = TreadMetrics.Stream()
+            val active = TreadObservation(live = true)
             observation = active
             val callback = MetricsCallback { data ->
                 try {
-                    active.receive(data)?.let { updates.trySend(it) }
+                    active.receive(data, stream)?.let { updates.trySend(it) }
                 } catch (changed: IOException) {
                     updates.close(changed)
                 }
             }
             val death = IBinder.DeathRecipient { updates.cancel() }
-            service.linkToDeath(death, 0)
             try {
+                service.linkToDeath(death, 0)
                 WorkoutMetrics.withCallback(service, callback) {
                     while (currentCoroutineContext().isActive) {
                         val result = updates.receiveCatching()
