@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
-import android.graphics.Bitmap
-import java.io.File
 
 class FlywheelTemperatureUiTest {
     @get:Rule val compose = createComposeRule()
@@ -138,6 +136,31 @@ class FlywheelTemperatureUiTest {
         compose.runOnIdle { assertEquals(30.0, state.value.celsius, 0.0) }
     }
 
+    @Test fun roomControlAndAllCaptureSlidersFitTabletViewport() {
+        compose.setContent { MaterialTheme(colors = androidx.compose.material.darkColors(), typography = com.spop.poverlay.ui.theme.Typography) {
+            CalibrationStreamSettingsDialog(CalibrationStreamSettings(), {}, {}, onRoomTemperature = {})
+        } }
+        compose.onNodeWithTag("room-temperature-input").assertIsDisplayed()
+        compose.onNodeWithTag("room-baseline-explanation").assertIsDisplayed()
+        val viewport = compose.onNodeWithTag("capture-settings-body").getUnclippedBoundsInRoot()
+        listOf("settle", "cadence", "resistance", "tolerance", "noise", "confirmation").forEach {
+            val bounds = compose.onNodeWithTag("capture-hint-$it").getUnclippedBoundsInRoot()
+            assertTrue("$it clipped at top", bounds.top >= viewport.top)
+            assertTrue("$it clipped at bottom", bounds.bottom <= viewport.bottom)
+        }
+        compose.onNodeWithTag("room-temperature-unit").performClick()
+        compose.onNodeWithTag("room-temperature-input").assertTextContains("22.22")
+        compose.onNodeWithText("°C").assertIsDisplayed()
+        val field = compose.onNodeWithTag("room-temperature-input").getUnclippedBoundsInRoot()
+        val toggle = compose.onNodeWithTag("room-temperature-unit").getUnclippedBoundsInRoot()
+        assertTrue(toggle.left >= field.left && toggle.right <= field.right)
+        assertTrue(toggle.top >= field.top && toggle.bottom <= field.bottom)
+        saveCalibrationScreenshot("temperature-settings.png", external = true)
+    }
+}
+
+// Keep preferences and tracker tests independent of the UI and window lifecycle.
+class FlywheelTemperaturePersistenceTest {
     @Test fun unitPreferencePersistsWithoutRetimestampingCheckpointOrPackets() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = base.getSharedPreferences("thermal-unit-fixture", Context.MODE_PRIVATE)
@@ -221,32 +244,5 @@ class FlywheelTemperatureUiTest {
             assertEquals(original,tracker.temperatureAt(1000))
             assertEquals(setOf("checkpoint"),prefs.all.keys)
         } finally { scope.cancel(); prefs.edit().clear().commit() }
-    }
-
-    @Test fun roomControlAndAllCaptureSlidersFitTabletViewport() {
-        compose.setContent { MaterialTheme(colors = androidx.compose.material.darkColors(), typography = com.spop.poverlay.ui.theme.Typography) {
-            CalibrationStreamSettingsDialog(CalibrationStreamSettings(), {}, {}, onRoomTemperature = {})
-        } }
-        compose.onNodeWithTag("room-temperature-input").assertIsDisplayed()
-        compose.onNodeWithTag("room-baseline-explanation").assertIsDisplayed()
-        val viewport = compose.onNodeWithTag("capture-settings-body").getUnclippedBoundsInRoot()
-        listOf("settle", "cadence", "resistance", "tolerance", "noise", "confirmation").forEach {
-            val bounds = compose.onNodeWithTag("capture-hint-$it").getUnclippedBoundsInRoot()
-            assertTrue("$it clipped at top", bounds.top >= viewport.top)
-            assertTrue("$it clipped at bottom", bounds.bottom <= viewport.bottom)
-        }
-        compose.onNodeWithTag("room-temperature-unit").performClick()
-        compose.onNodeWithTag("room-temperature-input").assertTextContains("22.22")
-        compose.onNodeWithText("°C").assertIsDisplayed()
-        val field = compose.onNodeWithTag("room-temperature-input").getUnclippedBoundsInRoot()
-        val toggle = compose.onNodeWithTag("room-temperature-unit").getUnclippedBoundsInRoot()
-        assertTrue(toggle.left >= field.left && toggle.right <= field.right)
-        assertTrue(toggle.top >= field.top && toggle.bottom <= field.bottom)
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val screenshot = instrumentation.uiAutomation.takeScreenshot()
-        File(instrumentation.targetContext.getExternalFilesDir(null), "temperature-settings.png").outputStream().use {
-            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
-        screenshot.recycle()
     }
 }

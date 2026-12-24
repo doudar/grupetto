@@ -33,7 +33,10 @@ class TreadDataTest {
 
         override fun readLong(): Long = buf.long
 
+        var lastStringStart = -1
+
         override fun readString(): String? {
+            lastStringStart = buf.position()
             val len = buf.int
             if (len < 0) return null
             val chars = CharArray(len)
@@ -107,6 +110,36 @@ class TreadDataTest {
             val source = sourceAtBody(readFixture(name))
             TreadData(source)
             assertEquals("dataAvail should be 0 after reading 76 fields ($name)", 0, source.dataAvail())
+        }
+    }
+
+    @Test
+    fun `all known callback boundaries and resistance and ADC tails`() {
+        val captured = readFixture("idle_0.parcel")
+        val original = sourceAtBody(captured)
+        assertEquals(76, TreadData(original).fieldCount)
+        // The final string is field 73. Four status integers come before it.
+        val short = captured.copyOf(original.lastStringStart - 16)
+        val mid = captured.copyOf(captured.size - 8)
+        val modern = ByteBuffer.allocate(mid.size + 20).order(ByteOrder.LITTLE_ENDIAN)
+            .put(mid).putInt(18).putInt(17).putInt(320).putInt(1801).putInt(1).array()
+        for ((count, bytes) in listOf(68 to short, 74 to mid, 76 to captured, 79 to modern)) {
+            val input = sourceAtBody(bytes)
+            val data = TreadData(input)
+            assertEquals(count, data.fieldCount)
+            assertEquals(0, input.dataAvail())
+            assertEquals(125, data.mcbMaxSpeed)
+            assertEquals(0, data.mcbCurrentSpeed)
+            if (count == 79) {
+                assertEquals(18, data.targetResistance)
+                assertEquals(17, data.currentResistance)
+                assertEquals(320, data.adcLow)
+                assertEquals(1801, data.adcHigh)
+                assertEquals(true, data.isAdcCalibrated)
+            }
+        }
+        for (truncated in listOf(short + ByteArray(4), mid + ByteArray(4), modern.copyOf(modern.size - 4))) {
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { TreadData(sourceAtBody(truncated)) }
         }
     }
 

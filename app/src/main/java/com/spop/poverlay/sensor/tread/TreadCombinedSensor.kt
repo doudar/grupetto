@@ -1,6 +1,7 @@
 package com.spop.poverlay.sensor.tread
 
 import android.content.Context
+import com.spop.poverlay.sensor.callbackClient
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.Parcel
@@ -51,6 +52,7 @@ class TreadCombinedSensor(
     private val connection: ServiceConnection? = null
 ) : EquipmentReader() {
     override val deviceType = DeviceType.Tread
+    private val clientName by lazy { context.callbackClient("com.onepeloton.affernetservice", context.packageName) }
     private val mutablePower = MutableSharedFlow<Float>(
         replay = 1,
         extraBufferCapacity = 64,
@@ -188,8 +190,10 @@ class TreadCombinedSensor(
             data.writeStrongBinder(callbackBinder)
             // arg2 is null; arg3 is grupetto's OWN package name (RemoteCallbackList
             // cookie). Never a Peloton package name (see research doc section 7.3).
-            data.writeString(null)
-            data.writeString(context.packageName)
+            clientName?.let {
+                data.writeString(null)
+                data.writeString(it)
+            }
 
             Timber.d("Registering tread callback with interface: $INTERFACE_DESCRIPTOR")
             val success = guardedTransact(REGISTER_CODE, data, reply, 0)
@@ -230,7 +234,7 @@ class TreadCombinedSensor(
         try {
             data.writeInterfaceToken(INTERFACE_DESCRIPTOR)
             data.writeStrongBinder(callbackBinder)
-            data.writeString(context.packageName)
+            clientName?.let(data::writeString)
 
             val success = guardedTransact(UNREGISTER_CODE, data, reply, 0)
             if (success) {

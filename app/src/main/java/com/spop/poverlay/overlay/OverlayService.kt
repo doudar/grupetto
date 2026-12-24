@@ -100,6 +100,10 @@ class OverlayService : LifecycleEnabledService() {
 
     override fun onCreate() {
         super.onCreate()
+        if ((application as GrupettoApplication).sensorInterface.diagnosticsOnly) {
+            stopSelf()
+            return
+        }
         mutableIsRunning.value = true
         // OverlayService owns foreground priority and the wake lock while active; stop any
         // headless transport service so there is only one persistent notification.
@@ -138,6 +142,7 @@ class OverlayService : LifecycleEnabledService() {
 
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if ((application as GrupettoApplication).sensorInterface.diagnosticsOnly) return START_NOT_STICKY
         Timber.i("overlay service received intent")
         (application as GrupettoApplication).statusChipHost.ensureStarted()
         syncBackgroundExecutionGuards()

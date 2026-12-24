@@ -20,6 +20,7 @@ class BootReceiver internal constructor(
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if ((context.applicationContext as? GrupettoApplication)?.sensorInterface?.diagnosticsOnly == true) return
 
         val prefs = context.getSharedPreferences(ConfigurationRepository.SharedPrefsName, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(ConfigurationRepository.Preferences.AutoStartOnBoot.key, false)) {

@@ -7,7 +7,17 @@ public final class TreadStatus {
     public final int speed, incline, targetSpeed, targetIncline, maxSpeed, maxIncline;
     public final int person, key, rpm;
 
-    TreadStatus(byte[] frame, boolean requireFooter) {
+    public final int health, eventCount, logFlags, watchdogMaxIdle, watchdogResets;
+    public final boolean hasHealth;
+    private final int lock;
+
+    public int sleepLock() { return lock; }
+    public boolean logAvailable() { return logFlags >= 0 && (logFlags & 1) != 0; }
+    public boolean stopEvent() { return logFlags >= 0 && (logFlags & 2) != 0; }
+
+    TreadStatus(byte[] frame, Prism platform, boolean variant) {
+        boolean requireFooter = platform.supports(Prism.VALID_FOOTERS);
+        boolean lockPresent = platform.supports(Prism.SLEEP_LOCK);
         if (frame.length != Prism.SIZE && frame.length != Prism.LEGACY_SIZE) {
             throw new IllegalArgumentException("Unexpected Prism packet length");
         }
@@ -26,5 +36,13 @@ public final class TreadStatus {
         person = frame[96] & 255;
         key = frame[134] & 255;
         rpm = frame[153] & 255;
+        boolean original = !variant && platform != null && platform.checkedOriginalStatus(data);
+        hasHealth = variant || original;
+        health = hasHealth ? Integer.reverseBytes(data.getInt(201)) : frame[201] & 127;
+        lock = hasHealth && lockPresent ? frame[205] & 255 : -1;
+        eventCount = original ? frame[196] & 255 : -1;
+        logFlags = original ? frame[197] & 255 : -1;
+        watchdogMaxIdle = original ? Short.reverseBytes(data.getShort(198)) & 0xffff : -1;
+        watchdogResets = original ? frame[200] & 255 : -1;
     }
 }

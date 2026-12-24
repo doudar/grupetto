@@ -101,6 +101,7 @@ internal class AfferFreeApi(
         check(client != null) { "Subscribe before requesting resistance" }
         val sample = last
         check(sample?.getString(MACHINE) == BIKE_PLUS && isFresh(sample) &&
+            !sample.containsKey(TARGET_WATTS) && sample.getInt(POWER_MODE, 0) == 0 &&
             control?.requestAfferFreeResistance(client, percent) == true) { "Bike+ control unavailable" }
     }
 

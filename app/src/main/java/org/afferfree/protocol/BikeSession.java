@@ -36,7 +36,7 @@ public final class BikeSession implements AutoCloseable {
         current = null;
         byte[] frame = exchange(Titan.poll(), Titan.SIZE, Titan.TIMEOUT_MS);
         try {
-            current = new BikeStatus(frame);
+            current = new BikeStatus(frame, platform);
             received = now.getAsLong();
             return current;
         } catch (IllegalArgumentException e) {
@@ -46,7 +46,8 @@ public final class BikeSession implements AutoCloseable {
     }
 
     public synchronized BikeStatus snapshot() {
-        if (now.getAsLong() - received > TimeUnit.MILLISECONDS.toNanos(500)) current = null;
+        long age = now.getAsLong() - received;
+        if (age < 0 || age > TimeUnit.MILLISECONDS.toNanos(500)) current = null;
         return current;
     }
 
@@ -55,6 +56,9 @@ public final class BikeSession implements AutoCloseable {
         requireConnected();
         if (value < 0 || value > 100) throw new IllegalArgumentException("Resistance outside 0..100");
         if (snapshot() == null) throw new IOException("Waiting for fresh Bike+ data");
+        if (current.targetWatts != null || (platform.is511() && current.powerMode != 0)) {
+            throw new IOException("Stop Bike+ power mode before setting resistance");
+        }
         exchange(Titan.packet(0x6459, (byte) value), 0, Titan.TIMEOUT_MS);
     }
 

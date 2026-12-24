@@ -8,6 +8,7 @@ import com.spop.poverlay.antplus.AntPlusServer
 import com.spop.poverlay.ble.BleServer
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
+import com.spop.poverlay.sensor.interfaces.auroraTelemetry
 import com.spop.poverlay.sensor.interfaces.LiveEquipment
 import com.spop.poverlay.sensor.interfaces.directMachine
 import com.spop.poverlay.sensor.interfaces.DummySensorInterface
@@ -43,8 +44,18 @@ class GrupettoApplication : Application() {
     }
     // Use one detection result for both Bluetooth and every overlay instance.
     internal val platform by lazy { readPelotonPlatform(this) }
-    val sensorSelection by lazy { selectSensorForCurrentDevice(platform) }
-    val bikeServiceDiscovery by lazy { com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this) }
+    internal val directController by lazy {
+        directMachine(platform) {
+            val usb = org.afferfree.attachedMachine(this)
+            if (usb == Machine.NONE && org.afferfree.isOriginalBike(Build.MODEL)) Machine.BIKE else usb
+        }
+    }
+    val sensorSelection by lazy {
+        selectSensorForCurrentDevice(platform, directController, bikeServiceDiscovery.useAfferFree)
+    }
+    val bikeServiceDiscovery by lazy {
+        com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this, controller = directController)
+    }
     internal var liveEquipment: LiveEquipment? = null
         private set
     internal val equipment get() = liveEquipment as? EquipmentSensorInterface
@@ -110,7 +121,7 @@ class GrupettoApplication : Application() {
         }
         val bike = createSensorInterface()
         liveEquipment = bike as? LiveEquipment
-        sensorInterface = if (emulatedModel == null) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
+        sensorInterface = if (emulatedModel == null && !bike.diagnosticsOnly) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
             bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
         ) else bike
         bleServer = BleServer(this, bluetoothManager, sensorInterface)
@@ -119,12 +130,12 @@ class GrupettoApplication : Application() {
 
     private fun createSensorInterface(): SensorInterface {
         emulatedModel?.let { return com.spop.poverlay.sensor.interfaces.EmulatedSensorInterface(it) }
-        bikeServiceDiscovery.selectedProfile()?.let { profile ->
+        bikeServiceDiscovery.selectedProfile()?.takeIf { sensorSelection.acceptsBikeProfile }?.let { profile ->
             return com.spop.poverlay.sensor.discovery.DiscoveredBikeSensorInterface(this, profile,
                 bikeServiceDiscovery::connectionStatus)
         }
         // Detection is synchronous and reads Settings.Global["peloton_platform"], the
-        // value affernetservice writes from the mainboard USB VID/PID ("prism" = Tread,
+        // value affernetservice writes from the mainboard USB VID/PID ("prism" = Tread, "aurora" = Tread+,
         // "titan" = Bike+, "caesar" = Row). The tablet model string is NOT usable: Bike+,
         // Tread and Row all ship the Topaz tablet and report PLTN-TTR01. deviceType — and
         // thus the FTMS characteristic BleServer builds at start() — is therefore correct
@@ -140,13 +151,12 @@ class GrupettoApplication : Application() {
         )
         val forced = bikeServiceDiscovery.useAfferFree
         if (!forced && selection == SensorSelection.Dummy) return DummySensorInterface()
-        val machine = directMachine(platform) {
-            if (org.afferfree.isOriginalBike(Build.MODEL)) Machine.BIKE else org.afferfree.attachedMachine(this)
-        }
+        val machine = directController
         return EquipmentSensorInterface(this, sensorScope, machine ?: Machine.NONE,
-            com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL,
-                titanAttached = machine == Machine.PLUS),
-            native = selection.takeUnless { forced },
+            com.spop.poverlay.control.supportsBikeControl(Build.BRAND == "Peloton", platform, Build.MODEL, machine),
+            native = selection.nativeReader(forced),
+            aurora = if (selection == SensorSelection.TreadPlus && Machine.confirmedAurora(platform))
+                auroraTelemetry(forced) else null,
             allowV1Fallback = selection == SensorSelection.BikePlus && canProbeG700Bike(Build.MODEL, platform, machine),
             powerCalibration = grupettoCalibration,
             pauseScans = bikeServiceDiscovery::pauseScans,

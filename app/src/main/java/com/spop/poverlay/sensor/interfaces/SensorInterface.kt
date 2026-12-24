@@ -6,9 +6,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 /** Distinguishes the kind of Peloton hardware backing a [SensorInterface]. */
-enum class DeviceType { Bike, Tread }
+enum class DeviceType { Bike, Tread, Diagnostics }
 
 interface SensorInterface {
+    val diagnosticsOnly: Boolean get() = false
     val bikeControl: com.spop.poverlay.control.BikeControl? get() = null
     val power: Flow<Float>
     /** Display and broadcasts share selected watts; ERG has separate pedal feedback. */

@@ -18,8 +18,24 @@ In the default connection mode, Peloton's `peloton_platform` setting identifies 
 Tread (`prism` or a `prism-` variant). The tablet model alone is not sufficient.
 On a detected Tread, both overlay sizes show speed and incline, with speed selected
 for the graph by default. Bike power, cadence, resistance, and cycling calorie
-estimates remain on the bike display. Missing or unknown platform values retain
-the existing bike behavior. Tread+ is not included in this support.
+estimates remain on the bike display. With no platform setting, dedicated USB
+controller IDs take precedence over shared tablet models.
+
+**Tread+ (Aurora) has experimental live readings.** On a confirmed Tread+,
+including the G700, Grupetto tries Affernet and falls back to MetricsService.
+Leave Affernet running and USB permissions unchanged. In **Diagnostics**, look
+for updating speed and incline. An increasing **Updates** count with **raw**
+values means the service supplied no units for those values. Compare them with
+the console. With the belt stopped, tap **Generate Report** and review the
+[Tread+ report](docs/bike-service-discovery.md#tread-aurora). MetricsService
+cannot control the belt or incline. [Local adjustments](docs/bike-service-discovery.md#local-adjustments-on-supported-consoles)
+require an eligible direct Affernet connection and a separate confirmation
+during an existing run. Hardware validation is pending.
+
+**Row (Caesar) and Phoenix** have [read-only diagnostics](docs/bike-service-discovery.md#other-controllers).
+**FlatIron** has experimental cadence, power and resistance readings through
+Affernet, a compatible AfferFree service or the built-in USB reader. It has no
+motor control or calibration support. These paths still need hardware testing.
 
 The Tread connection reads telemetry only; it does not control belt speed or incline.
 

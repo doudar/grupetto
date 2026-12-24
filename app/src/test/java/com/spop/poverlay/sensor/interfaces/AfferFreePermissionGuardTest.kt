@@ -59,6 +59,23 @@ class AfferFreePermissionGuardTest {
     }
 
     @Test
+    fun `resolveInstalledAfferFree reports Tread+ support separately from the permission grant`() {
+        for (supported in listOf(true, false)) for (granted in listOf(true, false)) {
+            val endpoint = resolveInstalledAfferFree(
+                candidates = listOf(mockk<Intent>(relaxed = true)),
+                resolveService = {
+                    ResolvedAfferFreeService(exported = true, managesAffernet = false,
+                        permission = AFFERFREE_BIKE_PERMISSION, auroraTelemetry = supported)
+                },
+                isPermissionGranted = { granted },
+            )
+
+            assertEquals(supported, endpoint!!.auroraTelemetry)
+            assertEquals(granted, endpoint.permissionGranted)
+        }
+    }
+
+    @Test
     fun `resolveInstalledAfferFree flags permissionGranted false for install-order trap`() {
         val equipmentIntent = mockk<Intent>(relaxed = true)
         val checkedPermissions = mutableListOf<String>()

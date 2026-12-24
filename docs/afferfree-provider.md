@@ -53,10 +53,11 @@ Binding shares Grupetto's [current sensor selection](bike-service-discovery.md),
 | --- | --- | --- |
 | `usb` | Built-in AfferFree using direct USB | 500 ms |
 | `sensor_data` | Original Bike SensorData, including the built-in serial path | 1,000 ms |
-| `metrics_service` | Original Bike workout metrics without raw sensor or control data | 2,500 ms |
+| `metrics_service` | Original Bike workout metrics or current Tread+ speed and incline | 2,500 ms |
 | `grupetto_native` | Grupetto's native Affernet connection | 500 ms |
+| `aurora_stock` | Read-only Tread+ via the stock Aurora callback | 2,500 ms |
 
-Each update represents one complete reading. Bike metrics include watts, cadence and actual resistance. Bike+ also reports target resistance. Fresh external power takes priority over bike watts. Tread speed is in mph and grade is a percentage. Check for optional fields before using them. A zero measurement can be valid.
+Each update represents one complete reading. Bike metrics include watts, cadence and actual resistance. Bike+ also reports target resistance and, when available, motor position in reported counts. Check for `MOTOR_POSITION` before reading it. The built-in reader preserves the hardware sample time. Titan 5.11 can also supply raw driver and load-cell IDs, power mode, target watts and the separate floating-point power-follow resistance. Fresh external power takes priority over bike watts. Tread speed is in mph and grade is a percentage. Check for optional fields before using them. A zero measurement can be valid.
 
 Use `subscribe` for new readings and `getLatest()` for a snapshot. Check `AfferFree.isFresh` at the point of use. A null snapshot means the reading has expired or the reader is offline. Check `getConnectionError()` for status. Clear local values on `onDisconnected()` and always unsubscribe and unbind when finished.
 
@@ -65,6 +66,12 @@ Android can still list the Grupetto component when standalone is installed. Grup
 When standalone takes over, every subscribed listener receives `onDisconnected()`, even before the first reading or after an earlier sensor disconnect. Check for standalone on that callback. If it now resolves, unbind and repeat discovery. A sensor disconnect alone can resolve on the same subscription.
 
 Also unbind and repeat discovery after an AfferFree package change, null binding or binding death. Handle `SecurityException` if access changes between discovery and binding.
+
+On supported original Prism controllers, the built-in reader reports `TREAD_HEALTH` independently of `TREAD_LOCKED`. A missing lock value means unknown. Optional event and watchdog counters require checked, matching 2.50 or 2.74 firmware. The L/B products use a separate layout. Tread+ readings use the equipment API only.
+
+When `MACHINE=tread_plus` and `SOURCE=aurora_stock`, `SPEED_RAW` and `GRADE_RAW` are current readings. `TARGET_SPEED_RAW` and `TARGET_GRADE_RAW` are targets. Values are in tenths. The clock in `CONTROLLER_TIME` is only comparable within a session. Use `RECEIVED_MS` to expire cached data. Preserve `STOCK_VERSION` and `SPEED_UNIT_RAW` for diagnostics. `SPEED_UNIT_CONFIRMED` is false. Speed in mph is provisional even when the raw unit is zero. Power on the diagnostic screen is estimated. The equipment API supplies no measured watts or safety state for Tread+. USB-only clients receive no Aurora data. Grupetto never republishes an installed AfferFree subscription.
+
+For `MACHINE=tread_plus` and `SOURCE=metrics_service`, read `METRICS_SPEED` and `METRICS_INCLINE` as doubles in the original scale. `METRICS_SPEED_UNIT` and `METRICS_INCLINE_UNIT` contain the recognized units or empty strings. `SPEED_MPH` and `GRADE_PERCENT` are optional and require the corresponding label. Check for each key before use. An unlabeled value must stay raw. `METRICS_UPDATES` counts complete pairs within the subscription. The stream begins publishing after repeated updates and expires from `RECEIVED_MS`. It carries no targets, hardware clock, measured power, lock or key state.
 
 ## Bike+ resistance
 

@@ -35,6 +35,10 @@ class ConfigurationViewModel(
 ) : AndroidViewModel(application) {
     val emulatedModel get() = (getApplication<Application>() as GrupettoApplication).emulatedModel
     val isPreview get() = emulatedModel != null
+    // A diagnostic report needs neither a floating window nor a broadcast session.
+    val diagnosticsOnly = (application as GrupettoApplication).sensorInterface.diagnosticsOnly
+    val liveAurora = (application as GrupettoApplication).equipment?.liveAurora == true
+    internal val treadMetrics = (application as GrupettoApplication).equipment?.liveTreadMetrics
     fun emulateModel(model: com.spop.poverlay.sensor.interfaces.EmulatedModel?) {
         val app = getApplication<Application>() as GrupettoApplication
         app.stopService(Intent(app, OverlayService::class.java))
@@ -337,14 +341,16 @@ class ConfigurationViewModel(
 
     init {
         updatePermissionState()
-        if (!isPreview) HeartRateManager.start(getApplication())
-        if (!isPreview) powerMeters.start()
-        syncOutboundTransports()
-        syncAntPlusTransport()
+        if (!isPreview && !diagnosticsOnly) {
+            HeartRateManager.start(getApplication())
+            powerMeters.start()
+            syncOutboundTransports()
+            syncAntPlusTransport()
+        }
     }
 
     private fun updatePermissionState() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        if (!diagnosticsOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             showPermissionInfo.value = !Settings.canDrawOverlays(getApplication())
         } else {
             showPermissionInfo.value = false
@@ -464,7 +470,7 @@ class ConfigurationViewModel(
     }
 
     private fun syncHeadlessTransportService() {
-        if (isPreview || isQuitting) return
+        if (isPreview || isQuitting || diagnosticsOnly) return
         OutboundTransportService.sync(
             context = getApplication(),
             bleActive = bleTxEnabled.value && hasOutboundBlePermissions(),
@@ -624,6 +630,7 @@ class ConfigurationViewModel(
     fun onAppResumed() {
         isQuitting = false
         OverlayService.configurationVisible.value = true
+        if (diagnosticsOnly) return
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
                 getApplication(),
@@ -646,7 +653,7 @@ class ConfigurationViewModel(
     fun onAppStopped() {
         boardCalibration.close()
         OverlayService.configurationVisible.value = false
-        if (isQuitting) return
+        if (isQuitting || diagnosticsOnly) return
         if (isOverlayRunning.value) {
             ContextCompat.startForegroundService(
                 getApplication(),

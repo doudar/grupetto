@@ -1,6 +1,7 @@
 package com.spop.poverlay.sensor.discovery
 
 import android.content.Context
+import com.spop.poverlay.sensor.callbackClient
 import android.os.IBinder
 import com.spop.poverlay.sensor.withBikeService
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
@@ -46,7 +47,7 @@ internal suspend fun <T> withBikeBinding(context: Context, endpoint: BikeService
 
 /** Only telemetry adapters are available here. Discovered services never enable motor/calibration writes. */
 internal suspend fun <T> withKnownBikeTelemetry(binder: IBinder, protocol: BikeProtocol,
-    clientName: String, block: suspend (SensorInterface) -> T): T = coroutineScope {
+    clientName: String?, block: suspend (SensorInterface) -> T): T = coroutineScope {
     when (protocol) {
         BikeProtocol.AffernetV1 -> {
             val sensor = V1NewCombinedSensor(binder, clientName)
@@ -98,7 +99,8 @@ class DiscoveredBikeSensorInterface internal constructor(
                 check(BikeProtocol.identify(descriptor, profile.endpoint.action) == profile.protocol) {
                     "Service interface changed. Reopen Diagnostics to check. Received $descriptor"
                 }
-                withKnownBikeTelemetry(binder, profile.protocol, "Grupetto") { connected ->
+                withKnownBikeTelemetry(binder, profile.protocol,
+                    context.callbackClient(profile.endpoint.packageName, "Grupetto")) { connected ->
                     firstBikeSample(connected)
                     status(EquipmentStatus("${profile.protocol.label} connected", connected = true, profile = profile))
                     emit(connected)

@@ -28,6 +28,10 @@ internal object WorkoutMetrics {
     fun available(context: Context): Boolean {
         val platform = readPelotonPlatform(context)
         if (knownNonBikePlatform(platform) || platform?.trim()?.substringBefore('-').equals("titan", true)) return false
+        return accessible(context)
+    }
+
+    internal fun accessible(context: Context): Boolean {
         val pm = context.packageManager
         val info = pm.resolveService(intent(), 0)?.serviceInfo ?: return false
         if (info.packageName != PACKAGE_NAME || !info.enabled || !info.exported) return false
@@ -69,17 +73,21 @@ internal object WorkoutMetrics {
     /** Listen to an existing stream only. Its workout and hardware state belong to Peloton. */
     suspend fun listen(service: IBinder, read: suspend (MetricsSensor) -> Unit) {
         val sensor = MetricsSensor()
-        val registration = Subscription(service, REGISTER, sensor.callback)
+        withCallback(service, sensor.callback) { read(sensor) }
+    }
+
+    internal suspend fun withCallback(service: IBinder, callback: MetricsCallback, read: suspend () -> Unit) {
+        val registration = Subscription(service, REGISTER, callback)
         try {
             registration.send()
-            read(sensor)
+            read()
         } finally {
-            sensor.detach()
+            callback.detach()
             // A previous teardown may still be blocking the worker. Never leave a queued
             // registration that could run after this session has unbound.
             if (!worker.remove(registration)) withContext(NonCancellable) {
                 try {
-                    Subscription(service, UNREGISTER, sensor.callback).send()
+                    Subscription(service, UNREGISTER, callback).send()
                 } catch (e: Exception) {
                     Timber.w(e, "Could not unregister MetricsService listener")
                 }

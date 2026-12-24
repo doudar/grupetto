@@ -15,16 +15,16 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import android.graphics.Bitmap
 
-class CalibrationStreamUiTest {
-    @get:Rule val compose = createComposeRule()
-    private val baseline = List(31) { 1000 + it * 100 }
-    private val sample = CalibrationSample(2000.0, 80.0, 200.0, 220.0, 10000)
+private val baseline = List(31) { 1000 + it * 100 }
+private val sample = CalibrationSample(2000.0, 80.0, 200.0, 220.0, 10000)
+private fun profile(points: List<CalibrationSample> = listOf(sample)) =
+    updateUnifiedCalibration(CalibrationCapture("stream-bike", "meter", 2040490L, baseline, points), null)
+
+// File migrations and round trips need Android storage and JSON, without an Activity per test.
+class CalibrationStreamPersistenceTest {
     private fun directory() = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
         "stream-${System.nanoTime()}").apply { mkdirs() }
-    private fun profile(points: List<CalibrationSample> = listOf(sample)) =
-        updateUnifiedCalibration(CalibrationCapture("stream-bike", "meter", 2040490L, baseline, points), null)
 
     @Test fun schemaThreeMigrationPreservesExactLegacyEvidenceGainsAndRecoveryCopy() {
         val directory = directory()
@@ -130,11 +130,12 @@ class CalibrationStreamUiTest {
     }
 
     @Test fun maximumCapacityDualProfileBackupRemainsBoundedAndReadable() {
-        val points = (0 until 496).flatMap { cell -> (0 until 100).map { second ->
-            val time = (cell * 100L + second) * 1000
+        val points = List(496 * 100) { index ->
+            val cell = index / 100
+            val time = index * 1000L
             sample.copy(ad = baseline[cell / 16].toDouble(), rpm = 45.0 + cell % 16 * 5,
                 capturedAt = 1000000 + time, observation = CalibrationObservation(time, time))
-        } }
+        }
         val full = updateUnifiedCalibration(CalibrationCapture("R00000000000000", "meter", 2040490L,
             baseline, points), null) // Exercise reference normalization at maximum capacity too.
         val text = CalibrationBackup(full, full).encode()
@@ -146,6 +147,10 @@ class CalibrationStreamUiTest {
         assertEquals(points.first(), decoded.draft.capture.samples.first())
         assertEquals(points.last(), decoded.saved.capture.samples.last())
     }
+}
+
+class CalibrationStreamUiTest {
+    @get:Rule val compose = createComposeRule()
 
     @Test fun fullStreamingTableKeepsBottomBucketAndActionsVisible() {
         val capture = CalibrationUiState(enabled = true, baseline = baseline, pedalWatts = 220,
@@ -167,12 +172,7 @@ class CalibrationStreamUiTest {
         assertTrue(bucket.bottom <= errors.top)
         listOf("Record", "Activate", "Capture settings", "Guided capture", "Calculate New Solution", "Done")
             .forEach { compose.onNodeWithText(it).assertIsDisplayed() }
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val screenshot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-        File(context.cacheDir, "stream-bucket-layout.png").outputStream().use {
-            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
-        screenshot.recycle()
+        saveCalibrationScreenshot("stream-bucket-layout.png")
     }
 
     @Test fun cadenceNormalizationNeverReplacesDisplayedPedalWatts() {

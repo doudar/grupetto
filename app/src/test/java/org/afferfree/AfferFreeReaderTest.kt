@@ -43,6 +43,23 @@ class AfferFreeReaderTest {
         assertEquals(1, port.closes)
     }
 
+    @Test fun flatironUsesOnlyTheRideReadAndClosesOnCancellation() = runBlocking {
+        val port = Port(hex("010304020a0650014a011301063b00"))
+        val reader = AfferFreeReader(Machine.FLATIRON) { port }
+        val sample = reader.events.onEach { assertFalse(reader.setResistance(60)) }.first()
+        assertEquals(Reading(275f, 80f, 52, brakePosition = 330, systemState = 1), sample)
+        assertEquals(64, port.writes.single().size)
+        assertEquals(1, port.closes)
+    }
+
+    @Test fun diagnosticControllersNeverOpenUsb() = runBlocking {
+        for (controller in Machine.entries.filter { it.diagnosticsOnly() }) {
+            val reader = AfferFreeReader(controller) { error("unexpected USB open") }
+            assertTrue(reader.events.first() is Waiting)
+            assertFalse(reader.setResistance(30))
+        }
+    }
+
     @Test fun partialRoundDoesNotPublishBikeData() = runBlocking {
         val port = Port(hex("f14103363830d3f6"))
         assertEquals(Waiting("Detached"), AfferFreeReader(Machine.BIKE) { port }.events.first())
@@ -50,12 +67,12 @@ class AfferFreeReaderTest {
     }
 
     @Test fun titanAcceptsResistanceOnlyDuringIdentifiedSessionWithFreshData() = runBlocking {
-        val status = ByteBuffer.wrap(bike()).putInt(48, 2301).put(240, 1).putShort(241, 300).array()
+        val status = ByteBuffer.wrap(bike()).putInt(48, 2301).put(240, 0).putShort(241, 300).array()
         val port = Port(titan(), status.copyOfRange(0, 100), status.copyOfRange(100, 256))
-        val reader = AfferFreeReader(Machine.PLUS) { port }
+        val reader = AfferFreeReader(Machine.PLUS, elapsedMs = { 1234L }) { port }
         assertFalse(reader.setResistance(55))
         val sample = reader.events.onEach {
-            assertEquals(Reading(210.25f, 91f, 35, actualResistance = 33, motorPosition = 2301, targetWatts = 300), it)
+            assertEquals(Reading(210.25f, 91f, 35, actualResistance = 33, motorPosition = 2301, receivedMs = 1234L), it)
             assertTrue(reader.setResistance(55))
         }.first()
         assertTrue(sample is Reading)
@@ -67,11 +84,26 @@ class AfferFreeReaderTest {
         assertArrayEquals(hex("f56459f637"), port.writes[2])
     }
 
+    @Test fun titanPowerModeIsTelemetryOnlyAndPreservesTheOriginalSampleTime() = runBlocking {
+        val id = ByteBuffer.wrap(titan()).putShort(26, 11).put(32, 2).put(48, 1)
+            .putInt(252, 0xfeeddead.toInt()).array()
+        id[251] = (0 until 251).sumOf { id[it].toInt() and 255 }.toByte()
+        val status = ByteBuffer.wrap(bike()).putShort(12, 5).putShort(14, 11)
+            .putInt(48, 2461).put(238, 3).put(240, 1).putShort(241, 315).putFloat(243, 34.75f).array()
+        val port = Port(id, status)
+        val reader = AfferFreeReader(Machine.PLUS, elapsedMs = { 641L }) { port }
+        val sample = reader.events.onEach { assertFalse(reader.setResistance(55)) }.first()
+        assertEquals(Reading(210.25f, 91f, 35, actualResistance = 33, motorPosition = 2461,
+            receivedMs = 641L, targetWatts = 315, powerMode = 1, powerTargetResistance = 34.75f,
+            motorDriverId = 1, loadCellId = 3), sample)
+        assertEquals(2, port.writes.size)
+    }
+
     @Test fun malformedStatusClosesTitanAndReconnectsWithoutReplayingWrites() = runBlocking {
         val broken = Port(titan(), bike(), ByteArray(256))
         val fresh = Port(titan(), bike())
         var opens = 0
-        val reader = AfferFreeReader(Machine.PLUS) {
+        val reader = AfferFreeReader(Machine.PLUS, elapsedMs = { 1234L }) {
             if (++opens == 1) broken else fresh.also { assertEquals(1, broken.closes) }
         }
         val events = withTimeout(5_000) {
@@ -106,9 +138,9 @@ class AfferFreeReaderTest {
 
     @Test fun unknownOrDeniedDevicesNeverSupplySimulatedData() = runBlocking {
         assertTrue(AfferFreeReader(Machine.NONE) { error("unexpected open") }.events.first() is Waiting)
-        val reader = AfferFreeReader(Machine.PLUS) { throw UsbPermissionRequired() }
+        val reader = AfferFreeReader(Machine.PLUS, elapsedMs = { 1234L }) { throw UsbPermissionRequired() }
         assertTrue((reader.events.first() as Waiting).needsPermission)
-        val blocked = AfferFreeReader(Machine.PLUS) { throw SecurityException() }
+        val blocked = AfferFreeReader(Machine.PLUS, elapsedMs = { 1234L }) { throw SecurityException() }
         assertEquals(Waiting("USB access denied"), blocked.events.first())
     }
 
@@ -116,7 +148,7 @@ class AfferFreeReaderTest {
         val port = Port(titan(), bike(), bike())
         var granted = false
         var attempts = 0
-        val reader = AfferFreeReader(Machine.PLUS) {
+        val reader = AfferFreeReader(Machine.PLUS, elapsedMs = { 1234L }) {
             attempts++
             if (!granted) throw UsbPermissionRequired()
             port
@@ -136,7 +168,7 @@ class AfferFreeReaderTest {
                 }
             }.take(4).toList()
         }
-        val sample = Reading(210.25f, 91f, 35, actualResistance = 33, motorPosition = 0)
+        val sample = Reading(210.25f, 91f, 35, actualResistance = 33, motorPosition = 0, receivedMs = 1234L)
         assertEquals(listOf(sample, sample), events.drop(2))
         assertEquals(3, attempts)
         assertEquals(3, port.writes.size) // One identification and two polls.
@@ -163,11 +195,18 @@ class AfferFreeReaderTest {
 
     @Test fun onlyRecognizedPlatformsOrIdentifiedControllersSelectAProtocol() {
         assertEquals(Machine.BIKE, directMachine("v1") { error("unexpected scan") })
-        assertEquals(Machine.PLUS, directMachine("titan") { error("unexpected scan") })
+        assertEquals(Machine.PLUS, directMachine("titan") { Machine.PLUS })
+        assertEquals(Machine.PLUS, directMachine("titan") { null })
+        assertEquals(Machine.PLUS, directMachine("titan") { Machine.NONE })
+        assertEquals(Machine.FLATIRON, directMachine("titan") { Machine.usb(0x317e, 0xa00b) })
         assertEquals(Machine.TREAD, directMachine("prism-l") { error("unexpected scan") })
-        for (platform in listOf("caesar", "aurora", "other")) {
-            assertEquals(Machine.NONE, directMachine(platform) { Machine.PLUS })
-        }
+        assertEquals(Machine.CAESAR, directMachine("caesar") { error("unexpected scan") })
+        assertEquals(Machine.PHOENIX, directMachine("Phoenix") { error("unexpected scan") })
+        assertEquals(Machine.FLATIRON, directMachine(" FLATIRON ") { error("unexpected scan") })
+        assertEquals(Machine.AURORA, directMachine(" AURORA-refresh ") { error("unexpected scan") })
+        assertEquals(Machine.NONE, directMachine("other") { Machine.NONE })
+        assertEquals(Machine.NONE, directMachine("unknown") { Machine.BIKE })
+        assertEquals(Machine.AURORA, directMachine("unknown") { Machine.usb(0x317e, 0xa008) })
         assertEquals(Machine.TREAD, directMachine(null) { Machine.usb(0x317e, 0xa004) })
         assertEquals(Machine.PLUS, Machine.usb(0x317e, 0xa005))
         assertEquals(Machine.BIKE, Machine.usb(0x0403, 0x6015))

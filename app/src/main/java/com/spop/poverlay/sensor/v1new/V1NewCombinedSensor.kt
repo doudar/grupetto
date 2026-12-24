@@ -16,7 +16,7 @@ import timber.log.Timber
 
 class V1NewCombinedSensor(
     private val binder: IBinder,
-    private val clientName: String = "Grupetto",
+    private val clientName: String? = "Grupetto",
     private val powerCalibration: com.spop.poverlay.calibration.GrupettoCalibrationManager? = null,
 ) : EquipmentReader() {
     private val mutableNativePower = MutableSharedFlow<Float>(replay = 1, extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -84,7 +84,7 @@ class V1NewCombinedSensor(
         try {
             data.writeInterfaceToken(INTERFACE_DESCRIPTOR)
             data.writeStrongBinder(callbackBinder)
-            data.writeString(clientName)
+            clientName?.let(data::writeString)
             
             Timber.d("Registering callback with interface: $INTERFACE_DESCRIPTOR")
             val success = binder.transact(REGISTER_CODE, data, reply, 0)
@@ -106,7 +106,7 @@ class V1NewCombinedSensor(
         try {
             data.writeInterfaceToken(INTERFACE_DESCRIPTOR)
             data.writeStrongBinder(callbackBinder)
-            data.writeString(clientName)
+            clientName?.let(data::writeString)
             
             val success = binder.transact(UNREGISTER_CODE, data, reply, 0)
             if (success) {

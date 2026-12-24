@@ -7,6 +7,7 @@ import com.spop.poverlay.sensor.readBikeCoreData
 import com.spop.poverlay.sensor.interfaces.EquipmentReader
 import com.spop.poverlay.sensor.interfaces.NATIVE_SOURCE
 import com.spop.poverlay.sensor.interfaces.bikeFrame
+import com.spop.poverlay.sensor.interfaces.flatironFrame
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -39,12 +40,13 @@ class ConsecutiveErrorCounter(private val limit: Int = 5) {
 
 class BikePlusCombinedSensor(
     private val binder: IBinder,
+    private val flatiron: Boolean = false,
     private val onSample: (BikeSample?) -> Unit = {}
 ) : EquipmentReader() {
 
     /** ITitanInterface transaction from dwj300's PR #50. */
     fun setResistance(resistance: Int): Boolean =
-        threadRunning.get() && writeBikeResistance(binder, resistance)
+        !flatiron && threadRunning.get() && writeBikeResistance(binder, resistance)
 
     private val mutablePower = MutableSharedFlow<Float>(
         replay = 1,
@@ -88,10 +90,16 @@ class BikePlusCombinedSensor(
                         
                         val bikeData = readBikeCoreData(parcel2)
 
+                        if (flatiron) check(bikeData.rpm in 0L..250L && bikeData.power in 0L..250000L &&
+                            bikeData.currentResistance in 0..100) { "Invalid FlatIron reading" }
                         publish(BikeSample(
                             bikeData.power.toFloat() / 100f, bikeData.rpm.toFloat(),
-                            bikeData.targetResistance, android.os.SystemClock.elapsedRealtime()
-                        ), bikeData.currentResistance, bikeData.motorPosition)
+                            if (flatiron) bikeData.currentResistance else bikeData.targetResistance,
+                            android.os.SystemClock.elapsedRealtime(),
+                            actualResistance = bikeData.currentResistance,
+                            motorPosition = if (flatiron || bikeData.motorPosition !in Int.MIN_VALUE..Int.MAX_VALUE)
+                                null else bikeData.motorPosition.toInt(),
+                        ))
 
                         errorCounter.reset()
                     } catch (e: Exception) {
@@ -119,15 +127,17 @@ class BikePlusCombinedSensor(
 
     // An in-flight Binder read may return after the next provider has taken over. Neither
     // its sample nor the old thread's final disconnect may reach the shared trainer then.
-    @Synchronized private fun publish(sample: BikeSample, actual: Int, position: Long) {
+    @Synchronized private fun publish(sample: BikeSample) {
         if (!threadRunning.get()) return
         mutablePower.tryEmit(sample.power)
         mutableCadence.tryEmit(sample.cadence)
         mutableResistance.tryEmit(sample.resistance.toFloat())
         onSample(sample)
         publishFrame {
-            bikeFrame(NATIVE_SOURCE, sample.power, sample.cadence.toInt(), actual,
-                sample.resistance, position.toInt(), received = sample.timestamp)
+            if (flatiron) flatironFrame(NATIVE_SOURCE, sample.power, sample.cadence.toInt(), sample.actualResistance,
+                received = sample.timestamp)
+            else bikeFrame(NATIVE_SOURCE, sample.power, sample.cadence.toInt(), sample.actualResistance,
+                sample.targetResistance, sample.motorPosition, received = sample.timestamp)
         }
     }
 
