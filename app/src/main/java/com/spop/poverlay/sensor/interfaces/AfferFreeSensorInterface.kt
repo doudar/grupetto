@@ -40,7 +40,12 @@ internal fun directMachine(platform: String?, attached: () -> Machine?): Machine
 
 internal data class AfferFreeEndpoint(
     val intent: Intent, val managesAffernet: Boolean = false, val auroraTelemetry: Boolean = false,
-)
+    val permission: String? = null,
+) {
+    // When Grupetto was installed first, the service can be running without a grant for this client.
+    fun accessible(context: Context) = permission == null ||
+        context.packageManager.checkPermission(permission, context.packageName) == PackageManager.PERMISSION_GRANTED
+}
 
 /** Newer standalone readers own the passive binding. A second owner would block their stop fallback. */
 internal fun installedAfferFree(context: Context): AfferFreeEndpoint? =
@@ -48,7 +53,8 @@ internal fun installedAfferFree(context: Context): AfferFreeEndpoint? =
         val service = context.packageManager.resolveService(intent, PackageManager.GET_META_DATA)?.serviceInfo
         if (service?.exported != true) null else AfferFreeEndpoint(intent,
             service.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true,
-            service.metaData?.getBoolean("org.afferfree.AURORA_TELEMETRY") == true)
+            service.metaData?.getBoolean("org.afferfree.AURORA_TELEMETRY") == true,
+            service.permission)
     }
 
 /** Preserve absence and signed position counts. A missing or mistyped value is never position zero. */

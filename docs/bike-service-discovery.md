@@ -12,9 +12,10 @@ allows diagnostics. An FTDI adapter alone cannot identify a Tread+.
   a compatible installation of AfferFree.
 * **Prefer AfferFree** tries the compatible installed service first, followed
   by Affernet and MetricsService. Compatibility requires the equipment service
-  to advertise `org.afferfree.AURORA_TELEMETRY`. Older apps such as 0.3.3
-  lack that capability. Grupetto can read MetricsService without an update to
-  AfferFree.
+  to advertise `org.afferfree.AURORA_TELEMETRY` and Android to grant Grupetto
+  access. AfferFree 0.3.3 lacks that capability. AfferFree 0.3.4 can be
+  running while access is denied. In either case Grupetto can still use
+  MetricsService directly. Leave the installed apps and permissions in place.
 
 Both modes leave Affernet running. Grupetto releases each subscription before
 switching providers, retries with backoff and clears the display on disconnect.

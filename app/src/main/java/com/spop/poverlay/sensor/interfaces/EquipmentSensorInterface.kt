@@ -395,7 +395,7 @@ internal class EquipmentSensorInterface(
         private suspend fun connectAurora(route: AuroraTelemetry) {
             suspend fun standalone() {
                 val endpoint = try {
-                    installed()
+                    installed()?.takeIf { it.accessible(context) }
                 } catch (denied: SecurityException) {
                     null
                 }

@@ -319,6 +319,7 @@ internal suspend fun GrupettoApplication.generateBikeReport(
             when {
                 endpoint == null -> "no endpoint"
                 aurora && !endpoint.auroraTelemetry -> "no Tread+ support"
+                aurora && !endpoint.accessible(this@generateBikeReport) -> "Tread+ access denied"
                 aurora -> "Tread+ capable"
                 endpoint.managesAffernet -> "manages Affernet"
                 else -> "available"

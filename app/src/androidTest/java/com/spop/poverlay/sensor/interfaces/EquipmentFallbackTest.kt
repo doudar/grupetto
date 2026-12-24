@@ -475,10 +475,11 @@ class EquipmentFallbackTest {
         putLong(AfferFree.SEQUENCE, time)
     }
 
-    private fun Fixture.auroraSensor(owner: Job, route: AuroraTelemetry, supported: Boolean = true) =
+    private fun Fixture.auroraSensor(owner: Job, route: AuroraTelemetry, supported: Boolean = true,
+        permission: String? = null) =
         EquipmentSensorInterface(this, CoroutineScope(owner), Machine.AURORA, controlSupported = true,
             native = SensorSelection.TreadPlus, aurora = route, allowV1Fallback = true,
-            installed = { AfferFreeEndpoint(AfferFree.intent(), auroraTelemetry = supported) },
+            installed = { AfferFreeEndpoint(AfferFree.intent(), auroraTelemetry = supported, permission = permission) },
             discover = { error("Unexpected Bike scan") }, internalBike = { error("Unexpected serial probe") },
             metricsAvailable = { error("Unexpected MetricsService fallback") })
 
@@ -552,6 +553,30 @@ class EquipmentFallbackTest {
             sendTread(callback, 7.0, 7.0)
             assertNull(sensor.liveTreadMetrics.value)
             assertNull(fixture.metricsCallback)
+        }
+        assertEquals(listOf("stock mismatch", "bind Metrics", "register Metrics", "unregister Metrics",
+            "release Metrics"), fixture.calls.toList())
+    }
+
+    @Test fun preferAfferFreeSkipsRunningButDeniedServiceAndWaitsForLiveTreadPairs() = runBlocking {
+        val fixture = Fixture().apply { metrics = Metrics.Silent }
+        val route = fixture.auroraFallback(MutableStateFlow(true), prefer = true)
+        testSession({ fixture.auroraSensor(it, route, permission = "org.afferfree.test.NOT_GRANTED") }) { sensor ->
+            val callback = fixture.waitForMetrics()
+            // Registration can deliver a tread snapshot and an unrelated event immediately.
+            sendTread(callback, 0.0, 0.0)
+            sendMetrics(callback, 125.0)
+            val report = checkNotNull(sensor.auroraSnapshot())
+            assertTrue(report.metrics.outcome.contains("2 callbacks · snapshot only"))
+            assertTrue(report.affernet.contains("Unverified interface"))
+            assertFalse(sensor.status.value.connected)
+            assertNull(sensor.liveTreadMetrics.value)
+            delay(120)
+            sendTread(callback, 0.0, 0.0)
+            val live = sensor.status.first { it.connected }
+            assertEquals(EquipmentProvider.Metrics, live.provider)
+            assertFalse(live.localAuroraSteps)
+            assertTrue(sensor.auroraSnapshot()!!.metrics.outcome.contains("2 updates"))
         }
         assertEquals(listOf("stock mismatch", "bind Metrics", "register Metrics", "unregister Metrics",
             "release Metrics"), fixture.calls.toList())
