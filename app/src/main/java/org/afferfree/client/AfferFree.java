@@ -27,6 +27,12 @@ public final class AfferFree {
     public static final long METRICS_MAX_AGE_MS = 2500L;
     public static final long AURORA_MAX_AGE_MS = 2500L;
     public static final String TREAD_PLUS = "tread_plus";
+    // Tread+ Workout Services values are doubles. Empty strings mean that units were absent.
+    public static final String METRICS_SPEED = "metricsSpeed";
+    public static final String METRICS_INCLINE = "metricsIncline";
+    public static final String METRICS_SPEED_UNIT = "metricsSpeedUnit";
+    public static final String METRICS_INCLINE_UNIT = "metricsInclineUnit";
+    public static final String METRICS_UPDATES = "metricsUpdates"; // long, within this subscription
     public static final String AURORA_STOCK = "aurora_stock";
     public static final String STOCK_VERSION = "stockVersion"; // int
     public static final String CONTROLLER_TIME = "controllerTime"; // long, source clock, never wall time

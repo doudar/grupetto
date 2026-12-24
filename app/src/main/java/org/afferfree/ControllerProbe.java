@@ -4,10 +4,12 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.SystemClock;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -18,6 +20,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 /** One stock callback registration at a time, shared by diagnostics and the live reader. */
 public final class ControllerProbe implements ServiceConnection {
@@ -123,6 +126,14 @@ public final class ControllerProbe implements ServiceConnection {
                 if (!connection.connected.await(1000, TimeUnit.MILLISECONDS) || connection.remote == null) {
                     return "Stock service did not connect";
                 }
+                // Only a directly registered, stock system app has this command contract.
+                // A matching action from a side-loaded app is insufficient.
+                ApplicationInfo info = match.serviceInfo.applicationInfo;
+                if (live != null && machine == Machine.AURORA && version == AuroraGuard.VERSION && info != null
+                        && (info.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                        && (info.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+                    live.attachGuard(directGuard(connection.remote, SystemClock::elapsedRealtime));
+                }
                 return observe(connection.remote, machine, version, context.getPackageName(),
                         connection.callback, live == null ? 1800 : Long.MAX_VALUE);
             } finally {
@@ -134,6 +145,31 @@ public final class ControllerProbe implements ServiceConnection {
             return "Stock binding blocked";
         } catch (RemoteException disconnected) {
             return "Stock service disconnected";
+        }
+    }
+
+    static AuroraGuard localGuard() {
+        AuroraReader reader = active.get();
+        return reader == null ? null : reader.adjustments();
+    }
+
+    // The stock service rechecks its own Tread Lock before processing a request. Its
+    // method is one-way. Only a later sensor update can confirm a change.
+    static AuroraGuard directGuard(IBinder service, LongSupplier clock) {
+        return new AuroraGuard(clock, (step, target) -> sendStep(service, step, target));
+    }
+
+    private static boolean sendStep(IBinder service, AuroraGuard.Step step, int target) {
+        Parcel request = Parcel.obtain();
+        try {
+            if (!service.isBinderAlive()) return false;
+            request.writeInterfaceToken(action(Machine.AURORA));
+            request.writeInt(target);
+            return service.transact(step.speed ? 5 : 6, request, null, IBinder.FLAG_ONEWAY);
+        } catch (RemoteException | RuntimeException failed) {
+            return false;
+        } finally {
+            request.recycle();
         }
     }
 

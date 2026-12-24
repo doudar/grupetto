@@ -44,8 +44,11 @@ import com.spop.poverlay.sensor.discovery.GenerateReportButton
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.sensor.power.PowerDisplay
 import com.spop.poverlay.sensor.power.DisplayPowerSource
+import com.spop.poverlay.sensor.tread.treadPower
 import com.spop.poverlay.ui.theme.LocalAppearance
 import com.spop.poverlay.ui.theme.greyscale
+import kotlinx.coroutines.flow.StateFlow
+import org.afferfree.TreadMetrics
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -155,7 +158,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     TextButton({ dialog = "quit" }, Modifier.padding(start = 12.dp)) { Text("Quit Grupetto") }
                 }
                 if (viewModel.liveAurora) {
-                    AuroraMetrics(equipment?.connected == true, speed, incline, watts)
+                    if (equipment?.treadMetrics == true) {
+                        WorkoutTreadMetrics(checkNotNull(viewModel.treadMetrics))
+                    } else AuroraMetrics(equipment?.connected == true, speed, incline, watts)
                 } else if (!diagnosticsOnly) Row(Modifier.fillMaxWidth().height(58.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.isTread) {
@@ -205,7 +210,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                         SettingsTile(current.second, Modifier.weight(1f).fillMaxHeight(), Color(0xFFFBBF24),
                             action = {
                                 if (current.first == "diagnostics") GenerateReportButton {
-                                    val readings = if (viewModel.liveAurora)
+                                    val readings = if (equipment?.treadMetrics == true)
+                                        viewModel.treadMetrics?.value?.summary() ?: "Readings expired"
+                                    else if (viewModel.liveAurora)
                                         "${displayMetric(speed, 1)} mph (provisional) · ${displayMetric(incline, 1)}% · ${displayMetric(watts)} W (estimated)"
                                     else if (viewModel.isTread)
                                         "${displayMetric(speed, 1)} mph · ${displayMetric(incline, 1)}% incline"
@@ -845,6 +852,25 @@ private fun BasicSettings(
                 TileActionButton("Advanced settings", onAdvanced)
             }
         }
+    }
+}
+
+// Collect the coherent pair here so raw callbacks only invalidate these tiles.
+@Composable
+internal fun WorkoutTreadMetrics(updates: StateFlow<TreadMetrics?>) {
+    val current by updates.collectAsStateWithLifecycle()
+    val pair = current
+    val speed = pair?.let { if (it.speedUnit().isEmpty()) it.speed() else it.mph() }
+    val watts = pair?.takeIf { it.hasUnits() }?.let {
+        treadPower(it.mph().toFloat(), it.incline().toFloat())
+    }
+    Row(Modifier.fillMaxWidth().height(58.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LiveMetric("SPEED", speed?.let { displayMetric(it.toFloat(), 2) } ?: "—",
+            if (pair?.speedUnit().isNullOrEmpty()) "raw" else "mph", Color(0xFF60A5FA), Modifier.weight(1f))
+        LiveMetric("INCLINE", pair?.let { displayMetric(it.incline().toFloat(), 2) } ?: "—",
+            if (pair?.inclineUnit().isNullOrEmpty()) "raw" else "%", Color(0xFF34D399), Modifier.weight(1f))
+        if (watts != null) LiveMetric("EST. POWER", displayMetric(watts), "W", Color(0xFFFBBF24), Modifier.weight(1f))
+        else LiveMetric("UPDATES", pair?.updates()?.toString() ?: "—", "", Color(0xFFFBBF24), Modifier.weight(1f))
     }
 }
 

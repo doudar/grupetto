@@ -15,7 +15,7 @@ import java.util.function.LongSupplier;
 
 import static org.afferfree.client.AfferFree.*;
 
-/** Read-only subscription to stock Tread+ telemetry. One consumer, never a serial owner. */
+/** One stock Tread+ subscription. Only this instance can own its optional local adjustment guard. */
 public final class AuroraReader implements ControllerCallback.Listener, AutoCloseable {
     private final LongSupplier clock;
     private final CountDownLatch released = new CountDownLatch(1);
@@ -26,6 +26,7 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
     private long packetTime;
     private long deadline;
     private Sample latest;
+    private AuroraGuard guard;
 
     public static boolean identified(Context context) {
         return Machine.liveAurora(key -> Settings.Global.getString(context.getContentResolver(), key));
@@ -48,6 +49,18 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
         if (ended != null) return false;
         callback = binder;
         return true;
+    }
+
+    synchronized void attachGuard(AuroraGuard local) {
+        if (ended == null && !registered) guard = local;
+    }
+
+    @Override public synchronized ControllerCallback.Interlocks interlocks() {
+        return registered && ended == null ? guard : null;
+    }
+
+    synchronized AuroraGuard adjustments() {
+        return registered && ended == null && latest != null && clock.getAsLong() < deadline ? guard : null;
     }
 
     @Override public synchronized void onRegistered() {
@@ -113,6 +126,8 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
 
     @Override public synchronized void onEnd(String reason) {
         if (ended == null) ended = reason;
+        if (guard != null) guard.close();
+        guard = null;
         pending.clear();
         latest = null;
         notifyAll();

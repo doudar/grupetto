@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import org.afferfree.AuroraReader
 import org.afferfree.Machine
 import org.afferfree.Reading
+import org.afferfree.TreadMetrics
 import org.afferfree.Waiting
 import org.afferfree.client.AfferFree
 import org.afferfree.client.IAfferFree
@@ -62,8 +63,15 @@ internal fun AuroraReader.Sample.reading() = Reading(
     source = AfferFree.AURORA_STOCK, aurora = this,
 )
 
+internal fun TreadMetrics.reading() = Reading(
+    receivedMs = receivedMs(), source = AfferFree.METRICS_SERVICE, treadMetrics = this,
+)
+
 internal fun equipmentReading(machine: Machine, sample: Bundle): Reading? {
-    if (machine == Machine.AURORA) return AuroraReader.Sample.fromBundle(sample)?.reading()
+    if (machine == Machine.AURORA) return when (sample.getString(AfferFree.SOURCE)) {
+        AfferFree.METRICS_SERVICE -> TreadMetrics.fromBundle(sample)?.reading()
+        else -> AuroraReader.Sample.fromBundle(sample)?.reading()
+    }
     if (!AfferFree.isFresh(sample)) return null
     val source = sample.getString(AfferFree.SOURCE) ?: return null
     if (source != AfferFree.USB && (machine != Machine.BIKE ||
@@ -140,6 +148,7 @@ internal class InstalledAfferFree(
     }.buffer(32, BufferOverflow.DROP_OLDEST)
 
     private var lastPacketTime = 0L
+    private var lastMetrics: TreadMetrics? = null
     private var lastSequence = -1L
     private var lastWasInternal = false
     val events = packets.mapNotNull { sample ->
@@ -157,11 +166,21 @@ internal class InstalledAfferFree(
         if (sequence <= lastSequence) return@mapNotNull null
         val reading = equipmentReading(machine, sample)
         if (machine == Machine.AURORA) {
-            val live = reading?.aurora ?: throw IOException("Invalid or stale Tread+ readings")
-            if (live.frame().packetTime() <= lastPacketTime || live.receivedMs() < received) {
-                throw IOException("Tread+ readings stopped advancing")
+            val update = reading?.treadMetrics
+            if (update != null) {
+                val previous = lastMetrics
+                if (previous != null && !update.sameUnits(previous)) throw IOException("MetricsService units changed")
+                if (update.updates() <= (previous?.updates() ?: 0L) || update.receivedMs() <= received || lastPacketTime != 0L) {
+                    throw IOException("Tread+ metrics stopped advancing")
+                }
+                lastMetrics = update
+            } else {
+                val live = reading?.aurora ?: throw IOException("Invalid or stale Tread+ readings")
+                if (live.frame().packetTime() <= lastPacketTime || live.receivedMs() < received || lastMetrics != null) {
+                    throw IOException("Tread+ readings stopped advancing")
+                }
+                lastPacketTime = live.frame().packetTime()
             }
-            lastPacketTime = live.frame().packetTime()
         }
         reading?.also {
             lastSequence = sequence
@@ -196,7 +215,9 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
         if (!share) return
         publishFrame {
             val tread = sample.tread
-            if (sample.aurora != null) {
+            if (sample.treadMetrics != null) {
+                Bundle().also(sample.treadMetrics::writeTo)
+            } else if (sample.aurora != null) {
                 Bundle().also(sample.aurora::writeTo)
             } else if (tread != null) {
                 treadFrame(AfferFree.USB, tread.speed, tread.incline, tread.targetSpeed, tread.targetIncline,
@@ -229,15 +250,24 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
         }
     }
 
-    override val nativePower = if (deviceType == DeviceType.Tread) readings.map {
-        treadPower(mphFromRaw(it.speedTenths), inclinePercentFromRaw(it.inclineTenths))
+    // Raw values with unknown units stay on the diagnostic screen. Never pass them to
+    // a consumer that expects mph or percent, or use them to calculate power.
+    override val nativePower = if (deviceType == DeviceType.Tread) readings.mapNotNull {
+        val metrics = it.treadMetrics
+        if (metrics == null) treadPower(mphFromRaw(it.speedTenths), inclinePercentFromRaw(it.inclineTenths))
+        else if (metrics.hasUnits()) treadPower(metrics.mph().toFloat(), metrics.incline().toFloat()) else null
     } else readings.map { it.watts }
     override val power = originalBikePower?.map { it.watts } ?: nativePower
     override val displayPower = originalBikePower ?: super.displayPower
     override val cadence = readings.map { it.rpm }
     override val resistance = readings.map { it.resistance.toFloat() }
-    override val speed = if (deviceType == DeviceType.Tread) readings.map { mphFromRaw(it.speedTenths) }
-        else super.speed
-    override val incline = if (deviceType == DeviceType.Tread) readings.map { inclinePercentFromRaw(it.inclineTenths) }
-        else super.incline
+    override val speed = if (deviceType == DeviceType.Tread) readings.mapNotNull {
+        val metrics = it.treadMetrics
+        if (metrics == null) mphFromRaw(it.speedTenths) else metrics.mph().takeIf(Double::isFinite)?.toFloat()
+    } else super.speed
+    override val incline = if (deviceType == DeviceType.Tread) readings.mapNotNull {
+        val metrics = it.treadMetrics
+        if (metrics == null) inclinePercentFromRaw(it.inclineTenths)
+        else metrics.incline().takeIf { metrics.inclineUnit().isNotEmpty() }?.toFloat()
+    } else super.incline
 }

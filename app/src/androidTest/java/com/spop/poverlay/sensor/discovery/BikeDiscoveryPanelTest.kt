@@ -16,7 +16,9 @@ import com.spop.poverlay.UiTestDiagnostics
 import com.spop.poverlay.sensor.interfaces.EquipmentProvider
 import com.spop.poverlay.sensor.interfaces.EquipmentStatus
 import com.spop.poverlay.ui.theme.PTONOverlayTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.afferfree.Machine
+import org.afferfree.TreadMetrics
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -74,6 +76,7 @@ class BikeDiscoveryPanelTest {
         showPanel(tread = true)
         compose.onNodeWithText("Tread+ read only").assertIsDisplayed()
         compose.onNodeWithText("Speed in mph is provisional", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
         compose.onNodeWithText("Request USB access").assertDoesNotExist()
         compose.onNodeWithText("Prefer AfferFree").assertIsDisplayed().performClick()
         compose.onNodeWithText("Both keep Affernet running", substring = true).assertIsDisplayed()
@@ -83,6 +86,39 @@ class BikeDiscoveryPanelTest {
             assertEquals(0, scans)
             assertEquals(0, usb)
         }
+    }
+
+    @Test fun onlyAnEligibleDirectStockReaderCanOfferLocalSteps() {
+        status.value = EquipmentStatus("Tread+", connected = true, controller = Machine.AURORA,
+            provider = EquipmentProvider.Metrics, treadMetrics = true)
+        showPanel(tread = true)
+        compose.onNodeWithText("Controls unavailable", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
+        compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Installed,
+            treadMetrics = false, localAuroraSteps = true) }
+        compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
+        compose.runOnIdle { status.value = status.value.copy(provider = EquipmentProvider.Affernet) }
+        compose.onNodeWithText("Adjust speed or incline").assertIsDisplayed()
+        compose.runOnIdle { status.value = EquipmentStatus.TreadPlus }
+        compose.onNodeWithText("Adjust speed or incline").assertDoesNotExist()
+        assertEquals(0, scans)
+        assertEquals(0, usb)
+    }
+
+    @Test fun workoutTreadTilesDistinguishRawReadingsFromEstimatesAndClearOnLoss() {
+        val current = MutableStateFlow<TreadMetrics?>(TreadMetrics(1.3, 0.0, "", "", 100L, 2L))
+        compose.setContent { PTONOverlayTheme { com.spop.poverlay.WorkoutTreadMetrics(current) } }
+        compose.onNodeWithText("1.30").assertIsDisplayed()
+        compose.onNodeWithText("UPDATES").assertIsDisplayed()
+        compose.onAllNodesWithText(" raw").assertCountEquals(2)
+        compose.onNodeWithText("EST. POWER").assertDoesNotExist()
+        compose.runOnIdle { current.value = null }
+        compose.onAllNodesWithText("—").assertCountEquals(3)
+        compose.onNodeWithText("1.30").assertDoesNotExist()
+        compose.runOnIdle { current.value = TreadMetrics(6.0, 5.0, "mph", "%", 200L, 2L) }
+        compose.onNodeWithText("EST. POWER").assertIsDisplayed()
+        compose.onNodeWithText("311").assertIsDisplayed()
+        compose.onNodeWithText("UPDATES").assertDoesNotExist()
     }
 
     @Test fun auroraMetricsClearEvenBeforeAStaleUiCollectorSeesTheNextSample() {

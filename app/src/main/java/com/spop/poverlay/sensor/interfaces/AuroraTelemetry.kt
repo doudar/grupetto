@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.ContentObserver
 import android.os.SystemClock
 import android.provider.Settings
+import com.spop.poverlay.sensor.metrics.LiveTreadMetrics
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,6 +27,7 @@ import org.afferfree.client.AfferFree
 /** Both routes depend on the same confirmed platform. A tablet model or USB ID is insufficient. */
 internal class AuroraTelemetry(
     val preferInstalled: Boolean, val confirmed: Flow<Boolean>, val stock: Flow<Reading>,
+    val metrics: LiveTreadMetrics? = null,
 )
 
 internal fun Context.auroraTelemetry(preferInstalled: Boolean): AuroraTelemetry {
@@ -50,7 +52,7 @@ internal fun Context.auroraTelemetry(preferInstalled: Boolean): AuroraTelemetry 
             }
         }
     }
-    return AuroraTelemetry(preferInstalled, changes, readings)
+    return AuroraTelemetry(preferInstalled, changes, readings, LiveTreadMetrics(applicationContext))
 }
 
 // Allow cold startup, then expire against the original receipt time even when Binder was busy.
@@ -61,8 +63,8 @@ internal fun Flow<EquipmentEvent>.freshAurora(): Flow<Reading> = flow {
         var deadline = SystemClock.elapsedRealtime() + 6_000
         while (isActive) {
             val event = withTimeout(deadline - SystemClock.elapsedRealtime()) { packets.receive() }
-            check(event is Reading && event.aurora != null) { "Expected Tread+ readings" }
-            deadline = event.aurora.receivedMs() + AfferFree.AURORA_MAX_AGE_MS
+            check(event is Reading && (event.aurora != null || event.treadMetrics != null)) { "Expected Tread+ readings" }
+            deadline = checkNotNull(event.receivedMs) + AfferFree.maxAgeMs(event.source)
             check(SystemClock.elapsedRealtime() < deadline) { "Tread+ readings timed out" }
             emit(event)
         }
