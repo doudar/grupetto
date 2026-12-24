@@ -11,13 +11,14 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.function.LongSupplier;
 
 import static org.afferfree.client.AfferFree.*;
 
 /** One stock Tread+ subscription. Only this instance can own its optional local adjustment guard. */
 public final class AuroraReader implements ControllerCallback.Listener, AutoCloseable {
-    private final LongSupplier clock;
+    // Android 5 supports the reader. Use elapsed milliseconds without java.util.function.
+    interface Clock { long elapsedMs(); }
+    private final Clock clock;
     private final CountDownLatch released = new CountDownLatch(1);
     private final ArrayDeque<Sample> pending = new ArrayDeque<>(8);
     private ControllerCallback callback;
@@ -40,9 +41,9 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
         return reader;
     }
 
-    AuroraReader(LongSupplier clock) {
+    AuroraReader(Clock clock) {
         this.clock = clock;
-        deadline = clock.getAsLong() + 5000;
+        deadline = clock.elapsedMs() + 5000;
     }
 
     synchronized boolean attach(ControllerCallback binder) {
@@ -60,7 +61,7 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
     }
 
     synchronized AuroraGuard adjustments() {
-        return registered && ended == null && latest != null && clock.getAsLong() < deadline ? guard : null;
+        return registered && ended == null && latest != null && clock.elapsedMs() < deadline ? guard : null;
     }
 
     @Override public synchronized void onRegistered() {
@@ -84,7 +85,7 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
 
     @Override public synchronized void onReading(Aurora frame) {
         if (ended != null) return;
-        long now = clock.getAsLong();
+        long now = clock.elapsedMs();
         if (now >= deadline || frame.packetTime() < packetTime) {
             onEnd("Tread+ readings expired or out of order");
         } else if (!plausible(frame)) {
@@ -105,7 +106,7 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
 
     public synchronized Sample next() throws IOException, InterruptedException {
         while (ended == null) {
-            long now = clock.getAsLong();
+            long now = clock.elapsedMs();
             if (now >= deadline) {
                 onEnd("Tread+ readings timed out");
             } else if (registered && !pending.isEmpty()) {
@@ -120,7 +121,7 @@ public final class AuroraReader implements ControllerCallback.Listener, AutoClos
 
     synchronized String summary() {
         if (ended != null) return ended;
-        return registered && latest != null && clock.getAsLong() < deadline
+        return registered && latest != null && clock.elapsedMs() < deadline
                 ? latest.summary() : "Waiting for advancing Tread+ readings";
     }
 

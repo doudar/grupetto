@@ -20,7 +20,6 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.LongSupplier;
 
 /** One stock callback registration at a time, shared by diagnostics and the live reader. */
 public final class ControllerProbe implements ServiceConnection {
@@ -155,7 +154,7 @@ public final class ControllerProbe implements ServiceConnection {
 
     // The stock service rechecks its own Tread Lock before processing a request. Its
     // method is one-way. Only a later sensor update can confirm a change.
-    static AuroraGuard directGuard(IBinder service, LongSupplier clock) {
+    static AuroraGuard directGuard(IBinder service, AuroraReader.Clock clock) {
         return new AuroraGuard(clock, (step, target) -> sendStep(service, step, target));
     }
 

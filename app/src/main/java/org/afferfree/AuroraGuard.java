@@ -1,7 +1,5 @@
 package org.afferfree;
 
-import java.util.function.LongSupplier;
-
 /**
  * One directly registered stock session. No Binder client, workout feed or saved
  * sample can supply a permit. All times are local elapsed milliseconds.
@@ -34,7 +32,7 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
     record Offer(Position position, long opened) {}
     interface Sender { boolean send(Step step, int target); }
 
-    private final LongSupplier clock;
+    private final AuroraReader.Clock clock;
     private final Sender sender;
     private boolean identified, unlocked, closed;
     private Position position;
@@ -44,7 +42,7 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
     private long sent = -1;
     private int expectedSpeed, expectedGrade, priorSpeed, priorGrade;
 
-    AuroraGuard(LongSupplier clock, Sender sender) {
+    AuroraGuard(AuroraReader.Clock clock, Sender sender) {
         this.clock = clock;
         this.sender = sender;
     }
@@ -112,7 +110,7 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
         }
         identified = true;
         if (!unlocked) return;
-        long now = clock.getAsLong();
+        long now = clock.elapsedMs();
         if (!safe(f, packet, key, locked, present, detection, stop, manual, warning)) {
             // The service may report unlock while the belt is still stationary.
             // Once running, any loss of safety evidence requires a new unlock event.
@@ -163,13 +161,13 @@ final class AuroraGuard implements ControllerCallback.Interlocks {
     }
 
     synchronized Offer offer() {
-        long now = clock.getAsLong();
+        long now = clock.elapsedMs();
         latestOffer = ready(now) ? new Offer(position, now) : null;
         return latestOffer;
     }
 
     synchronized boolean apply(Offer offer, Step step) {
-        long now = clock.getAsLong();
+        long now = clock.elapsedMs();
         if (offer == null || step == null || !ready(now) || offer != latestOffer
                 || !position.equals(offer.position) || now < offer.opened || now - offer.opened >= CONFIRM_LIMIT
                 || !position.allows(step)) return false;
