@@ -120,8 +120,10 @@ class EquipmentFallbackTest {
         var passive = Passive.Available
         val passiveConnected = CompletableDeferred<Unit>()
         var managesAffernet = false
-        var anotherSensorData = false
+        var installedPermissionGranted = true
         var installedBindFails = false
+        var installedBindThrowsSecurity = false
+        var anotherSensorData = false
         var installedSample = { sample() }
         var silentUntilStop = false
         var singlePlusSample = false
@@ -237,6 +239,7 @@ class EquipmentFallbackTest {
                 }
                 "installed" -> {
                     assertEquals("org.afferfree", intent.`package`)
+                    if (installedBindThrowsSecurity) throw SecurityException("Permission Denial: requires org.afferfree.permission.BIKE")
                     if (installedBindFails) return false
                     connection.onServiceConnected(ComponentName("org.afferfree", "org.afferfree.BikeService"), api)
                     true
@@ -281,7 +284,10 @@ class EquipmentFallbackTest {
                         if (anotherSensorData) add(candidate(V1BikeService.SensorData, "OtherSensorService"))
                     }
                 },
-                installed = { if (installed) AfferFreeEndpoint(AfferFree.intent(), managesAffernet) else null },
+                installed = {
+                    if (installed) AfferFreeEndpoint(AfferFree.intent(), managesAffernet, installedPermissionGranted)
+                    else null
+                },
                 metricsAvailable = ::metricsAvailable,
                 internalBike = { !plus })
 
@@ -476,10 +482,10 @@ class EquipmentFallbackTest {
     }
 
     private fun Fixture.auroraSensor(owner: Job, route: AuroraTelemetry, supported: Boolean = true,
-        permission: String? = null) =
+        permissionGranted: Boolean = true) =
         EquipmentSensorInterface(this, CoroutineScope(owner), Machine.AURORA, controlSupported = true,
             native = SensorSelection.TreadPlus, aurora = route, allowV1Fallback = true,
-            installed = { AfferFreeEndpoint(AfferFree.intent(), auroraTelemetry = supported, permission = permission) },
+            installed = { AfferFreeEndpoint(AfferFree.intent(), permissionGranted = permissionGranted, auroraTelemetry = supported) },
             discover = { error("Unexpected Bike scan") }, internalBike = { error("Unexpected serial probe") },
             metricsAvailable = { error("Unexpected MetricsService fallback") })
 
@@ -561,7 +567,7 @@ class EquipmentFallbackTest {
     @Test fun preferAfferFreeSkipsRunningButDeniedServiceAndWaitsForLiveTreadPairs() = runBlocking {
         val fixture = Fixture().apply { metrics = Metrics.Silent }
         val route = fixture.auroraFallback(MutableStateFlow(true), prefer = true)
-        testSession({ fixture.auroraSensor(it, route, permission = "org.afferfree.test.NOT_GRANTED") }) { sensor ->
+        testSession({ fixture.auroraSensor(it, route, permissionGranted = false) }) { sensor ->
             val callback = fixture.waitForMetrics()
             // Registration can deliver a tread snapshot and an unrelated event immediately.
             sendTread(callback, 0.0, 0.0)
@@ -1720,5 +1726,87 @@ class EquipmentFallbackTest {
         packet.putDouble(AfferFree.SPEED_MPH, 6.4)
         packet.putDouble(AfferFree.GRADE_PERCENT, 3.5)
         assertEquals(Reading(speedTenths = 64, inclineTenths = 35), equipmentReading(Machine.TREAD, packet))
+    }
+
+    @Test fun standaloneWithoutPermissionSurfacesActionableErrorWithoutFightingBuiltInUsb() = runBlocking {
+        for (forced in listOf(false, true)) {
+            val fixture = Fixture(plus = false).apply {
+                installedPermissionGranted = false
+            }
+            val owner = SupervisorJob()
+            val sensor = EquipmentSensorInterface(
+                fixture, CoroutineScope(owner), Machine.PLUS, false,
+                native = if (forced) null else SensorSelection.BikePlus,
+                installed = { AfferFreeEndpoint(AfferFree.intent(), managesAffernet = false, permissionGranted = false) },
+                metricsAvailable = { false },
+                internalBike = { false },
+            )
+            val power = launch { sensor.power.collect() }
+            try {
+                withTimeout(5_000) {
+                    val status = sensor.status.first { it.standalonePermissionDenied }
+                    assertTrue(status.terminalError)
+                    assertFalse(status.connected)
+                    assertEquals(EquipmentProvider.Installed, status.provider)
+                    assertEquals(STANDALONE_AFFERFREE_PERMISSION_MESSAGE, status.message)
+                }
+            } finally {
+                power.cancelAndJoin()
+                owner.cancelAndJoin()
+            }
+            assertFalse("Must not bind standalone when permission is denied", "bind installed" in fixture.calls)
+            assertFalse("Must not fall back to built-in USB reader", "bind built-in" in fixture.calls)
+            assertFalse("Must not stop Affernet for built-in fallback", "stop Affernet" in fixture.calls)
+        }
+    }
+
+    @Test fun standaloneWithoutPermissionSkipsSensorDataAndBuiltInWithoutTouchingAffernet() = runBlocking {
+        for (manages in listOf(false, true)) {
+            val fixture = Fixture(legacy = true).apply {
+                managesAffernet = manages
+                installedPermissionGranted = false
+            }
+            testSession(fixture) { sensor ->
+                val status = sensor.status.first { it.standalonePermissionDenied }
+                assertTrue(status.terminalError)
+                assertFalse(status.connected)
+                assertEquals(STANDALONE_AFFERFREE_PERMISSION_MESSAGE, status.message)
+            }
+            assertFalse("Must not hold passive Affernet when standalone is installed", "bind passive" in fixture.calls)
+            assertFalse("Must not open SensorData UART while standalone owns it", "bind SensorData" in fixture.calls)
+            assertFalse("Must not stop Affernet while standalone is installed", "stop Affernet" in fixture.calls)
+            assertFalse("bind installed" in fixture.calls)
+            assertFalse("bind built-in" in fixture.calls)
+        }
+    }
+
+    @Test fun standaloneWithoutPermissionStillAllowsReadOnlyMetricsService() = runBlocking {
+        val fixture = Fixture(legacy = true).apply {
+            managesAffernet = true
+            installedPermissionGranted = false
+            metrics = Metrics.OneSample
+        }
+        testSession(fixture) { sensor ->
+            assertEquals(216.5f, sensor.power.first())
+            assertEquals(EquipmentProvider.Metrics, sensor.status.value.provider)
+            assertFalse(sensor.status.value.standalonePermissionDenied)
+        }
+        assertFalse("bind passive" in fixture.calls)
+        assertFalse("bind SensorData" in fixture.calls)
+        assertFalse("bind installed" in fixture.calls)
+        assertFalse("bind built-in" in fixture.calls)
+    }
+
+    @Test fun securityExceptionDuringStandaloneBindDoesNotFallBackToBuiltIn() = runBlocking {
+        val fixture = Fixture().apply {
+            installedBindThrowsSecurity = true
+        }
+        testSession(fixture, forced = true) { sensor ->
+            val status = sensor.status.first { it.standalonePermissionDenied }
+            assertTrue(status.terminalError)
+            assertEquals(STANDALONE_AFFERFREE_PERMISSION_MESSAGE, status.message)
+        }
+        assertTrue("bind installed" in fixture.calls)
+        assertFalse("bind built-in" in fixture.calls)
     }
 }

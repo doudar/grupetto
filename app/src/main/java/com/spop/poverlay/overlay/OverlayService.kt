@@ -81,6 +81,11 @@ class OverlayService : LifecycleEnabledService() {
         val isRunning = mutableIsRunning.asStateFlow()
         internal val configurationVisible = MutableStateFlow(false)
         internal val reportVisible = MutableStateFlow(false)
+
+        /** Synchronously marks the overlay stopping so OutboundTransportService can take over without racing onDestroy. */
+        internal fun markStopping() {
+            mutableIsRunning.value = false
+        }
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -128,6 +133,7 @@ class OverlayService : LifecycleEnabledService() {
             (application as GrupettoApplication).powerMeterManager.start()
         syncBackgroundExecutionGuards()
         buildDialog()
+        (application as GrupettoApplication).statusChipHost.ensureStarted()
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -138,12 +144,14 @@ class OverlayService : LifecycleEnabledService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if ((application as GrupettoApplication).sensorInterface.diagnosticsOnly) return START_NOT_STICKY
         Timber.i("overlay service received intent")
+        (application as GrupettoApplication).statusChipHost.ensureStarted()
         syncBackgroundExecutionGuards()
         return START_STICKY
     }
 
     override fun onDestroy() {
         mutableIsRunning.value = false
+        (application as? GrupettoApplication)?.statusChipHost?.scheduleStopIfIdle()
         removeOverlayViews()
         releaseWakeLock()
         dialog = null
@@ -154,6 +162,7 @@ class OverlayService : LifecycleEnabledService() {
         super.onConfigurationChanged(newConfig)
         dialog?.onScreenSizeChanged(screenSize())
         shifterWindows?.refresh()
+        (application as? GrupettoApplication)?.statusChipHost?.refreshBounds()
     }
 
     private fun screenSize() = Size(

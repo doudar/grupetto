@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import com.spop.poverlay.control.BikeSample
 import com.spop.poverlay.sensor.power.DisplayPowerSource
 import com.spop.poverlay.sensor.power.PowerDisplay
@@ -38,23 +39,63 @@ internal fun directMachine(platform: String?, attached: () -> Machine?): Machine
     return Machine.controller(platform, usb)
 }
 
-internal data class AfferFreeEndpoint(
-    val intent: Intent, val managesAffernet: Boolean = false, val auroraTelemetry: Boolean = false,
-    val permission: String? = null,
-) {
-    // When Grupetto was installed first, the service can be running without a grant for this client.
-    fun accessible(context: Context) = permission == null ||
-        context.packageManager.checkPermission(permission, context.packageName) == PackageManager.PERMISSION_GRANTED
-}
+internal const val AFFERFREE_BIKE_PERMISSION = "org.afferfree.permission.BIKE"
 
-/** Newer standalone readers own the passive binding. A second owner would block their stop fallback. */
+internal data class AfferFreeEndpoint(
+    val intent: Intent,
+    val managesAffernet: Boolean = false,
+    // When Grupetto was installed first, the service can be running without a grant for this client.
+    val permissionGranted: Boolean = true,
+    val auroraTelemetry: Boolean = false,
+)
+
+internal data class ResolvedAfferFreeService(
+    val exported: Boolean,
+    val managesAffernet: Boolean,
+    val permission: String?,
+    val auroraTelemetry: Boolean = false,
+)
+
+/**
+ * Newer standalone readers own the passive binding. A second owner would block their stop fallback.
+ * Requires `<queries><package android:name="org.afferfree" /></queries>` in the manifest on API 30+.
+ */
 internal fun installedAfferFree(context: Context): AfferFreeEndpoint? =
-    listOf(AfferFree.intent(), AfferFree.usbIntent()).firstNotNullOfOrNull { intent ->
-        val service = context.packageManager.resolveService(intent, PackageManager.GET_META_DATA)?.serviceInfo
-        if (service?.exported != true) null else AfferFreeEndpoint(intent,
-            service.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true,
-            service.metaData?.getBoolean("org.afferfree.AURORA_TELEMETRY") == true,
-            service.permission)
+    resolveInstalledAfferFree(
+        candidates = listOf(AfferFree.intent(), AfferFree.usbIntent()),
+        resolveService = { intent ->
+            context.packageManager.resolveService(intent, PackageManager.GET_META_DATA)?.serviceInfo?.let { info ->
+                ResolvedAfferFreeService(
+                    exported = info.exported,
+                    managesAffernet = info.metaData?.getBoolean("org.afferfree.MANAGES_AFFERNET") == true,
+                    permission = info.permission,
+                    auroraTelemetry = info.metaData?.getBoolean("org.afferfree.AURORA_TELEMETRY") == true,
+                )
+            }
+        },
+        isPermissionGranted = { permission ->
+            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        },
+    )
+
+internal fun resolveInstalledAfferFree(
+    candidates: List<Intent>,
+    resolveService: (Intent) -> ResolvedAfferFreeService?,
+    isPermissionGranted: (String) -> Boolean,
+): AfferFreeEndpoint? =
+    candidates.firstNotNullOfOrNull { intent ->
+        val service = resolveService(intent)
+        if (service?.exported != true) null else {
+            val requiredPermission = service.permission?.takeIf { it.isNotBlank() }
+            AfferFreeEndpoint(
+                intent = intent,
+                managesAffernet = service.managesAffernet,
+                // If an older standalone build exports its service without a permission requirement,
+                // do not falsely treat it as denied.
+                permissionGranted = requiredPermission == null || isPermissionGranted(requiredPermission),
+                auroraTelemetry = service.auroraTelemetry,
+            )
+        }
     }
 
 /** Preserve absence and signed position counts. A missing or mistyped value is never position zero. */

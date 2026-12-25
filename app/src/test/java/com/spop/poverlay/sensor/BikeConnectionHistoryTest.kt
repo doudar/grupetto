@@ -59,4 +59,16 @@ class BikeConnectionHistoryTest {
             "Installed AfferFree connected",
         ), history.snapshot().map { it.drop(9) })
     }
+
+    @Test fun `standalone AfferFree permission denial reason is preserved verbatim`() {
+        val history = BikeConnectionHistory()
+        history.problem(
+            EquipmentProvider.Installed,
+            com.spop.poverlay.sensor.interfaces.STANDALONE_AFFERFREE_PERMISSION_REASON,
+        )
+        assertEquals(
+            listOf("Installed AfferFree failed · Standalone AfferFree permission not granted"),
+            history.snapshot().map { it.drop(9) },
+        )
+    }
 }

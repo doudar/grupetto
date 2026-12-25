@@ -71,6 +71,10 @@ object HeartRateManager {
 
     private val _status = MutableStateFlow("No heart-rate monitor selected")
     val status: StateFlow<String> = _status
+    private val _manuallyDisconnected = MutableStateFlow(false)
+    val manuallyDisconnected: StateFlow<Boolean> = _manuallyDisconnected
+    private val _permissionRequired = MutableStateFlow(false)
+    val permissionRequired: StateFlow<Boolean> = _permissionRequired
     private fun deviceName(address: String) = _savedDevices.value.firstOrNull { it.address == address }?.name
         ?: prefs?.getString(PrefNamePrefix + address, null) ?: address
 
@@ -168,6 +172,7 @@ object HeartRateManager {
         autoReconnectJob?.cancel()
         autoReconnectJob = null
         isManaging = false
+        _permissionRequired.value = false
         stopDiscovery()
         releaseCurrentGatt()
     }
@@ -276,9 +281,11 @@ object HeartRateManager {
         val access = bluetoothAccess ?: return
         if (!access.canScan()) {
             stopDiscovery()
+            _permissionRequired.value = true
             if (bluetoothGatt == null) _status.value = "Bluetooth and location permissions required"
             return
         }
+        _permissionRequired.value = false
         if (_isScanning.value) return
 
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(HR_SERVICE)).build()
@@ -383,6 +390,7 @@ object HeartRateManager {
         // A stale picker tap must not replace the sensor already owning this type.
         if (bluetoothGatt != null) return
         manualDisconnectRequested = false
+        _manuallyDisconnected.value = false
         saveDevice(device)
         selectedAddress = device.address
         // Further scan results would otherwise restart this connection attempt.
@@ -393,6 +401,7 @@ object HeartRateManager {
     @Synchronized
     fun disconnectCurrent() {
         manualDisconnectRequested = true
+        _manuallyDisconnected.value = true
         stopDiscovery()
         selectedAddress = null
         prefs?.edit { remove(PrefSelectedDevice) }
@@ -518,7 +527,8 @@ object HeartRateManager {
         if (connectionPending(address) || _connectedDevice.value?.address == address) return
         stopDiscovery()
         releaseCurrentGatt()
-        if (!access.canConnect()) { _status.value = "Bluetooth permission required"; return }
+        if (!access.canConnect()) { _permissionRequired.value = true; _status.value = "Bluetooth permission required"; return }
+        _permissionRequired.value = false
         val device = access.remoteDevice(address)
         if (device == null) { _status.value = "${deviceName(address)} unavailable · retrying"; return }
         pendingAddress = address
@@ -663,9 +673,11 @@ object HeartRateManager {
         if (bluetoothAccess?.canConnect() != true) {
             releaseCurrentGatt()
             stopDiscovery()
+            _permissionRequired.value = true
             _status.value = "Bluetooth permission required"
             return
         }
+        _permissionRequired.value = false
         if (bluetoothGatt != null) {
             val connected = _connectedDevice.value != null
             val lastSignal = if (connected) maxOf(lastHeartRateAtMs, lastConnectedAtMs) else pendingSinceMs

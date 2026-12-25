@@ -32,7 +32,10 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         OverlayMinimized("overlayMinimized"),
         AntPlusTxEnabled("antPlusTxEnabled"),
         AutoStartOnBoot("autoStartOnBoot"),
-        SerialNumber("serialNumber")
+        SerialNumber("serialNumber"),
+        StatusChipCollapsed("statusChipCollapsed"),
+        StatusChipXFraction("statusChipXFraction"),
+        StatusChipYFraction("statusChipYFraction")
     }
 
     companion object {
@@ -63,6 +66,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private val mutableAntPlusTxEnabled = MutableStateFlow(false)
     private val mutableAutoStartOnBoot = MutableStateFlow(false)
     private val mutableSerialNumber = MutableStateFlow("")
+    private val mutableStatusChipCollapsed = MutableStateFlow(false)
 
     val showTimerWhenMinimized = mutableShowTimerWhenMinimized
     val autoPauseTimer = mutableAutoPauseTimer
@@ -72,6 +76,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val antPlusTxEnabled = mutableAntPlusTxEnabled
     val autoStartOnBoot = mutableAutoStartOnBoot
     val serialNumber = mutableSerialNumber
+    val statusChipCollapsed = mutableStatusChipCollapsed.asStateFlow()
 
     private val sharedPreferences: SharedPreferences
 
@@ -224,6 +229,31 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         sharedPreferences.edit { putBoolean(Preferences.OverlayMinimized.key, minimized) }
     }
 
+    fun setStatusChipCollapsed(collapsed: Boolean) {
+        mutableStatusChipCollapsed.value = collapsed
+        sharedPreferences.edit { putBoolean(Preferences.StatusChipCollapsed.key, collapsed) }
+    }
+
+    /** Normalized horizontal center in 0..1; defaults to centered (0.5). */
+    val statusChipXFraction: Float
+        get() = sharedPreferences.getFloat(Preferences.StatusChipXFraction.key, 0.5f)
+            .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+
+    /** Normalized vertical center in 0..1 of screen height, or null until dragged once. */
+    val statusChipYFraction: Float?
+        get() = if (sharedPreferences.contains(Preferences.StatusChipYFraction.key)) {
+            sharedPreferences.getFloat(Preferences.StatusChipYFraction.key, Float.NaN)
+                .takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        } else null
+
+    fun setStatusChipPosition(xFraction: Float, yFraction: Float) {
+        if (!xFraction.isFinite() || !yFraction.isFinite()) return
+        sharedPreferences.edit {
+            putFloat(Preferences.StatusChipXFraction.key, xFraction.coerceIn(0f, 1f))
+            putFloat(Preferences.StatusChipYFraction.key, yFraction.coerceIn(0f, 1f))
+        }
+    }
+
     // A serial already stored is kept, so updating never renames the device. A new install
     // derives it from ANDROID_ID, so reinstalling the same build gives the same serial back.
     private fun generateSerialHex(): String = com.spop.poverlay.util.DeviceSerial.generate(appContext)
@@ -268,6 +298,9 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
 
         mutableAutoStartOnBoot.value =
             sharedPreferences.getBoolean(Preferences.AutoStartOnBoot.key, false)
+
+        mutableStatusChipCollapsed.value =
+            sharedPreferences.getBoolean(Preferences.StatusChipCollapsed.key, false)
 
         // Ensure a serial number exists and keep it in memory
         val existingSerial = sharedPreferences.getString(Preferences.SerialNumber.key, null)

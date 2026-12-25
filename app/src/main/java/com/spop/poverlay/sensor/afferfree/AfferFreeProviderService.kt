@@ -77,6 +77,8 @@ class AfferFreeProviderService : Service() {
 
     // Android caches the first Binder for each action. Recheck on package changes as well
     // as on bind, so installing standalone during a ride immediately revokes old handles.
+    // Yield whenever standalone is installed, even if Android has not yet granted Grupetto
+    // org.afferfree.permission.BIKE (install-order trap): standalone still owns the provider role.
     private fun refresh(): Boolean {
         val available = installedAfferFree(this) == null
         endpoints.forEach { (action, api) ->

@@ -72,6 +72,10 @@ internal enum class EquipmentProvider(val label: String) {
     val afferFree get() = this == Installed || this == BuiltIn
 }
 
+internal const val STANDALONE_AFFERFREE_PERMISSION_REASON = "Standalone AfferFree permission not granted"
+internal const val STANDALONE_AFFERFREE_PERMISSION_MESSAGE =
+    "Standalone AfferFree permission not granted. Update or reinstall Grupetto, or uninstall standalone AfferFree."
+
 /** One observation taken before report generation starts doing package I/O. */
 internal data class AuroraSnapshot(val callback: String?, val metrics: TreadMetricsResult, val affernet: String)
 
@@ -79,6 +83,8 @@ internal data class EquipmentStatus(
     val message: String, val usbPermissionFor: Machine? = null, val connected: Boolean = false,
     val provider: EquipmentProvider? = null, val calibrationAvailable: Boolean = false,
     val profile: BikeServiceProfile? = null,
+    val standalonePermissionDenied: Boolean = false,
+    val terminalError: Boolean = false,
     val controller: Machine? = null,
     val treadMetrics: Boolean = false, val localAuroraSteps: Boolean = false,
 ) {
@@ -220,6 +226,7 @@ internal class EquipmentSensorInterface(
         private var passiveUnavailable = false
         private var requestedStop = false
         private var verifiedBikePlus = false
+        private var standaloneAccessDenied = false
 
         private suspend fun pauseDiscovery() {
             if (scansPaused) return
@@ -357,15 +364,20 @@ internal class EquipmentSensorInterface(
             pauseDiscovery()
             attempt(EquipmentProvider.Installed) {
                 val read = suspend {
-                    withBikeService(context, { endpoint.intent }) { binder ->
-                        check(readBikeDescriptor(binder) == IAfferFree.DESCRIPTOR) { "Unexpected AfferFree interface" }
-                        val client = InstalledAfferFree(readerMachine, binder, managed)
-                        // Standalone may be in its 8 s backoff or trying its own stop fallback.
-                        val timeout = if (managed) 15.seconds else 10.seconds
-                        expectReadings {
-                            if (liveAurora) readDirect(EquipmentProvider.Installed, client.events.freshAurora())
-                            else readDirect(EquipmentProvider.Installed, client.events.timeout(timeout), client::setResistance)
+                    try {
+                        withBikeService(context, { endpoint.intent }) { binder ->
+                            check(readBikeDescriptor(binder) == IAfferFree.DESCRIPTOR) { "Unexpected AfferFree interface" }
+                            val client = InstalledAfferFree(readerMachine, binder, managed)
+                            // Standalone may be in its 8 s backoff or trying its own stop fallback.
+                            val timeout = if (managed) 15.seconds else 10.seconds
+                            expectReadings {
+                                if (liveAurora) readDirect(EquipmentProvider.Installed, client.events.freshAurora())
+                                else readDirect(EquipmentProvider.Installed, client.events.timeout(timeout), client::setResistance)
+                            }
                         }
+                    } catch (e: SecurityException) {
+                        standaloneAccessDenied = true
+                        throw e
                     }
                 }
                 when {
@@ -381,13 +393,35 @@ internal class EquipmentSensorInterface(
             }
         }
 
+        private suspend fun standalonePermissionBlocked() {
+            releasePassive()
+            if (scansPaused) {
+                pauseScans(false)
+                scansPaused = false
+            }
+            if (!standaloneAccessDenied) {
+                bikeConnectionHistory.problem(EquipmentProvider.Installed, STANDALONE_AFFERFREE_PERMISSION_REASON)
+            }
+            diagnostics.record("Standalone AfferFree detected without $AFFERFREE_BIKE_PERMISSION grant; skipping built-in reader")
+            mutableStatus.value = EquipmentStatus(
+                message = STANDALONE_AFFERFREE_PERMISSION_MESSAGE,
+                provider = EquipmentProvider.Installed,
+                standalonePermissionDenied = true,
+                terminalError = true,
+                controller = controller,
+            )
+        }
+
         private suspend fun noController() {
             if (scansPaused) {
                 pauseScans(false)
                 scansPaused = false
             }
             bikeConnectionHistory.noController()
-            mutableStatus.value = EquipmentStatus("Native service unavailable. No supported AfferFree controller detected.")
+            mutableStatus.value = EquipmentStatus(
+                "Native service unavailable. No supported AfferFree controller detected.",
+                terminalError = true,
+            )
         }
 
         // Never enter the USB, serial, bike discovery or stop paths for an Aurora tablet.
@@ -395,7 +429,7 @@ internal class EquipmentSensorInterface(
         private suspend fun connectAurora(route: AuroraTelemetry) {
             suspend fun standalone() {
                 val endpoint = try {
-                    installed()?.takeIf { it.accessible(context) }
+                    installed()?.takeIf { it.permissionGranted }
                 } catch (denied: SecurityException) {
                     null
                 }
@@ -494,13 +528,24 @@ internal class EquipmentSensorInterface(
                 diagnostics.record("AfferFree discovery failed: ${e.message}")
                 null
             }
-            val managed = readerMachine == Machine.BIKE && standalone?.managesAffernet == true
-            for (candidate in sensorData) {
-                tryOriginal(candidate, managed)
-                if (managed) break
+            val standaloneManagesAffernet = readerMachine == Machine.BIKE && standalone?.managesAffernet == true
+            val standalonePermitted = standalone?.permissionGranted == true
+            val standaloneDenied = standalone != null && !standalonePermitted
+            val managed = standaloneManagesAffernet && standalonePermitted
+            // Never open SensorData while standalone AfferFree is installed without permission:
+            // that would race standalone for the serial port or block its stop fallback.
+            // Read-only MetricsService remains safe to try.
+            if (!standaloneDenied) {
+                for (candidate in sensorData) {
+                    tryOriginal(candidate, managed)
+                    if (managed) break
+                }
             }
             if (tryV1 && (readerMachine == Machine.BIKE || readerMachine == Machine.NONE)) tryMetrics()
-            if (standalone != null) tryInstalled(standalone, managed)
+            if (standalone != null && standalonePermitted) tryInstalled(standalone, managed)
+            if (standaloneDenied || standaloneAccessDenied) {
+                return standalonePermissionBlocked()
+            }
             if (readerMachine == Machine.NONE && native != null) return noController()
             if (probeV1 && !internalBike()) return noController()
             if (readerMachine != Machine.NONE) pauseDiscovery()
