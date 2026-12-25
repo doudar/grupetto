@@ -64,7 +64,8 @@ class OverlayService : LifecycleEnabledService() {
 
 
         private const val OverlayServiceId = 2032
-        private const val OverlayNotificationChannelId = "grupetto_overlay_service"
+        private const val LegacyOverlayNotificationChannelId = "grupetto_overlay_service"
+        private const val OverlayNotificationChannelId = "grupetto_overlay_service_silent"
         private const val WakeLockTimeoutMs = 15 * 60 * 1000L
         private const val WakeLockRenewIntervalMs = 10 * 60 * 1000L
 
@@ -396,14 +397,22 @@ class OverlayService : LifecycleEnabledService() {
     private fun prepareNotification(notificationManager: NotificationManagerCompat): Notification {
         val channelId = OverlayNotificationChannelId
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            notificationManager.getNotificationChannel(channelId) == null
-        ) {
-            val name: CharSequence = getString(R.string.overlay_notification)
-            val importance = NotificationManager.IMPORTANCE_DEFAULT
-            val channel = NotificationChannel(channelId, name, importance)
-            channel.enableVibration(false)
-            notificationManager.createNotificationChannel(channel)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Migrate existing installs off the legacy IMPORTANCE_DEFAULT channel so starting
+            // the overlay never plays a notification sound or ducks media audio.
+            runCatching { notificationManager.deleteNotificationChannel(LegacyOverlayNotificationChannelId) }
+            if (notificationManager.getNotificationChannel(channelId) == null) {
+                val name: CharSequence = getString(R.string.overlay_notification)
+                val channel = NotificationChannel(
+                    channelId,
+                    name,
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                notificationManager.createNotificationChannel(channel)
+            }
         }
         val notificationIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -434,6 +443,8 @@ class OverlayService : LifecycleEnabledService() {
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.overlay_notification))
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setAutoCancel(true)
