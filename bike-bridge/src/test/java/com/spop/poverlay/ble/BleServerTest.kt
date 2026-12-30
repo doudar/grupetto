@@ -203,11 +203,32 @@ class BleServerTest {
     }
 
     @Test
-    fun `startup requests Grupetto name before registering GATT`() = withStartupAdapter { adapter ->
+    fun `startup requests standardized bike name by default before registering GATT`() = withStartupAdapter { adapter ->
+        val expected = BikeIdentityCapabilities.DEFAULT_GENERIC_BLE_NAME
+        every { adapter.name } returns "PLTN-TTR01"
+        every { adapter.setName(expected) } returns true
+
+        bleServer.start()
+
+        verifyOrder {
+            adapter.setName(expected)
+            bluetoothManager.openGattServer(context, any())
+        }
+    }
+
+    @Test
+    fun `startup requests explicit Grupetto name when configured by host`() = withStartupAdapter { adapter ->
+        val grupettoServer = BleServer(
+            context,
+            bluetoothManager,
+            sensorInterface,
+            timeProvider,
+            config = com.spop.poverlay.core.BleBridgeConfig(advertisedName = "Grupetto"),
+        )
         every { adapter.name } returns "PLTN-TTR01"
         every { adapter.setName("Grupetto") } returns true
 
-        bleServer.start()
+        grupettoServer.start()
 
         verifyOrder {
             adapter.setName("Grupetto")
@@ -217,7 +238,7 @@ class BleServerTest {
 
     @Test
     fun `startup leaves an already correct adapter name alone`() = withStartupAdapter { adapter ->
-        every { adapter.name } returns "Grupetto"
+        every { adapter.name } returns BikeIdentityCapabilities.DEFAULT_GENERIC_BLE_NAME
 
         bleServer.start()
 
@@ -227,19 +248,21 @@ class BleServerTest {
 
     @Test
     fun `rejected rename does not prevent BLE startup`() = withStartupAdapter { adapter ->
+        val expected = BikeIdentityCapabilities.DEFAULT_GENERIC_BLE_NAME
         every { adapter.name } returns "PLTN-TTR01"
-        every { adapter.setName("Grupetto") } returns false
+        every { adapter.setName(expected) } returns false
 
         bleServer.start()
 
-        verify(exactly = 1) { adapter.setName("Grupetto") }
+        verify(exactly = 1) { adapter.setName(expected) }
         verify(exactly = 1) { bluetoothManager.openGattServer(context, any()) }
     }
 
     @Test
     fun `permission revoked during rename does not crash startup`() = withStartupAdapter { adapter ->
+        val expected = BikeIdentityCapabilities.DEFAULT_GENERIC_BLE_NAME
         every { adapter.name } returns "PLTN-TTR01"
-        every { adapter.setName("Grupetto") } throws SecurityException("Permission revoked")
+        every { adapter.setName(expected) } throws SecurityException("Permission revoked")
 
         bleServer.start()
 

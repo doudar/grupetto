@@ -10,13 +10,18 @@ class DirConMdnsAdvertiser(private val context: Context) {
         context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
 
-    fun start(port: Int, serviceUuids: List<String>, serialNumber: String) {
+    fun start(
+        port: Int,
+        serviceUuids: List<String>,
+        serialNumber: String,
+        instanceName: String = DirConConstants.MdnsServiceName,
+    ) {
         stop()
         val identity = serialNumber.toMdnsIdentity()
         val bleServiceUuidList = serviceUuids.joinToString(",") { it.toDirConTxtUuid() }
-        val instanceName = DirConConstants.MdnsServiceName
+        val resolvedName = instanceName.trim().ifEmpty { DirConConstants.MdnsServiceName }
         val serviceInfo = NsdServiceInfo().apply {
-            serviceName = instanceName
+            serviceName = resolvedName
             serviceType = DirConConstants.MdnsServiceType
             this.port = port
             setAttribute("ble-service-uuids", bleServiceUuidList)
@@ -50,7 +55,7 @@ class DirConMdnsAdvertiser(private val context: Context) {
         registrationListener = listener
         nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
         Timber.i(
-            "DIRCON mDNS registering as $instanceName.${DirConConstants.MdnsServiceType} " +
+            "DIRCON mDNS registering as $resolvedName.${DirConConstants.MdnsServiceType} " +
                 "mac=${identity.macAddress} serial=${identity.serialNumber} services=$bleServiceUuidList"
         )
     }

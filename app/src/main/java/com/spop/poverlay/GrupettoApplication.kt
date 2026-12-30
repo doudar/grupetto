@@ -9,6 +9,8 @@ import com.spop.poverlay.antplus.AntPlusServer
 import com.spop.poverlay.ble.BleServer
 import com.spop.poverlay.core.AppVersionInfo
 import com.spop.poverlay.core.BleBridgeConfig
+import com.spop.poverlay.core.BridgeArbiterConfig
+import com.spop.poverlay.core.BridgeRole
 import com.spop.poverlay.sensor.SensorSelection
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
@@ -147,12 +149,18 @@ class GrupettoApplication : Application() {
                     buildType = BuildConfig.BUILD_TYPE,
                     debug = BuildConfig.DEBUG,
                 ),
+                advertisedName = "Grupetto",
                 manufacturerName = "Grupetto",
                 platformProvider = { platform },
                 directControllerProvider = { directController },
                 preferencesName = ConfigurationRepository.SharedPrefsName,
                 serialNumberPrefKey = ConfigurationRepository.Preferences.SerialNumber.key,
                 enableLifecycleBroadcastReceiver = true,
+                arbiterConfig = BridgeArbiterConfig(
+                    enabled = true,
+                    role = BridgeRole.PASSIVE_BRIDGE,
+                    ownerId = "grupetto",
+                ),
             ),
             heartRateSource = HeartRateManager,
         )

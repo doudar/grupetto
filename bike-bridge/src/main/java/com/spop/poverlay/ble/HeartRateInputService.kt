@@ -24,6 +24,12 @@ object HeartRateInputConstants {
      */
     val RideLifecycleUUID: UUID = UUID.fromString("7a4c0003-8c3d-4e5b-9f12-3a6b7c8d9e0f")
 
+    /**
+     * Read-only Bike Identity & Capabilities characteristic (v2 additive):
+     * `[version(u8), featureBits(u8), hubEpoch(u32 LE), bikeIdLen(u16 LE), bikeId(UTF-8)]`.
+     */
+    val BikeIdentityUUID: UUID = UUID.fromString("7a4c0004-8c3d-4e5b-9f12-3a6b7c8d9e0f")
+
     val ClientCharacteristicConfigUUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
     /** Explicit Android broadcast action sent by companion riding apps (e.g., OpenRide). */
@@ -168,12 +174,25 @@ class HeartRateInputService(server: BleServer) : BaseBleService(server) {
         value = RideLifecycleSnapshotStore.currentPayload()
     }
 
+    private val bikeIdentityCharacteristic = BluetoothGattCharacteristic(
+        HeartRateInputConstants.BikeIdentityUUID,
+        BluetoothGattCharacteristic.PROPERTY_READ,
+        BluetoothGattCharacteristic.PERMISSION_READ
+    ).apply {
+        value = server.bikeIdentityPayload()
+    }
+
     override val service = BluetoothGattService(
         HeartRateInputConstants.ServiceUUID,
         BluetoothGattService.SERVICE_TYPE_PRIMARY
     ).apply {
         addCharacteristic(heartRateWriteCharacteristic)
         addCharacteristic(rideLifecycleCharacteristic)
+        addCharacteristic(bikeIdentityCharacteristic)
+    }
+
+    fun syncBikeIdentityPayload(payload: ByteArray = server.bikeIdentityPayload()) {
+        bikeIdentityCharacteristic.value = payload.copyOf()
     }
 
     override fun onSensorDataUpdated(
@@ -195,6 +214,36 @@ class HeartRateInputService(server: BleServer) : BaseBleService(server) {
         }
     }
 
+    internal fun notifyRestoredRideLifecycle(device: BluetoothDevice) {
+        server.notifyCharacteristicChanged(device, rideLifecycleCharacteristic, confirm = false)
+    }
+
+    override fun onDescriptorWriteRequest(
+        device: BluetoothDevice,
+        requestId: Int,
+        descriptor: BluetoothGattDescriptor,
+        preparedWrite: Boolean,
+        responseNeeded: Boolean,
+        offset: Int,
+        value: ByteArray?
+    ) {
+        super.onDescriptorWriteRequest(
+            device, requestId, descriptor, preparedWrite, responseNeeded, offset, value
+        )
+        if (descriptor.uuid == HeartRateInputConstants.ClientCharacteristicConfigUUID &&
+            descriptor.characteristic.uuid == HeartRateInputConstants.RideLifecycleUUID &&
+            !preparedWrite &&
+            offset == 0 &&
+            value != null &&
+            value.size == 2 &&
+            value[0] == 0x01.toByte() &&
+            value[1] == 0x00.toByte()
+        ) {
+            val snapshot = RideLifecycleSnapshotStore.currentPayload()
+            syncRideLifecyclePayload(snapshot)
+            server.notifyCharacteristicChanged(device, rideLifecycleCharacteristic, confirm = false)
+        }
+    }
     override fun onCharacteristicWriteRequest(
         device: BluetoothDevice,
         requestId: Int,

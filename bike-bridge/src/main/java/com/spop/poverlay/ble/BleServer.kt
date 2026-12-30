@@ -145,17 +145,30 @@ class BleServer(
     private var sensorDataJob: Job? = null
     private var watchdogJob: Job? = null
     private var heartRateServiceWatcherJob: Job? = null
+    private var arbiterAcquireJob: Job? = null
+    private var arbiterRetryJob: Job? = null
+    @Volatile private var arbiterLockAcquired: Boolean = false
+    @Volatile private var bleDesiredByHost: Boolean = false
     private var rideLifecycleChannel: Channel<Pair<RideLifecycleState, Int>>? = null
     private var rideLifecycleJob: Job? = null
     private var rideLifecycleGeneration = 0L
 
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
+    private val arbiter = BridgeArbiter(config.arbiterConfig)
+    @Volatile
+    var hubEpoch: Int = 0
+        private set
     private val registeredServices = mutableListOf<BaseBleService>()
     // Keep one transport owner across BLE-only/DirCon-only transitions. Notifications and
     // accepted clients must always refer to the same server, including after a failed bind.
     private val dirConDelegate: Lazy<DirConServer> = lazy {
-        DirConServer(context, dirConBridge, { serialNumber() })
+        DirConServer(
+            context,
+            dirConBridge,
+            { serialNumber() },
+            serviceNameProvider = { advertisedDeviceName },
+        )
     }
     private val dirConServer: DirConServer by dirConDelegate
     val dirConStatus get() = dirConServer.status
@@ -185,6 +198,7 @@ class BleServer(
     private fun publishTransportStatus(unavailable: Boolean = false) {
         val state = when {
             unavailable -> BleTransportState.Unavailable
+            !isServerStarted && arbiterAcquireJob?.isActive == true -> BleTransportState.Starting
             !isServerStarted -> BleTransportState.Stopped
             bluetoothSuspended || !isBluetoothReady() -> BleTransportState.Unavailable
             isAdvertising -> BleTransportState.Advertising
@@ -474,16 +488,32 @@ class BleServer(
         rideLifecycleJob = null
     }
 
+    /**
+     * In-process ride lifecycle entry point for host apps embedding `:bike-bridge` directly
+     * (avoiding cross-app Android broadcast intents and custom permissions).
+     */
+    fun publishRideLifecycle(state: RideLifecycleState, rideId: Int) {
+        val channel = rideLifecycleChannel
+        if (channel != null) {
+            channel.trySend(state to rideId)
+        } else {
+            handleRideLifecycleEvent(state, rideId)
+        }
+    }
+
     internal fun handleRideLifecycleEvent(
         state: RideLifecycleState,
         rideId: Int,
         expectedGeneration: Long? = null
     ) {
         synchronized(this) {
-            if (!isServerStarted) return
+            if (!isServerStarted && arbiterAcquireJob?.isActive != true) return
             if (expectedGeneration != null && expectedGeneration != rideLifecycleGeneration) return
+            // Record the latest lifecycle state while started (or acquiring the arbiter lock)
+            // while still ignoring late broadcasts that arrive after stop().
             val payload = RideLifecycleSnapshotStore.record(state, rideId)
-            Timber.d("Ride lifecycle update: state=%s rideId=%d", state.name, rideId)
+            Timber.d("Ride lifecycle update: state=%s rideId=%d started=%b", state.name, rideId, isServerStarted)
+            if (!isServerStarted) return
             registeredServices
                 .filterIsInstance<HeartRateInputService>()
                 .forEach { it.publishRideLifecyclePayload(payload) }
@@ -705,11 +735,44 @@ class BleServer(
             }
         }
 
+    private fun hasBluetoothStartPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val hasConnect = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasAdvertise = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.BLUETOOTH_ADVERTISE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasConnect) {
+                Timber.w("Cannot start BLE server: missing BLUETOOTH_CONNECT permission")
+            } else if (!hasAdvertise) {
+                Timber.w("Cannot start BLE server: missing BLUETOOTH_ADVERTISE permission")
+            }
+            hasConnect && hasAdvertise
+        } else {
+            val hasBluetooth = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.BLUETOOTH
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasBluetooth) {
+                Timber.w("Cannot start BLE server: missing BLUETOOTH permission")
+            }
+            hasBluetooth
+        }
+    }
+
     @Synchronized
     fun start() {
         if (sensorInterface.diagnosticsOnly) return
         if (isServerStarted) {
             Timber.d("BLE server already started, ignoring duplicate start()")
+            return
+        }
+        if (arbiterAcquireJob?.isActive == true) {
+            bleDesiredByHost = true
+            Timber.d("BLE server arbiter acquisition already in flight, ignoring duplicate start()")
             return
         }
         logBleDebug("BLE_DEBUG: App version ${config.versionInfo.versionName} (${config.versionInfo.versionCode})")
@@ -720,26 +783,9 @@ class BleServer(
             return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val hasConnectPermission = ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.BLUETOOTH_CONNECT
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasConnectPermission) {
-                Timber.w("Cannot start BLE server: missing BLUETOOTH_CONNECT permission")
-                publishTransportStatus(unavailable = true)
-                return
-            }
-        } else {
-            val hasBluetoothPermission = ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.BLUETOOTH
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasBluetoothPermission) {
-                Timber.w("Cannot start BLE server: missing BLUETOOTH permission")
-                publishTransportStatus(unavailable = true)
-                return
-            }
+        if (!hasBluetoothStartPermission()) {
+            publishTransportStatus(unavailable = true)
+            return
         }
 
         bluetoothSuspended = false
@@ -749,13 +795,14 @@ class BleServer(
         }
 
         // setIncludeDeviceName uses the shared adapter name, not our GATT model string.
-        // Request the original name before service registration starts advertising.
+        // Request the standardized bike name (or host override) before GATT registration starts.
+        val targetName = advertisedDeviceName
         try {
-            if (bluetoothAdapter.name != "Grupetto") {
-                if (bluetoothAdapter.setName("Grupetto")) {
-                    Timber.d("Bluetooth adapter name change to Grupetto accepted")
+            if (bluetoothAdapter.name != targetName) {
+                if (bluetoothAdapter.setName(targetName)) {
+                    Timber.d("Bluetooth adapter name change to %s accepted", targetName)
                 } else {
-                    Timber.w("Bluetooth adapter rejected the Grupetto name; retaining its current name")
+                    Timber.w("Bluetooth adapter rejected the %s name; retaining its current name", targetName)
                 }
             }
         } catch (e: SecurityException) {
@@ -779,11 +826,70 @@ class BleServer(
             return
         }
 
+        bleDesiredByHost = true
+        arbiterRetryJob?.cancel()
+        arbiterRetryJob = null
+
+        if (!config.arbiterConfig.enabled) {
+            arbiterLockAcquired = false
+            hubEpoch = arbiter.nextEpoch()
+            openGattServerLocked()
+            return
+        }
+
+        // Run loopback socket negotiation off the caller's thread (e.g. main thread in :app) and
+        // outside BleServer's monitor so StrictMode never throws NetworkOnMainThreadException.
+        arbiterAcquireJob = launch(Dispatchers.IO) {
+            val lease = arbiter.acquire(onYieldRequested = { stopForArbiterYield() })
+            synchronized(this@BleServer) {
+                arbiterAcquireJob = null
+                if (!bleDesiredByHost || isServerStarted || !isActive) {
+                    if (lease is BridgeLeaseResult.Acquired) {
+                        arbiter.release()
+                    }
+                    publishTransportStatus()
+                    return@synchronized
+                }
+                when (lease) {
+                    is BridgeLeaseResult.Acquired -> {
+                        arbiterLockAcquired = true
+                        hubEpoch = lease.epoch
+                        openGattServerLocked()
+                    }
+                    is BridgeLeaseResult.FallbackAllowed -> {
+                        arbiterLockAcquired = false
+                        hubEpoch = arbiter.nextEpoch()
+                        openGattServerLocked()
+                    }
+                    is BridgeLeaseResult.HeldByPeer -> {
+                        arbiterLockAcquired = false
+                        Timber.i(
+                            "BLE bridge deferred: owned by %s (%s); will retry when free",
+                            lease.peerOwnerId, lease.peerRole
+                        )
+                        publishTransportStatus()
+                        scheduleArbiterRetryLocked()
+                    }
+                }
+            }
+        }
+        publishTransportStatus()
+    }
+
+    private fun openGattServerLocked() {
+        if (!hasBluetoothStartPermission() || !isBluetoothReady()) {
+            arbiterLockAcquired = false
+            arbiter.release()
+            publishTransportStatus(unavailable = true)
+            return
+        }
         try {
             val generation = ++gattServerGeneration
             val server = bluetoothManager.openGattServer(context, callbackForGeneration(generation))
             if (server == null) {
                 Timber.e("Failed to open GATT server (returned null)")
+                arbiterLockAcquired = false
+                arbiter.release()
                 publishTransportStatus(unavailable = true)
                 return
             }
@@ -793,12 +899,12 @@ class BleServer(
             gattServer = server
             isServerStarted = true
             publishTransportStatus()
-            
+
             // Register Bluetooth state change receiver
             val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
             context.registerReceiver(bluetoothStateReceiver, filter)
             Timber.d("Registered Bluetooth state change receiver")
-            
+
             // Register bond state receiver
             val bondFilter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             context.registerReceiver(bondStateReceiver, bondFilter)
@@ -822,7 +928,7 @@ class BleServer(
             setupServices()
             startWatchdog()
             startHeartRateServiceWatcher()
-            
+
         } catch (e: SecurityException) {
             Timber.e(e, "Failed to open GATT server due to missing Bluetooth permission")
             stop() // Clean up partial initialization
@@ -871,7 +977,45 @@ class BleServer(
     }
 
     @Synchronized
+    private fun stopForArbiterYield() {
+        stopInternal(clearHostDesire = false)
+        scheduleArbiterRetryLocked()
+    }
+
+    private fun scheduleArbiterRetryLocked() {
+        if (!config.arbiterConfig.enabled || !bleDesiredByHost || isServerStarted) return
+        if (arbiterRetryJob?.isActive == true) return
+        arbiterRetryJob = launch(Dispatchers.IO) {
+            while (isActive && bleDesiredByHost && !isServerStarted) {
+                delay(5_000L)
+                if (!bleDesiredByHost || isServerStarted) break
+                if (!hasBluetoothStartPermission() || !isBluetoothReady()) {
+                    Timber.d("Stopping arbiter retry loop while Bluetooth is unavailable")
+                    break
+                }
+                start()
+                // start() launches an async acquire job; wait briefly before next retry tick
+                // if that job completes with HeldByPeer.
+                arbiterAcquireJob?.join()
+            }
+        }
+    }
+
+    @Synchronized
     fun stop() {
+        stopInternal(clearHostDesire = true)
+    }
+
+    @Synchronized
+    private fun stopInternal(clearHostDesire: Boolean) {
+        if (clearHostDesire) {
+            bleDesiredByHost = false
+            arbiterAcquireJob?.cancel()
+            arbiterAcquireJob = null
+            arbiterRetryJob?.cancel()
+            arbiterRetryJob = null
+        }
+        arbiterLockAcquired = false
         sensorInterface.bikeControl?.disconnectTransport("ble:")
         isServerStarted = false
         isDirConOnlyStarted = false
@@ -896,6 +1040,7 @@ class BleServer(
         stopHeartRateServiceWatcher()
         stopDirCon()
         stopAdvertising()
+        arbiter.release()
             
         // Unregister Bluetooth state change receiver
         try {
@@ -937,6 +1082,7 @@ class BleServer(
         cscLastWheelEvtTime = 0
         cscCumulativeCrankRev = 0
         cscLastCrankEvtTime = 0
+        publishTransportStatus()
     }
 
     private fun closeGattServer(server: BluetoothGattServer?) {
@@ -967,13 +1113,23 @@ class BleServer(
             } else {
                 this.dirConTransportEnabled = dirConEnabled
                 start()
-                if (!isServerStarted && dirConEnabled) {
+                // Do not start DirCon-only while BLE is actively acquiring or deferred to a
+                // higher-priority peer holding the arbiter lock (that peer owns DirCon too).
+                val deferredToArbiter = bleDesiredByHost && (arbiterAcquireJob?.isActive == true || arbiterRetryJob?.isActive == true)
+                if (!isServerStarted && !deferredToArbiter && dirConEnabled) {
                     startDirConOnly()
                 }
             }
         } else {
+            bleDesiredByHost = false
+            arbiterAcquireJob?.cancel()
+            arbiterAcquireJob = null
+            arbiterRetryJob?.cancel()
+            arbiterRetryJob = null
             if (isServerStarted) {
                 stop()
+            } else {
+                publishTransportStatus()
             }
             setDirConTransportEnabled(dirConEnabled)
         }
@@ -1581,7 +1737,20 @@ class BleServer(
                 val restored = synchronized(notificationSubscriptions) {
                     restoreBondedSubscriptionsLocked(device)
                 }
-                if (restored) publishBleClientCount()
+                if (restored) {
+                    publishBleClientCount()
+                    val hasLifecycleSub = synchronized(notificationSubscriptions) {
+                        notificationSubscriptions[device.address]
+                            ?.contains(HeartRateInputConstants.RideLifecycleUUID) == true
+                    }
+                    if (hasLifecycleSub) {
+                        val snapshot = RideLifecycleSnapshotStore.currentPayload()
+                        registeredServices.filterIsInstance<HeartRateInputService>().forEach { hrService ->
+                            hrService.syncRideLifecyclePayload(snapshot)
+                            hrService.notifyRestoredRideLifecycle(device)
+                        }
+                    }
+                }
                 registeredServices.forEach { it.onConnected(device) }
                 logBleDebug("BLE connected: ${device.address}")
                 
@@ -2016,8 +2185,71 @@ class BleServer(
         )
     }
 
+    /**
+     * Standardized BLE/DirCon name advertised by this bridge. Defaults to [standardBikeBleName]
+     * derived from [modelNumber] (guaranteed <= 16 UTF-8 bytes so it fits the 31-byte scan
+     * response alongside `GRUP-<serial>`), unless overridden by [BleBridgeConfig.advertisedName].
+     */
+    val advertisedDeviceName: String by lazy {
+        val custom = config.advertisedName?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { clampUtf8Bytes(it, BikeIdentityCapabilities.MAX_BLE_ADVERTISED_NAME_BYTES) }
+            ?.takeIf { it.isNotEmpty() }
+        custom ?: standardBikeBleName(modelNumber)
+    }
+
+    @Volatile private var dynamicBikeId: String? = null
+    @Volatile private var cachedProvidedSerial: String? = null
+
+    /**
+     * Updates the hardware-derived bike identity published on `7A4C0004` (for example once a live
+     * bike frame serial is read) without restarting the GATT server.
+     */
+    fun updateBikeId(bikeId: String) {
+        val normalized = bikeId.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(this) {
+            dynamicBikeId = normalized
+            val payload = bikeIdentityPayload()
+            val hrServices = buildList {
+                registeredServices.filterIsInstanceTo(this)
+                servicesToRegister.filterIsInstanceTo(this)
+                (currentlyRegisteringService as? HeartRateInputService)?.let(::add)
+            }
+            hrServices.forEach { it.syncBikeIdentityPayload(payload) }
+        }
+    }
+
+    fun bikeIdentityPayload(): ByteArray {
+        var features = BikeIdentityCapabilities.FEATURE_FTMS or
+            BikeIdentityCapabilities.FEATURE_CPS or
+            BikeIdentityCapabilities.FEATURE_WATCH_HR_IN or
+            BikeIdentityCapabilities.FEATURE_RIDE_LIFECYCLE
+        if (sensorInterface.bikeControl?.supported == true) {
+            features = features or BikeIdentityCapabilities.FEATURE_BIKE_CONTROL
+        }
+        if (arbiterLockAcquired) {
+            features = features or BikeIdentityCapabilities.FEATURE_ARBITER
+        }
+        val bikeId = dynamicBikeId
+            ?: runCatching { config.bikeIdProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+            ?: serialNumber()
+        return encodeBikeIdentityPayload(
+            featureBits = features,
+            hubEpoch = hubEpoch,
+            bikeId = bikeId,
+        )
+    }
+
     //Function checks userprefs to see if serial number has been generated on previous ones, and if not, It creates one.
     fun serialNumber(): String {
+        cachedProvidedSerial?.let { return it }
+        runCatching { config.serialNumberProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() } }
+            .getOrNull()
+            ?.let { raw ->
+                // Scan-response budget assumes a <= 4-char serial in "GRUP-<sn>" alongside a 16-byte name.
+                val bounded = raw.takeLast(4)
+                cachedProvidedSerial = bounded
+                return bounded
+            }
         val prefs = context.getSharedPreferences(
             config.preferencesName,
             Context.MODE_PRIVATE

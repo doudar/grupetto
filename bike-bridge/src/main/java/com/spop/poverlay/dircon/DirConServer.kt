@@ -25,7 +25,8 @@ class DirConServer(
     context: Context,
     private val bridge: DirConGattBridge,
     private val serialNumberProvider: () -> String,
-    private val port: Int = DirConConstants.TcpPort
+    private val port: Int = DirConConstants.TcpPort,
+    private val serviceNameProvider: () -> String = { DirConConstants.MdnsServiceName },
 ) : CoroutineScope {
     override val coroutineContext = SupervisorJob() + Dispatchers.IO
 
@@ -49,18 +50,24 @@ class DirConServer(
             .map { it.uuid.toShortUuidString() }
             .toDirConMdnsServiceUuidList()
         val serial = serialNumberProvider()
+        val instanceName = serviceNameProvider().trim().ifEmpty { DirConConstants.MdnsServiceName }
         val job = synchronized(lifecycleLock) {
             if (requested) return
             requested = true
             val token = ++generation
             mutableStatus.value = DirConStatus.Starting
-            launch(start = CoroutineStart.LAZY) { listen(token, serviceUuids, serial) }
+            launch(start = CoroutineStart.LAZY) { listen(token, serviceUuids, serial, instanceName) }
                 .also { acceptJob = it }
         }
         job.start()
     }
 
-    private suspend fun listen(token: Long, serviceUuids: List<String>, serial: String) = coroutineScope {
+    private suspend fun listen(
+        token: Long,
+        serviceUuids: List<String>,
+        serial: String,
+        instanceName: String,
+    ) = coroutineScope {
         var ownedSocket: ServerSocket? = null
         try {
             // Binding happens on IO. Stop and a newer generation cannot overtake publication/close.
@@ -69,7 +76,7 @@ class DirConServer(
                 ServerSocket(port).also {
                     ownedSocket = it
                     serverSocket = it
-                    mdnsAdvertiser.start(it.localPort, serviceUuids, serial)
+                    mdnsAdvertiser.start(it.localPort, serviceUuids, serial, instanceName)
                     mutableStatus.value = DirConStatus.Listening
                 }
             }
