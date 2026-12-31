@@ -5,88 +5,62 @@ import android.os.Build
 import android.provider.Settings
 import org.afferfree.Machine
 import timber.log.Timber
-import kotlin.math.pow
 import kotlin.math.sqrt
 
-private const val PelotonBrand = "Peloton"
+const val GenericModelNumber = "Grupetto FTMS"
 
-val IsRunningOnPeloton by lazy { Build.BRAND == PelotonBrand }
+val IsRunningOnPeloton: Boolean by lazy { Build.BRAND == "Peloton" }
 
-/** A G700 or PLTN-ATR tablet alone does not distinguish an original Bike from a Bike+. */
-internal fun isG700CrossTrainerModel(model: String): Boolean {
-    return model.contains("G700", ignoreCase = true) || model.startsWith("PLTN-ATR", ignoreCase = true)
-}
+internal fun isG700CrossTrainerModel(model: String): Boolean =
+    model.contains("G700", ignoreCase = true) || model.startsWith("PLTN-ATR", ignoreCase = true)
 
-val IsG700CrossTrainer by lazy { isG700CrossTrainerModel(Build.MODEL) }
+val IsG700CrossTrainer: Boolean by lazy { isG700CrossTrainerModel(Build.MODEL) }
 
-/** Only an explicit V1 platform identifies an original Bike on a shared G700 tablet. */
 internal fun isG700OriginalBike(model: String, platform: String?): Boolean =
     platform?.trim().equals("v1", ignoreCase = true) && isG700CrossTrainerModel(model)
 
 /**
- * Check whether the device runs the "Topaz" tablet (`PLTN-TTR01` / `PLTN-TTR01-2`).
- *
- * This identifies the TABLET, **not** the machine. Peloton's own FactoryTest APK defines
- * `isTopaz() { return Build.MODEL.startsWith("PLTN-TTR01"); }`, and
- * `com.peloton.sensor.client.HardwareType.isTopaz()` returns true for TITAN (Bike+),
- * PRISM (Tread) and CAESAR (Row) alike — all three ship the same tablet. The model string
- * therefore CANNOT be used to select the tread code path; use [isTreadPlatform] with
- * [readPelotonPlatform] instead. Kept only for logging/diagnostics.
+ * Checks whether the tablet is a Topaz (`PLTN-TTR01`) unit. Because Bike+, Tread, and Row all
+ * share the Topaz tablet, this identifies the tablet only and must NOT be used to select the
+ * Tread code path; use [isTreadPlatform] with [readPelotonPlatform] instead.
  */
-internal fun isTreadModel(model: String): Boolean {
-    return model.startsWith("PLTN-TTR01", ignoreCase = true)
-}
+internal fun isTreadModel(model: String): Boolean =
+    model.startsWith("PLTN-TTR01", ignoreCase = true)
 
-/** The variant distinguishes FlatIron from its Titan parent on Affernet 3.x. */
-fun readPelotonPlatform(context: Context): String? = Machine.readPlatform { key ->
-    try {
-        Settings.Global.getString(context.contentResolver, key)
-    } catch (e: RuntimeException) {
-        Timber.w(e, "Unable to read %s", key)
-        null
+fun readPelotonPlatform(context: Context): String? =
+    Machine.readPlatform { key ->
+        try {
+            Settings.Global.getString(context.contentResolver, key)
+        } catch (e: RuntimeException) {
+            Timber.w(e, "Unable to read %s", key)
+            null
+        }
     }
-}
 
 /**
- * True only for the Tread (PRISM) platform.
- *
- * A missing, empty or unreadable value is deliberately NOT a Tread: putting a Tread on
- * the bike HUD is cosmetic, whereas binding a Bike+ to `ITreadInterface` is not. We do
- * not fall back to the model string, because the model identifies the shared tablet.
- *
- * Prefixed variants (`prism-l`, `prism-b`) are accepted because some builds write the
- * variant into `peloton_platform` as well as `peloton_platform_variant`; the separator is
- * required so unrelated values that merely start with "prism" do not match.
+ * True only for the Tread (PRISM) platform. A missing, empty, or unreadable platform value is
+ * deliberately NOT treated as a Tread so Bike+ tablets never bind `ITreadInterface`.
  */
-fun isTreadPlatform(platform: String?): Boolean = Machine.platform(platform) == Machine.TREAD
+fun isTreadPlatform(platform: String?): Boolean =
+    Machine.platform(platform) == Machine.TREAD
+
+internal fun isBikePlusModel(model: String): Boolean =
+    model.contains("PLTN-T")
+
+val IsBikePlus: Boolean by lazy { isBikePlusModel(Build.MODEL) }
 
 /**
- * All Peloton bikes start with model "PLTN-T". Treadmills and Rows share that tablet
- * prefix too, so this is only consulted after [isTreadPlatform] has ruled out a Tread.
- * Note: G700 is handled separately.
+ * Resolves the human-readable model number advertised over FTMS for the detected Peloton hardware.
  */
-internal fun isBikePlusModel(model: String): Boolean = model.contains("PLTN-T")
-
-val IsBikePlus by lazy { isBikePlusModel(Build.MODEL) }
-
-/** Device Information Model Number when the machine cannot be identified. */
-const val GenericModelNumber = "Grupetto FTMS"
-
-/**
- * The Device Information Model Number (0x2A24) Grupetto advertises, naming the machine so
- * BLE clients (e.g. SmartSpin2k) can apply machine-specific behaviour without any setting.
- * The Manufacturer Name stays "Grupetto", which is how clients recognise Grupetto itself.
- *
- * Only machines we can identify for certain get a name; anything else keeps
- * [GenericModelNumber], so clients fall back to their generic behaviour:
- * - Treadmill platforms take priority over the shared tablet. A G700 on V1 is an original Bike.
- * - Otherwise `peloton_platform` decides, because Bike+, Tread and Row share one tablet.
- * - With no platform, a non-Topaz Peloton tablet is the Gen 1 Bike (the same rule
- *   [com.spop.poverlay.sensor.selectSensor] uses); a Topaz tablet stays unknown.
- */
-fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: String?,
-                       controller: Machine? = null): String {
-    if (!isRunningOnPeloton) return GenericModelNumber
+fun machineModelNumber(
+    isRunningOnPeloton: Boolean,
+    model: String,
+    platform: String?,
+    controller: Machine? = null,
+): String {
+    if (!isRunningOnPeloton) {
+        return GenericModelNumber
+    }
     when (Machine.controller(platform, controller)) {
         Machine.AURORA -> return "Peloton Tread+"
         Machine.TREAD -> return "Peloton Tread"
@@ -96,26 +70,33 @@ fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: Str
         Machine.V3, Machine.UNSUPPORTED -> return GenericModelNumber
         else -> Unit
     }
-    if (isG700CrossTrainerModel(model) && !isG700OriginalBike(model, platform)) return "Peloton Cross Trainer"
-    val machine = platform?.trim()?.lowercase()
+    if (isG700CrossTrainerModel(model) && !isG700OriginalBike(model, platform)) {
+        return "Peloton Cross Trainer"
+    }
+    val normalized = platform?.trim()?.lowercase()
     return when {
-        machine == "titan" -> "Peloton Bike+"
-        machine == "v1" -> "Peloton Bike"
-        machine.isNullOrEmpty() && !isBikePlusModel(model) -> "Peloton Bike"
+        normalized == "titan" -> "Peloton Bike+"
+        normalized == "v1" -> "Peloton Bike"
+        normalized.isNullOrEmpty() && !isBikePlusModel(model) -> "Peloton Bike"
         else -> GenericModelNumber
     }
 }
 
-
-fun calculateSpeedFromPelotonV1Power(power: Float) =
-        if (power < 0.1f) {
-            0f
-        } else {
-            // https://ihaque.org/posts/2020/12/25/pelomon-part-ib-computing-speed/
-            val pwrSqrt = sqrt(power)
-            if (power < 26f) {
-                0.057f - (0.172f * pwrSqrt) + (0.759f * pwrSqrt.pow(2)) - (0.079f * pwrSqrt.pow(3))
-            } else {
-                -1.635f + (2.325f * pwrSqrt) - (0.064f * pwrSqrt.pow(2)) + (0.001f * pwrSqrt.pow(3))
-            }
-        }
+/**
+ * Computes virtual speed in mph from power in watts using the published PeloMon Part Ib
+ * empirical piecewise cubic polynomial in sqrt(power):
+ * https://ihaque.org/posts/2020/12/25/pelomon-part-ib-computing-speed/
+ */
+fun calculateSpeedFromPelotonV1Power(power: Float): Float {
+    if (power < 0.1f) {
+        return 0f
+    }
+    val r = sqrt(power)
+    val r2 = r * r
+    val r3 = r2 * r
+    return if (power < 26f) {
+        0.057f - 0.172f * r + 0.759f * r2 - 0.079f * r3
+    } else {
+        -1.635f + 2.325f * r - 0.064f * r2 + 0.001f * r3
+    }
+}

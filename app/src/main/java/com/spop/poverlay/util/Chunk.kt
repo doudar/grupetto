@@ -1,96 +1,94 @@
-@file:OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
-
 package com.spop.poverlay.util
 
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.FlowCollector
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
-import kotlin.math.max
+import kotlinx.coroutines.isActive
 import kotlin.math.min
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
-//Imported from declined PR to main Kotlin Flow repository
+private const val MAX_CATCH_UP_WINDOW_MS = 5_000L
 
 /**
- * Returns a flow of results of applying the given [transform] function to
- * an each list representing a view over the window of the given [size]
- * sliding along this collection with the given [step].
+ * Collects upstream items into sliding windows of length [size], advancing by [step] elements
+ * after each window and applying [transform] to each emitted window.
  *
- * Note that the list passed to the [transform] function is ephemeral and is valid only inside that function.
- * You should not store it or allow it to escape in some way, unless you made a snapshot of it.
- * Several last lists may have less elements than the given [size].
+ * The [List] passed to [transform] is a reusable live window view valid only during the call
+ * (avoiding per-sample list copies inside sensor pipelines); callers that need to retain it
+ * beyond [transform] must copy it themselves.
  *
- * This is more efficient, than using flow.windowed(...).map { ... }
- *
- * Both [size] and [step] must be positive and can be greater than the number of elements in this collection.
- * @param size the number of elements to take in each window
- * @param step the number of elements to move the window forward by on an each step.
- * @param partialWindows controls whether or not to keep partial windows in the end if any.
+ * When [partialWindows] is true, trailing windows shorter than [size] are drained after upstream
+ * completion using the same [step] advance.
  */
-
 @FlowPreview
-fun <T, R> Flow<T>.windowed(size: Int, step: Int, partialWindows: Boolean, transform: suspend (List<T>) -> R): Flow<R> {
-    require(size > 0 && step > 0) { "Size and step should be greater than 0, but was size: $size, step: $step" }
+fun <T, R> Flow<T>.windowed(
+    size: Int,
+    step: Int,
+    partialWindows: Boolean,
+    transform: suspend (List<T>) -> R,
+): Flow<R> {
+    require(size > 0) { "Window size must be greater than 0, was $size" }
+    require(step > 0) { "Window step must be greater than 0, was $step" }
 
     return flow {
         val buffer = ArrayDeque<T>(size)
-        val toDrop = min(step, size)
-        val toSkip = max(step - size, 0)
-        var skipped = toSkip
+        var toSkip = 0
 
-        this@windowed.collect(object : FlowCollector<T> {
-            override suspend fun emit(value: T) {
-                if (toSkip == skipped) buffer.addLast(value)
-                else skipped++
-
-                if (buffer.size == size) {
-                    this@flow.emit(transform(buffer))
-                    repeat(toDrop) { buffer.removeFirst() }
-                    skipped = 0
+        collect { item ->
+            if (toSkip > 0) {
+                toSkip--
+                return@collect
+            }
+            buffer.addLast(item)
+            if (buffer.size == size) {
+                emit(transform(buffer))
+                val dropCount = min(step, buffer.size)
+                repeat(dropCount) { buffer.removeFirst() }
+                if (step > size) {
+                    toSkip = step - size
                 }
             }
-        })
+        }
 
-        while (partialWindows && buffer.isNotEmpty()) {
-            emit(transform(buffer))
-            repeat(min(toDrop, buffer.size)) { buffer.removeFirst() }
+        if (partialWindows) {
+            while (buffer.isNotEmpty()) {
+                emit(transform(buffer))
+                val dropCount = min(step, buffer.size)
+                repeat(dropCount) { buffer.removeFirst() }
+            }
         }
     }
 }
 
 /**
- * Emits once at every multiple of [period] on a shared monotonic clock. Tickers whose periods
- * divide each other therefore wake together (their UI updates land in the same frame), and
- * ticks don't drift the way a plain delay loop does. Each grid point emits at most once. With
- * [catchUp], a late wake-up emits the missed ticks (unless it fell more than [MaxTickCatchUp]
- * behind), so counting ticks keeps time; without it, missed ticks are skipped.
+ * Emits ticks aligned to multiples of [period] according to [clockMillis].
+ *
+ * When [catchUp] is true, missed grid boundaries up to 5 seconds behind the clock are emitted
+ * without delay; larger stalls resynchronize to the next future grid boundary.
  */
 fun alignedTickerFlow(
     period: Duration,
     catchUp: Boolean = true,
-    clockMillis: () -> Long = ::monotonicMillis,
-) = flow {
+    clockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+): Flow<Unit> {
     val periodMillis = period.inWholeMilliseconds
-    require(periodMillis > 0) { "Period must be at least 1 ms, was $period" }
-    var next = (clockMillis() / periodMillis + 1) * periodMillis
-    while (true) {
-        var now = clockMillis()
-        while (now < next) {
-            delay(next - now)
-            now = clockMillis()
-        }
-        emit(Unit)
-        next += periodMillis
-        if (!catchUp && next <= now || now - next > MaxTickCatchUp.inWholeMilliseconds) {
-            next = (now / periodMillis + 1) * periodMillis
+    require(periodMillis > 0L) { "Ticker period must be greater than 0 ms, was $period" }
+
+    return flow {
+        var next = (clockMillis() / periodMillis + 1L) * periodMillis
+        while (currentCoroutineContext().isActive) {
+            var now = clockMillis()
+            while (now < next) {
+                delay(next - now)
+                now = clockMillis()
+            }
+            emit(Unit)
+            next += periodMillis
+            if ((!catchUp && next <= now) || (now - next > MAX_CATCH_UP_WINDOW_MS)) {
+                next = (now / periodMillis + 1L) * periodMillis
+            }
         }
     }
 }
-
-private val MaxTickCatchUp = 5.seconds
-
-private fun monotonicMillis() = System.nanoTime() / 1_000_000

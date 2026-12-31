@@ -1,33 +1,38 @@
 package com.spop.poverlay.util
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flow
 import kotlin.math.abs
 
+private const val NON_ZERO_THRESHOLD = 0.01f
+private const val NANOS_PER_MS = 1_000_000L
+
 /**
- * Smooth a sensor value using a Kalman filter
- *
- * If the sensor hasn't reported a change in at least parameterTimeout milliseconds,
- * the parameters for the Kalman filter are reset
- *
- * Without this timeout, the filter would get slower and slower to respond to changes in values
+ * Smooths scalar telemetry readings with a per-collector 1D [KalmanFilter], resetting filter
+ * parameters if readings remain effectively zero for longer than [parameterTimeout] milliseconds
+ * on a monotonic clock.
  */
 fun Flow<Float>.smoothSensorValue(
     processNoise: Float = 20f,
     sensorNoise: KalmanSmoothFactor = KalmanSmoothFactor.Minimal,
     estimatedError: Float = 20f,
-    parameterTimeout : Long = 30000L
-): Flow<Float> {
-    var lastNonZeroMs = System.currentTimeMillis()
-    val kalmanFilter = KalmanFilter(processNoise, sensorNoise, estimatedError)
-    return map { sensorValue: Float ->
-        if (System.currentTimeMillis() - lastNonZeroMs > parameterTimeout) {
+    parameterTimeout: Long = 30000L,
+): Flow<Float> = flow {
+    val kalmanFilter = KalmanFilter(
+        processNoise = processNoise,
+        sensorNoise = sensorNoise,
+        estimatedError = estimatedError,
+    )
+    val timeoutNanos = parameterTimeout * NANOS_PER_MS
+    var lastNonZeroNanos = System.nanoTime()
+    collect { sensorValue ->
+        val nowNanos = System.nanoTime()
+        if (nowNanos - lastNonZeroNanos > timeoutNanos) {
             kalmanFilter.resetParameters()
         }
-        if (abs(sensorValue) > 0.01f) {
-            lastNonZeroMs = System.currentTimeMillis()
+        if (abs(sensorValue) > NON_ZERO_THRESHOLD) {
+            lastNonZeroNanos = nowNanos
         }
-
-        kalmanFilter.update(sensorValue)
+        emit(kalmanFilter.update(sensorValue))
     }
 }

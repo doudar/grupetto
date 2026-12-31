@@ -1,31 +1,39 @@
 package com.spop.poverlay.util
 
-//https://web.archive.org/web/20120724084346/http://interactive-matter.eu/blog/2009/12/18/filtering-sensor-data-with-a-kalman-filter/
-//https://github.com/bachagas/Kalman/blob/master/Kalman.h
+/**
+ * One-dimensional scalar Kalman filter for smoothing noisy sensor telemetry.
+ */
 class KalmanFilter(
     private var processNoise: Float = 0.125f,
     private var sensorNoise: KalmanSmoothFactor = KalmanSmoothFactor.Normal,
     private var estimatedError: Float = 20f,
-    initialValue: Float = 0f
+    initialValue: Float = 0f,
 ) {
-    var kalmanGain = 0f
-    var currentValue = initialValue
+    private val initialProcessNoise: Float = processNoise
+    private val initialSensorNoise: KalmanSmoothFactor = sensorNoise
+    private val initialEstimatedError: Float = estimatedError
 
-    private val initialSensorNoise = sensorNoise
-    private val initialProcessNoise = processNoise
-    private val initialEstimatedError = estimatedError
+    var kalmanGain: Float = 0f
+    var currentValue: Float = initialValue
 
+    /**
+     * Restores filter noise and error-covariance parameters to their constructor defaults
+     * while preserving [currentValue].
+     */
     fun resetParameters() {
-        sensorNoise = initialSensorNoise
         processNoise = initialProcessNoise
+        sensorNoise = initialSensorNoise
         estimatedError = initialEstimatedError
     }
 
+    /**
+     * Incorporates a new scalar measurement [value] and returns the updated state estimate.
+     */
     fun update(value: Float): Float {
         estimatedError += processNoise
         kalmanGain = estimatedError / (estimatedError + sensorNoise.noise)
         currentValue += kalmanGain * (value - currentValue)
-        estimatedError *= (1 - kalmanGain)
+        estimatedError *= (1f - kalmanGain)
         return currentValue
     }
 }
