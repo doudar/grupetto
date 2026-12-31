@@ -41,6 +41,19 @@ class GrupettoApplication : Application() {
         powerMeterManager.stop()
         getSharedPreferences("developer", MODE_PRIVATE).edit().putString("emulatedModel", model?.name).commit()
     }
+
+    /** Stops HR/power sensors, calibration, bike control, and all outbound radios off the main thread. */
+    suspend fun stopOutboundTransports() {
+        com.spop.poverlay.sensor.heartrate.HeartRateManager.stop()
+        bikeCalibration.stop()
+        sensorInterface.bikeControl?.stop()
+        // Radio teardown makes blocking IPC calls (ANT channel release, GATT close); keep off main thread.
+        withContext(Dispatchers.IO) {
+            powerMeterManager.stop()
+            bleServer.stop()
+            antPlusServer.stop()
+        }
+    }
     // Use one detection result for both Bluetooth and every overlay instance.
     internal val platform by lazy { readPelotonPlatform(this) }
     internal val directController by lazy {

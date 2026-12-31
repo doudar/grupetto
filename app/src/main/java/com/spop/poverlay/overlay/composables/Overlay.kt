@@ -11,6 +11,12 @@ import androidx.compose.material.Button
 import androidx.compose.material.Snackbar
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
@@ -29,6 +35,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
+import com.spop.poverlay.overlay.composables.BarButton
 import com.spop.poverlay.overlay.composables.OverlayMainContent
 import com.spop.poverlay.overlay.composables.PowerZoneBar
 import com.spop.poverlay.overlay.composables.PowerZoneBarHeight
@@ -107,6 +114,211 @@ fun Overlay(
     ftpWattsFlow: StateFlow<Int?>? = null,
     showPowerZonesWhenExpandedFlow: StateFlow<Boolean>? = null,
     statusChip: @Composable (State<Int?>, Boolean) -> Unit = { _, _ -> },
+    overlayLevelFlow: StateFlow<OverlayLevel>? = null,
+    onExpandToMetrics: () -> Unit = {},
+    onCollapseToStatus: (() -> Unit)? = null,
+    iconBadge: @Composable () -> Unit = {},
+    statusBar: @Composable () -> Unit = {},
+) {
+    val overlayLevel = overlayLevelFlow?.collectAsState()?.value ?: OverlayLevel.Metrics
+    val location by locationState
+    val errorMessage by sensorViewModel.errorMessage.collectAsState(initial = null)
+    val appearance = LocalAppearance.current
+    val maxSnackbarWidth = LocalConfiguration.current.screenWidthDp.dp
+
+    LaunchedEffect(overlayLevel) {
+        if (overlayLevel != OverlayLevel.Metrics) {
+            offsetCallback(0f, 0f)
+        }
+    }
+
+    // The overlay Box is laid out with unbounded constraints so its content can extend
+    // past the window bounds. A Snackbar internally applies fillMaxWidth(), which under
+    // an unbounded (infinite) max width crashes in measure ("Can't represent a size ...
+    // in Constraints"). Cap the Snackbar to the screen width so it always has a bounded
+    // width regardless of the unbounded parent.
+    Box(
+        modifier = Modifier
+            .wrapContentSize(unbounded = true)
+            .overlayAppearance(appearance)
+            .then(if (errorMessage == null) dragModifier else Modifier)
+    ) {
+        errorMessage?.let { warning ->
+            LaunchedEffect(warning) { offsetCallback(0f, 0f) }
+            SensorWarningBar(
+                warning,
+                sensorViewModel::requestUsbAccess,
+                sensorViewModel::onDismissErrorPressed,
+                modifier = Modifier
+                    .widthIn(max = minOf(maxSnackbarWidth, 360.dp))
+                    .onSizeChanged { size ->
+                        // The warning temporarily occupies the window in every mode.
+                        onTimerLayout(size)
+                        onLayout(size, location)
+                    }
+                    .padding(8.dp)
+                    .zIndex(1f)
+            )
+            return@Box
+        }
+
+        // Split composition by level so Icon and Status modes never subscribe to live
+        // power/cadence/resistance/speed/timer/chart flows (zero per-stroke redraws).
+        when (overlayLevel) {
+            OverlayLevel.Icon -> {
+                var iconSize by remember { mutableStateOf(IntSize.Zero) }
+                // Re-report layout when docking switches edges even if the circular icon keeps the same pixel size.
+                LaunchedEffect(location, iconSize) {
+                    if (iconSize.width > 0 && iconSize.height > 0) {
+                        onTimerLayout(iconSize)
+                        onLayout(iconSize, location)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .wrapContentSize()
+                        .padding(4.dp)
+                        .onSizeChanged { size -> iconSize = size },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    iconBadge()
+                }
+            }
+            OverlayLevel.Status -> {
+                OverlayStatusBarContent(
+                    location = location,
+                    onOpenSettings = { sensorViewModel.onOverlayDoubleTap() },
+                    onExpandToMetrics = onExpandToMetrics,
+                    onLayout = { size ->
+                        onTimerLayout(size)
+                        onLayout(size, location)
+                    },
+                    statusBar = statusBar,
+                )
+            }
+            OverlayLevel.Metrics -> {
+                OverlayMetricsContent(
+                    sensorViewModel = sensorViewModel,
+                    timerViewModel = timerViewModel,
+                    minimizedState = minimizedState,
+                    onMinimizeToggle = onMinimizeToggle,
+                    height = height,
+                    location = location,
+                    offsetCallback = offsetCallback,
+                    onLayout = onLayout,
+                    onTimerLayout = onTimerLayout,
+                    ftpWattsFlow = ftpWattsFlow,
+                    showPowerZonesWhenExpandedFlow = showPowerZonesWhenExpandedFlow,
+                    statusChip = statusChip,
+                    onCollapseToStatus = onCollapseToStatus,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayStatusBarContent(
+    location: OverlayLocation,
+    onOpenSettings: () -> Unit,
+    onExpandToMetrics: () -> Unit,
+    onLayout: (IntSize) -> Unit,
+    statusBar: @Composable () -> Unit,
+) {
+    if (location.isSide) {
+        val onLeft = location != OverlayLocation.Right
+        val shape = if (onLeft) {
+            RoundedCornerShape(topEnd = OverlayCornerRadius, bottomEnd = OverlayCornerRadius)
+        } else {
+            RoundedCornerShape(topStart = OverlayCornerRadius, bottomStart = OverlayCornerRadius)
+        }
+        val expandIcon = if (onLeft) {
+            Icons.AutoMirrored.Filled.KeyboardArrowRight
+        } else {
+            Icons.AutoMirrored.Filled.KeyboardArrowLeft
+        }
+        Column(
+            modifier = Modifier
+                .onSizeChanged(onLayout)
+                .background(BackgroundColorDefault, shape)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .width(96.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BarButton(
+                    icon = Icons.Filled.Settings,
+                    contentDescription = "Open settings",
+                    onClick = onOpenSettings,
+                    width = 36.dp,
+                    height = 36.dp,
+                )
+                BarButton(
+                    icon = expandIcon,
+                    contentDescription = "Show metrics",
+                    onClick = onExpandToMetrics,
+                    width = 36.dp,
+                    height = 36.dp,
+                )
+            }
+            statusBar()
+        }
+        return
+    }
+
+    val expandIcon = if (location == OverlayLocation.Bottom) {
+        Icons.Filled.KeyboardArrowUp
+    } else {
+        Icons.Filled.KeyboardArrowDown
+    }
+    Row(
+        modifier = Modifier
+            .wrapContentSize()
+            .onSizeChanged(onLayout)
+            .padding(vertical = 1.dp)
+            .background(BackgroundColorDefault, RoundedCornerShape(10.dp))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BarButton(
+            icon = Icons.Filled.Settings,
+            contentDescription = "Open settings",
+            onClick = onOpenSettings,
+            width = 44.dp,
+            height = 36.dp,
+        )
+        statusBar()
+        BarButton(
+            icon = expandIcon,
+            contentDescription = "Show metrics",
+            onClick = onExpandToMetrics,
+            width = 44.dp,
+            height = 36.dp,
+        )
+    }
+}
+
+@Composable
+private fun OverlayMetricsContent(
+    sensorViewModel: OverlaySensorViewModel,
+    timerViewModel: OverlayTimerViewModel,
+    minimizedState: StateFlow<Boolean>,
+    onMinimizeToggle: () -> Unit,
+    height: Dp,
+    location: OverlayLocation,
+    offsetCallback: (Float, Float) -> Unit,
+    onLayout: (IntSize, OverlayLocation) -> Unit,
+    onTimerLayout: (IntSize) -> Unit,
+    ftpWattsFlow: StateFlow<Int?>?,
+    showPowerZonesWhenExpandedFlow: StateFlow<Boolean>?,
+    statusChip: @Composable (State<Int?>, Boolean) -> Unit,
+    onCollapseToStatus: (() -> Unit)?,
 ) {
     val displayedPower by sensorViewModel.powerDisplay.collectAsState()
     val powerWatts = remember(displayedPower.watts) {
@@ -176,7 +388,6 @@ fun Overlay(
     }
     val timerLabel by timerViewModel.timerLabel.collectAsState(initial = "")
     val isTimerPaused by timerViewModel.timerPaused.collectAsState(initial = false)
-    val errorMessage by sensorViewModel.errorMessage.collectAsState(initial = null)
 
     // Max values
     val maxPower by sensorViewModel.maxPower.collectAsState()
@@ -194,7 +405,6 @@ fun Overlay(
 
     val minimized by minimizedState.collectAsState()
     val showHeartRateCard = connectedHeartRateDevice != null && showHeartRate
-    val location by locationState
     LaunchedEffect(showHeartRateCard, selectedMetric) {
         if (!showHeartRateCard && selectedMetric == MetricType.HEART_RATE) {
             sensorViewModel.onMetricSelected(defaultMetric)
@@ -227,7 +437,7 @@ fun Overlay(
         OverlayLocation.Left, OverlayLocation.Right -> 0
     }
     // The temporary touch window covers the slide. Once settled, the visible row handles its own controls.
-    offsetCallback(if (errorMessage == null) slideY.toFloat() else 0f, mainContentHeight.toFloat())
+    offsetCallback(slideY.toFloat(), mainContentHeight.toFloat())
 
     val backgroundShape = when (location) {
         OverlayLocation.Top -> RoundedCornerShape(
@@ -280,6 +490,7 @@ fun Overlay(
             onLongPress = { timerViewModel.onTimerLongPress() },
             onOpenSettings = { sensorViewModel.onOverlayDoubleTap() },
             onMinimizeToggle = onMinimizeToggle,
+            onCollapseToStatus = onCollapseToStatus,
             onLayout = onTimerLayout,
             emulationLabel = sensorViewModel.emulatedModel
         )
@@ -366,96 +577,66 @@ fun Overlay(
         }
     }
 
-
-    // The overlay Box is laid out with unbounded constraints so its content can extend
-    // past the window bounds. A Snackbar internally applies fillMaxWidth(), which under
-    // an unbounded (infinite) max width crashes in measure ("Can't represent a size ...
-    // in Constraints"). Cap the Snackbar to the screen width so it always has a bounded
-    // width regardless of the unbounded parent.
-    val maxSnackbarWidth = LocalConfiguration.current.screenWidthDp.dp
-    Box(
+    if (location.isSide) {
+        val showTimerWhenMinimized by timerViewModel.showTimerWhenMinimized.collectAsState(initial = true)
+        OverlaySideContent(
+            location = location,
+            isMinimized = minimized,
+            showTimerWhenMinimized = showTimerWhenMinimized,
+            contentAlpha = timerAlpha,
+            isTread = isTread,
+            timerLabel = timerLabel,
+            timerPaused = isTimerPaused,
+            powerLabel = power,
+            powerSourceLabel = if (displayedPower.source == com.spop.poverlay.sensor.power.DisplayPowerSource.Corrected) powerSource else null,
+            cadenceLabel = rpm,
+            resistanceLabel = resistance,
+            inclineLabel = incline,
+            speedLabel = speed,
+            speedUnit = speedLabel,
+            heartRateLabel = heartRate?.toString() ?: SensorValuePlaceholderText,
+            heartRateColor = heartRateColor,
+            caloriesLabel = calories,
+            showPowerField = showPowerCard,
+            showPowerZones = expandedFtpWatts != null,
+            currentPowerZone = currentPowerZone,
+            showCadenceField = showCadenceCard,
+            showResistanceField = showResistanceCard,
+            showInclineField = showInclineCard,
+            showSpeedField = showSpeed,
+            showHeartRateField = showHeartRate,
+            flywheelLabel = flywheelLabel,
+            statusChip = chip,
+            emulationLabel = sensorViewModel.emulatedModel,
+            rampLabel = rampLabel,
+            onRampTap = { sensorViewModel.cycleRampRate() },
+            onTimerTap = { timerViewModel.onTimerTap() },
+            onTimerLongPress = { timerViewModel.onTimerLongPress() },
+            onOpenSettings = { sensorViewModel.onOverlayDoubleTap() },
+            onMinimizeToggle = onMinimizeToggle,
+            onCollapseToStatus = onCollapseToStatus,
+            onLayout = { onLayout(it, location) },
+        )
+        return
+    }
+    Column(
         modifier = Modifier
-            .wrapContentSize(unbounded = true)
-            .overlayAppearance(appearance)
-            .then(if (errorMessage == null) dragModifier else Modifier)
+            .wrapContentSize()
+            .onSizeChanged { onLayout(it, location) }
+            .offset { IntOffset(0, slideY) },
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        errorMessage?.let { warning ->
-            SensorWarningBar(warning, sensorViewModel::requestUsbAccess, sensorViewModel::onDismissErrorPressed,
-                modifier = Modifier
-                    .widthIn(max = minOf(maxSnackbarWidth, 360.dp))
-                    .onSizeChanged { size ->
-                        // The warning temporarily occupies the window in either mode.
-                        onTimerLayout(size)
-                        onLayout(size, location)
-                    }
-                    .padding(8.dp)
-                    .zIndex(1f)
-            )
-            return@Box
-        }
-        if (location.isSide) {
-            val showTimerWhenMinimized by timerViewModel.showTimerWhenMinimized.collectAsState(initial = true)
-            OverlaySideContent(
-                location = location,
-                isMinimized = minimized,
-                showTimerWhenMinimized = showTimerWhenMinimized,
-                contentAlpha = timerAlpha,
-                isTread = isTread,
-                timerLabel = timerLabel,
-                timerPaused = isTimerPaused,
-                powerLabel = power,
-                powerSourceLabel = if (displayedPower.source == com.spop.poverlay.sensor.power.DisplayPowerSource.Corrected) powerSource else null,
-                cadenceLabel = rpm,
-                resistanceLabel = resistance,
-                inclineLabel = incline,
-                speedLabel = speed,
-                speedUnit = speedLabel,
-                heartRateLabel = heartRate?.toString() ?: SensorValuePlaceholderText,
-                heartRateColor = heartRateColor,
-                caloriesLabel = calories,
-                showPowerField = showPowerCard,
-                showPowerZones = expandedFtpWatts != null,
-                currentPowerZone = currentPowerZone,
-                showCadenceField = showCadenceCard,
-                showResistanceField = showResistanceCard,
-                showInclineField = showInclineCard,
-                showSpeedField = showSpeed,
-                showHeartRateField = showHeartRate,
-                flywheelLabel = flywheelLabel,
-                statusChip = chip,
-                emulationLabel = sensorViewModel.emulatedModel,
-                rampLabel = rampLabel,
-                onRampTap = { sensorViewModel.cycleRampRate() },
-                onTimerTap = { timerViewModel.onTimerTap() },
-                onTimerLongPress = { timerViewModel.onTimerLongPress() },
-                onOpenSettings = { sensorViewModel.onOverlayDoubleTap() },
-                onMinimizeToggle = onMinimizeToggle,
-                onLayout = { onLayout(it, location) },
-            )
-            return@Box
-        }
-        Column(
-            modifier = Modifier
-                .wrapContentSize()
-                .onSizeChanged { onLayout(it, location) }
-                .offset { IntOffset(0, slideY) },
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-
-            when (location) {
-                OverlayLocation.Bottom -> {
-                    timer()
-                    mainContent()
-                }
-                else -> {
-                    mainContent()
-
-                    timer()
-                }
+        when (location) {
+            OverlayLocation.Bottom -> {
+                timer()
+                mainContent()
+            }
+            else -> {
+                mainContent()
+                timer()
             }
         }
     }
-
 }
 
 @Composable

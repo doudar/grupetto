@@ -9,6 +9,8 @@ import androidx.compose.foundation.verticalScroll
 
 import com.spop.poverlay.releases.AboutUpdates
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -283,6 +285,8 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                     }
                                     "overlay" -> {
                                         val boot by viewModel.autoStartOnBoot.collectAsStateWithLifecycle()
+                                        val bootMode by viewModel.bootStartMode.collectAsStateWithLifecycle()
+                                        val overlayLevel by viewModel.overlayLevel.collectAsStateWithLifecycle()
                                         val autoPause by viewModel.autoPauseTimer.collectAsStateWithLifecycle()
                                         val chipItems by viewModel.statusChipItems.collectAsStateWithLifecycle()
                                         // Keep the switches within reach even when the overlay is docked on the right.
@@ -292,8 +296,36 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                             SettingSwitch("Start with the tablet", boot, viewModel::onAutoStartOnBootClicked,
                                                 modifier = Modifier.weight(1f))
                                         }
+                                        if (boot) {
+                                            Text("On boot", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            ChoiceButtons(
+                                                options = BootStartMode.entries.map { it to it.label },
+                                                selected = bootMode,
+                                                onSelect = viewModel::onBootStartModeSelected,
+                                            )
+                                            Text(bootMode.detail, fontSize = 12.sp, color = Color(0xFF9EAEC0))
+                                            if (bootMode == BootStartMode.Headless && !ble && !dircon && !(ant && viewModel.antPlusSupported)) {
+                                                Text(
+                                                    "Turn on Bluetooth, DirCon${if (viewModel.antPlusSupported) " or ANT+" else ""} under Connections for headless boot to broadcast.",
+                                                    fontSize = 12.sp,
+                                                    color = Color(0xFFFBBF24),
+                                                )
+                                            }
+                                        }
                                         if (boot && !background) Text("Allow location all the time in Android settings for sensor reconnection after boot.",
                                             fontSize = 12.sp, color = Color(0xFFFBBF24))
+                                        Divider(Modifier.padding(vertical = 8.dp))
+                                        Text("Overlay display", fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "Collapse from the minimized metrics bar to the status bar. Tap the Grupetto icon in the status bar to toggle the circular icon.",
+                                            fontSize = 13.sp,
+                                            color = Color(0xFF9EAEC0),
+                                        )
+                                        ChoiceButtons(
+                                            options = com.spop.poverlay.overlay.OverlayLevel.entries.map { it to it.label },
+                                            selected = overlayLevel,
+                                            onSelect = viewModel::onOverlayLevelSelected,
+                                        )
                                         Divider(Modifier.padding(vertical = 8.dp))
                                         StatusChipSettings(OverlayItem.StatusChip in overlayItems, chipItems,
                                             viewModel.antPlusSupported, viewModel::setStatusChipItem)
@@ -1009,6 +1041,63 @@ internal fun StatusChipSettings(
     OverlayToggles(StatusChipItem.entries.filter { it.isAvailable(antSupported) }.map { item ->
         Triple(item.label, item in items, { on: Boolean -> onItem(item, on) })
     }, columns = 3)
+}
+
+@Composable
+private fun <T> ChoiceButtons(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.widthIn(max = 700.dp).fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (value, label) ->
+            val active = value == selected
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .selectable(
+                        selected = active,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(value) },
+                    ),
+                color = if (active) Color(0xFF12301F) else Color(0xFF111A23),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (active) Color(0xFF2F7A55) else Color(0xFF2A3A4B),
+                ),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    if (active) {
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) Color(0xFFE6EDF5) else Color(0xFF9EAEC0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

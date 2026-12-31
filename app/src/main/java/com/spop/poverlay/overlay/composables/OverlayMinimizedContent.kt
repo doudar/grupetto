@@ -73,6 +73,7 @@ fun OverlayMinimizedContent(
     onLongPress: () -> Unit,
     onOpenSettings: () -> Unit,
     onMinimizeToggle: () -> Unit,
+    onCollapseToStatus: (() -> Unit)? = null,
     onLayout: (IntSize) -> Unit,
     emulationLabel: String? = null,
     powerComparison: String? = null,
@@ -226,6 +227,17 @@ fun OverlayMinimizedContent(
                 )
             }
         }
+        if (isMinimized && onCollapseToStatus != null) {
+            BarButton(
+                icon = when (location) {
+                    OverlayLocation.Bottom -> Icons.Filled.KeyboardArrowDown
+                    else -> Icons.Filled.KeyboardArrowUp
+                },
+                contentDescription = "Hide metrics",
+                onClick = onCollapseToStatus,
+                width = 36.dp,
+            )
+        }
         BarButton(
             icon = if (isMinimized) {
                 when (location) {
@@ -240,14 +252,21 @@ fun OverlayMinimizedContent(
             },
             contentDescription = if (isMinimized) "Expand" else "Minimize",
             onClick = onMinimizeToggle,
+            width = if (isMinimized && onCollapseToStatus != null) 36.dp else 48.dp,
         )
     }
 }
 
 @Composable
-private fun BarButton(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
+internal fun BarButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    width: androidx.compose.ui.unit.Dp = 48.dp,
+    height: androidx.compose.ui.unit.Dp = 32.dp,
+) {
     Box(
-        Modifier.size(width = 48.dp, height = 32.dp).clickable(role = Role.Button, onClick = onClick),
+        Modifier.size(width = width, height = height).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription, Modifier.size(24.dp), tint = White)

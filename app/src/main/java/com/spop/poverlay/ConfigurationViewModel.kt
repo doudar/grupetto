@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
+import com.spop.poverlay.overlay.OverlayLevel
 import com.spop.poverlay.overlay.OverlayService
 import com.spop.poverlay.releases.Release
 import com.spop.poverlay.releases.ReleaseChecker
@@ -136,6 +137,10 @@ class ConfigurationViewModel(
 
     val autoStartOnBoot
         get() = configurationRepository.autoStartOnBoot
+    val bootStartMode
+        get() = configurationRepository.bootStartMode
+    val overlayLevel
+        get() = configurationRepository.overlayLevel
 
     val showTimerWhenMinimized
         get() = configurationRepository.showTimerWhenMinimized
@@ -391,6 +396,14 @@ class ConfigurationViewModel(
         if (!isPreview && isChecked && !hasBackgroundLocationPermission()) {
             requestBackgroundLocationPermission.value = Unit
         }
+    }
+
+    fun onBootStartModeSelected(mode: BootStartMode) {
+        configurationRepository.setBootStartMode(mode)
+    }
+
+    fun onOverlayLevelSelected(level: OverlayLevel) {
+        configurationRepository.setOverlayLevel(level)
     }
 
     fun onShowTimerWhenMinimizedClicked(isChecked: Boolean) {

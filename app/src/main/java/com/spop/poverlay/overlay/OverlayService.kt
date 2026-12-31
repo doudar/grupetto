@@ -200,7 +200,8 @@ class OverlayService : LifecycleEnabledService() {
             configurationRepository.overlayMinimized,
             configurationRepository.overlayHorizontalOffset,
             configurationRepository.overlayLocation,
-            configurationRepository.overlaySideOffset
+            configurationRepository.overlaySideOffset,
+            allowSideDocking = { configurationRepository.overlayLevel.value != OverlayLevel.Icon },
         )
         dialog = dialogViewModel
 
@@ -295,8 +296,33 @@ class OverlayService : LifecycleEnabledService() {
                         showPowerZonesWhenExpandedFlow = configurationRepository.showPowerZonesWhenExpanded,
                         statusChip = { bpm, hrConnected ->
                             if (!reportVisible.collectAsState().value) {
-                                StatusChip(app, configurationRepository, blePermissionsGranted.value, bpm, hrConnected)
+                                StatusChip(
+                                    app = app,
+                                    config = configurationRepository,
+                                    hasBlePermissions = blePermissionsGranted.value,
+                                    liveBpm = bpm,
+                                    hrConnected = hrConnected,
+                                )
                             }
+                        },
+                        overlayLevelFlow = configurationRepository.overlayLevel,
+                        onExpandToMetrics = configurationRepository::onOverlayExpandToMetrics,
+                        onCollapseToStatus = configurationRepository::onOverlayCollapseToStatus,
+                        iconBadge = {
+                            StatusChipIconOnly(
+                                app = app,
+                                config = configurationRepository,
+                                hasBlePermissions = blePermissionsGranted.value,
+                                onClick = configurationRepository::onOverlayBadgeTap,
+                            )
+                        },
+                        statusBar = {
+                            StatusChipConnectivityItems(
+                                app = app,
+                                config = configurationRepository,
+                                hasBlePermissions = blePermissionsGranted.value,
+                                onBadgeClick = configurationRepository::onOverlayBadgeTap,
+                            )
                         },
                     )
                 }

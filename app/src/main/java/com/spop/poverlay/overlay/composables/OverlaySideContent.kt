@@ -79,6 +79,7 @@ fun OverlaySideContent(
     onTimerLongPress: () -> Unit,
     onOpenSettings: () -> Unit,
     onMinimizeToggle: () -> Unit,
+    onCollapseToStatus: (() -> Unit)? = null,
     onLayout: (IntSize) -> Unit,
     showPowerZones: Boolean = false,
     currentPowerZone: Int? = null,
@@ -113,6 +114,14 @@ fun OverlaySideContent(
                 tint = Color.White,
                 modifier = Modifier.size(20.dp).clickable { onOpenSettings() },
             )
+            if (isMinimized && onCollapseToStatus != null) {
+                Icon(
+                    imageVector = towardEdge,
+                    contentDescription = "Hide metrics",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp).clickable { onCollapseToStatus() },
+                )
+            }
             Icon(
                 imageVector = if (isMinimized) awayFromEdge else towardEdge,
                 contentDescription = if (isMinimized) "Expand" else "Minimize",

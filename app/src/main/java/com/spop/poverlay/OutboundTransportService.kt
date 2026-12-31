@@ -37,11 +37,38 @@ class OutboundTransportService : LifecycleEnabledService() {
 
     companion object {
         private const val NotificationId = 2034
+        private const val RequestCodeShowOverlay = 2035
+        private const val RequestCodeStopTransports = 2036
         private const val ChannelId = "transport"
         private const val WakeLockTimeoutMs = 15 * 60_000L
         private const val WakeLockRenewIntervalMs = 10 * 60_000L
 
+        const val ActionShowOverlay = "com.spop.poverlay.action.SHOW_OVERLAY"
+        const val ActionStopTransports = "com.spop.poverlay.action.STOP_TRANSPORTS"
+
         @Volatile private var isRunning = false
+
+        internal suspend fun runStopTransports(
+            teardown: suspend () -> Unit,
+            finish: () -> Unit,
+            onError: (Exception) -> Unit = {
+                Log.w("OutboundTransport", "Headless sensor bridge teardown failed", it)
+            },
+        ) {
+            try {
+                teardown()
+            } catch (e: Exception) {
+                onError(e)
+            } finally {
+                finish()
+            }
+        }
+
+        internal fun shouldKeepRunning(
+            hasActiveTransport: Boolean,
+            waitingForBluetooth: Boolean,
+            antActive: Boolean,
+        ): Boolean = hasActiveTransport || waitingForBluetooth || antActive
 
         internal fun shouldRun(
             bleActive: Boolean,
@@ -175,6 +202,7 @@ class OutboundTransportService : LifecycleEnabledService() {
     }
     private var wakeLock: PowerManager.WakeLock? = null
     private var wakeLockRenewJob: Job? = null
+    @Volatile private var stoppingTransports = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -207,6 +235,12 @@ class OutboundTransportService : LifecycleEnabledService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as GrupettoApplication
         if (app.sensorInterface.diagnosticsOnly) return START_NOT_STICKY
+
+        if (intent?.action == ActionStopTransports) {
+            return handleStopTransportsAction(app)
+        }
+        if (stoppingTransports) return START_NOT_STICKY
+
         val state = readDesiredTransportState()
         if (!shouldRun(
                 bleActive = state.bleActive,
@@ -227,8 +261,13 @@ class OutboundTransportService : LifecycleEnabledService() {
         app.bleServer.syncTransports(bleEnabled = state.bleActive, dirConEnabled = state.dirConEnabled)
         if (state.antActive) app.antPlusServer.start() else app.antPlusServer.stop()
 
-        // Don't hold a foreground service or wake lock if Bluetooth/ANT+ could not actually start.
-        if (!app.bleServer.hasActiveTransport && !state.antActive) {
+        // Don't hold a foreground service or wake lock if no transport started and BLE isn't waiting for boot-time Bluetooth.
+        if (!shouldKeepRunning(
+                hasActiveTransport = app.bleServer.hasActiveTransport,
+                waitingForBluetooth = state.bleActive && app.bleServer.isWaitingForBluetooth,
+                antActive = state.antActive,
+            )
+        ) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -251,10 +290,7 @@ class OutboundTransportService : LifecycleEnabledService() {
 
     override fun onDestroy() {
         isRunning = false
-        wakeLockRenewJob?.cancel()
-        wakeLockRenewJob = null
-        wakeLock?.let { if (it.isHeld) it.release() }
-        wakeLock = null
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -296,6 +332,27 @@ class OutboundTransportService : LifecycleEnabledService() {
         }
     }
 
+    private fun releaseWakeLock() {
+        wakeLockRenewJob?.cancel()
+        wakeLockRenewJob = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
+    private fun handleStopTransportsAction(app: GrupettoApplication): Int {
+        if (stoppingTransports) return START_NOT_STICKY
+        stoppingTransports = true
+        releaseWakeLock()
+        Log.i("OutboundTransport", "Notification action: stopping headless sensor bridge")
+        lifecycleScope.launch {
+            runStopTransports(
+                teardown = { app.stopOutboundTransports() },
+                finish = { stopSelf() },
+            )
+        }
+        return START_NOT_STICKY
+    }
+
     private fun buildNotification(text: String): Notification {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -305,6 +362,26 @@ class OutboundTransportService : LifecycleEnabledService() {
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
         val pending = PendingIntent.getActivity(this, NotificationId, intent, pendingFlags)
+        // Use getActivity directly (avoid Android 12+ notification trampoline restrictions when
+        // overlay permission is missing and MainActivity needs to prompt for it).
+        val showOverlayIntent = Intent(this, MainActivity::class.java).apply {
+            action = ActionShowOverlay
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        }
+        val showOverlayPending = PendingIntent.getActivity(
+            this,
+            RequestCodeShowOverlay,
+            showOverlayIntent,
+            pendingFlags,
+        )
+        val stopPending = PendingIntent.getService(
+            this,
+            RequestCodeStopTransports,
+            Intent(this, OutboundTransportService::class.java).setAction(ActionStopTransports),
+            pendingFlags,
+        )
         return NotificationCompat.Builder(this, ChannelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("${getString(R.string.app_name)} · Sensor bridge")
@@ -313,6 +390,8 @@ class OutboundTransportService : LifecycleEnabledService() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setContentIntent(pending)
+            .addAction(0, "Show overlay", showOverlayPending)
+            .addAction(0, "Stop bridge", stopPending)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
     }

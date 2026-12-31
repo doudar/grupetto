@@ -31,7 +31,7 @@ enum class OverlayItem(val key: String, val label: String, val shownByDefault: B
 
 /** Display preferences only. Hiding a status leaves the corresponding sensor or broadcast running. */
 enum class StatusChipItem(val key: String, val label: String) {
-    Overall("statusChipShowOverall", "Overall status (G)"),
+    Overall("statusChipShowOverall", "Overall status icon"),
     Equipment("statusChipShowEquipment", "Equipment status"),
     HeartRate("statusChipShowHeartRate", "Heart rate"),
     Bluetooth("statusChipShowBluetooth", "Bluetooth"),

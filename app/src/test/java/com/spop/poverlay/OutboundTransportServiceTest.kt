@@ -1,5 +1,6 @@
 package com.spop.poverlay
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,6 +59,37 @@ class OutboundTransportServiceTest {
             onDenied = { error("unexpected denial") },
         )
         foreground.ensure("DirCon")
+    }
+
+    @Test
+    fun runStopTransports_alwaysCallsFinishEvenWhenTeardownThrows() = runBlocking {
+        var finished = false
+        var caught: Exception? = null
+        OutboundTransportService.runStopTransports(
+            teardown = { throw IllegalStateException("radio IPC failed") },
+            finish = { finished = true },
+            onError = { caught = it },
+        )
+        assertTrue(finished)
+        assertEquals("radio IPC failed", caught?.message)
+    }
+
+    @Test
+    fun shouldKeepRunning_staysAliveWhileWaitingForBootTimeBluetooth() {
+        assertTrue(
+            OutboundTransportService.shouldKeepRunning(
+                hasActiveTransport = false,
+                waitingForBluetooth = true,
+                antActive = false,
+            )
+        )
+        assertFalse(
+            OutboundTransportService.shouldKeepRunning(
+                hasActiveTransport = false,
+                waitingForBluetooth = false,
+                antActive = false,
+            )
+        )
     }
 
     @Test

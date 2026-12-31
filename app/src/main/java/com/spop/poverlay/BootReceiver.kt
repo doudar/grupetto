@@ -11,11 +11,13 @@ import timber.log.Timber
 
 class BootReceiver internal constructor(
     private val canDrawOverlay: (Context) -> Boolean,
-    private val startOverlay: (Context) -> Unit
+    private val startOverlay: (Context) -> Unit,
+    private val startHeadless: (Context) -> Unit,
 ) : BroadcastReceiver() {
     constructor() : this(
         { Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(it) },
-        { ContextCompat.startForegroundService(it, Intent(it, OverlayService::class.java)) }
+        { ContextCompat.startForegroundService(it, Intent(it, OverlayService::class.java)) },
+        { ContextCompat.startForegroundService(it, Intent(it, OutboundTransportService::class.java)) },
     )
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -24,6 +26,21 @@ class BootReceiver internal constructor(
 
         val prefs = context.getSharedPreferences(ConfigurationRepository.SharedPrefsName, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(ConfigurationRepository.Preferences.AutoStartOnBoot.key, false)) {
+            return
+        }
+
+        val mode = BootStartMode.fromName(
+            prefs.getString(ConfigurationRepository.Preferences.BootStartMode.key, null)
+        )
+        if (mode == BootStartMode.Headless) {
+            Timber.i("Boot: starting headless sensor bridge")
+            try {
+                startHeadless(context)
+            } catch (e: IllegalStateException) {
+                Timber.w(e, "Boot: headless foreground service start is restricted")
+            } catch (e: SecurityException) {
+                Timber.w(e, "Boot: required headless service permission is unavailable")
+            }
             return
         }
 
