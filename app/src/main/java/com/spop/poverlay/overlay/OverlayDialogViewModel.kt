@@ -18,7 +18,8 @@ class OverlayDialogViewModel(
     private val isMinimized : StateFlow<Boolean>,
     initialHorizontalOffset: Float = 0f,
     initialLocation: OverlayLocation = OverlayLocation.Bottom,
-    savedSideOffset: Float? = null
+    savedSideOffset: Float? = null,
+    private val allowSideDocking: () -> Boolean = { true },
     ) {
     companion object {
         // If the overlay is dragged within this range of pixels from the center of the screen
@@ -109,7 +110,7 @@ class OverlayDialogViewModel(
         }
         // A bar as wide as the screen has no track to run along: every sideways move would count as a push.
         val hasTrack = horizontalDragScreenRange.endInclusive > 0f
-        if (hasTrack && abs(edgePush) > screenSize.width * SideDockPushFraction) {
+        if (allowSideDocking() && hasTrack && abs(edgePush) > screenSize.width * SideDockPushFraction) {
             moveTo(if (edgePush < 0f) OverlayLocation.Left else OverlayLocation.Right)
         }
     }
@@ -145,7 +146,7 @@ class OverlayDialogViewModel(
      * while it slides, so on a drag across the screen it may not reach the end of its track before the finger does).
      */
     fun processFingerAtEdge(fingerScreenX: Float) {
-        if (dialogLocation.value.isSide || horizontalDragScreenRange.endInclusive <= 0f) return
+        if (!allowSideDocking() || dialogLocation.value.isSide || horizontalDragScreenRange.endInclusive <= 0f) return
         val zone = screenSize.width * FingerEdgeFraction
         when {
             fingerScreenX <= zone -> moveTo(OverlayLocation.Left)

@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
             ).show()
         }
         viewModel.showCalibration.value = intent.getBooleanExtra("showCalibration", false)
+        if (handleShowOverlayIntent(intent)) return
         val upgradeNotice = (application as GrupettoApplication).serialNameUpgradeNotice
         setContent {
             val appearance by viewModel.appearance.collectAsStateWithLifecycle()
@@ -131,6 +132,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("showCalibration", false)) viewModel.showCalibration.value = true
+        handleShowOverlayIntent(intent)
+    }
+
+    private fun handleShowOverlayIntent(intent: Intent?): Boolean {
+        if (intent?.action != OutboundTransportService.ActionShowOverlay) return false
+        if ((application as GrupettoApplication).sensorInterface.diagnosticsOnly) return false
+        val canDraw = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+        if (!canDraw) return false
+        androidx.core.content.ContextCompat.startForegroundService(
+            this,
+            Intent(this, OverlayService::class.java),
+        )
+        finish()
+        return true
     }
 
     override fun onStop() {
@@ -169,15 +184,7 @@ class MainActivity : ComponentActivity() {
             // Explicitly stop long-running components before closing the task so Android won't revive it.
             stopService(Intent(this@MainActivity, OverlayService::class.java))
             stopService(Intent(this@MainActivity, OutboundTransportService::class.java))
-            HeartRateManager.stop()
-            (application as GrupettoApplication).bikeCalibration.stop()
-            // Radio teardown makes blocking IPC calls (ANT channel release, GATT close); keep it
-            // off the main thread so a slow radio service can't trigger an ANR while quitting.
-            withContext(Dispatchers.IO) {
-                (application as GrupettoApplication).powerMeterManager.stop()
-                (application as GrupettoApplication).bleServer.stop()
-                (application as GrupettoApplication).antPlusServer.stop()
-            }
+            (application as GrupettoApplication).stopOutboundTransports()
             delay(750L)
             finishAffinity()
             finishAndRemoveTask()

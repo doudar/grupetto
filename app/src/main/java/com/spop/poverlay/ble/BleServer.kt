@@ -209,6 +209,10 @@ class BleServer(
     private var lastAdvertisingStartTime = 0L
     @Volatile private var lastAdvertisingFailureCode: Int? = null
     @Volatile private var isServerStarted = false
+    @Volatile private var pendingBleStart = false
+    private var bluetoothStateReceiverRegistered = false
+    val isWaitingForBluetooth: Boolean
+        get() = pendingBleStart
     private var heartRateServiceEnabled = false
     @Volatile private var bluetoothSuspended = false
     private var advertisingCallback: AdvertiseCallback? = null
@@ -769,6 +773,10 @@ class BleServer(
 
         bluetoothSuspended = false
         if (!isBluetoothReady()) {
+            // Boot-time auto-start can fire before Bluetooth reaches STATE_ON; listen for STATE_ON
+            // so headless and overlay sessions bring BLE up automatically once the radio is ready.
+            pendingBleStart = true
+            ensureBluetoothStateReceiverRegistered()
             publishTransportStatus(unavailable = true)
             return
         }
@@ -814,12 +822,10 @@ class BleServer(
             }
             gattServer = server
             isServerStarted = true
+            pendingBleStart = false
             publishTransportStatus()
             
-            // Register Bluetooth state change receiver
-            val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
-            context.registerReceiver(bluetoothStateReceiver, filter)
-            Timber.d("Registered Bluetooth state change receiver")
+            ensureBluetoothStateReceiverRegistered()
             
             // Register bond state receiver
             val bondFilter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
@@ -888,6 +894,14 @@ class BleServer(
         }
     }
 
+    private fun ensureBluetoothStateReceiverRegistered() {
+        if (bluetoothStateReceiverRegistered) return
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        context.registerReceiver(bluetoothStateReceiver, filter)
+        bluetoothStateReceiverRegistered = true
+        Timber.d("Registered Bluetooth state change receiver")
+    }
+
     @Synchronized
     fun stop() {
         stopBle()
@@ -898,6 +912,7 @@ class BleServer(
     private fun stopBle() {
         sensorInterface.bikeControl?.disconnectTransport("ble:")
         isServerStarted = false
+        pendingBleStart = false
         gattServerGeneration++
         clearNotificationState()
         advertisingRestartJob?.cancel()
@@ -919,12 +934,14 @@ class BleServer(
         stopAdvertising()
             
         // Unregister Bluetooth state change receiver
-        try {
-            context.unregisterReceiver(bluetoothStateReceiver)
-            Timber.d("Unregistered Bluetooth state change receiver")
-        } catch (e: IllegalArgumentException) {
-            // Receiver was not registered, this is normal if stop() called without start()
-            Timber.d("Bluetooth state receiver was not registered (normal if not started)")
+        if (bluetoothStateReceiverRegistered) {
+            try {
+                context.unregisterReceiver(bluetoothStateReceiver)
+                Timber.d("Unregistered Bluetooth state change receiver")
+            } catch (e: IllegalArgumentException) {
+                Timber.d("Bluetooth state receiver was not registered (normal if not started)")
+            }
+            bluetoothStateReceiverRegistered = false
         }
         try {
             context.unregisterReceiver(bondStateReceiver)
@@ -1004,7 +1021,7 @@ class BleServer(
         }
         if (bleEnabled) {
             if (!isServerStarted) start()
-        } else if (isServerStarted) {
+        } else if (isServerStarted || pendingBleStart) {
             stopBle()
         }
         if (!isServerStarted && !dirConEnabled) stopPublisher()
@@ -1223,6 +1240,9 @@ class BleServer(
                 Timber.i("Bluetooth turned on, attempting to restart advertising")
                 if (isServerStarted) {
                     restartGattAndAdvertising("Bluetooth turned on")
+                } else if (pendingBleStart) {
+                    pendingBleStart = false
+                    start()
                 }
             }
             BluetoothAdapter.STATE_TURNING_ON -> {

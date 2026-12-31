@@ -6,6 +6,8 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.spop.poverlay.overlay.OverlayLevel
+import com.spop.poverlay.overlay.OverlayLevelState
 import com.spop.poverlay.overlay.OverlayLocation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,8 +32,11 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         OverlayLocation("overlayLocation"),
         OverlaySideOffset("overlaySideOffset"),
         OverlayMinimized("overlayMinimized"),
+        OverlayLevel("overlayLevel"),
+        OverlayLastOpenLevel("overlayLastOpenLevel"),
         AntPlusTxEnabled("antPlusTxEnabled"),
         AutoStartOnBoot("autoStartOnBoot"),
+        BootStartMode("bootStartMode"),
         SerialNumber("serialNumber"),
     }
 
@@ -47,6 +52,10 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private val mutableAutoPauseTimer = MutableStateFlow(true)
     private val mutableOverlayMinimized = MutableStateFlow(false)
     val overlayMinimized = mutableOverlayMinimized.asStateFlow()
+    private val mutableOverlayLevelState = MutableStateFlow(OverlayLevelState())
+    val overlayLevelState = mutableOverlayLevelState.asStateFlow()
+    private val mutableOverlayLevel = MutableStateFlow(OverlayLevel.Metrics)
+    val overlayLevel = mutableOverlayLevel.asStateFlow()
     /** What the overlay shows; see [OverlayItem]. */
     val overlayItems = MutableStateFlow(OverlayItem.defaults)
     private val mutableStatusChipItems = MutableStateFlow(StatusChipItem.entries.toSet())
@@ -64,6 +73,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private val mutableBleFtmsDeviceName = MutableStateFlow("Grupetto FTMS")
     private val mutableAntPlusTxEnabled = MutableStateFlow(false)
     private val mutableAutoStartOnBoot = MutableStateFlow(false)
+    private val mutableBootStartMode = MutableStateFlow(BootStartMode.Overlay)
     private val mutableSerialNumber = MutableStateFlow("")
 
     val showTimerWhenMinimized = mutableShowTimerWhenMinimized
@@ -73,6 +83,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val bleFtmsDeviceName = mutableBleFtmsDeviceName
     val antPlusTxEnabled = mutableAntPlusTxEnabled
     val autoStartOnBoot = mutableAutoStartOnBoot
+    val bootStartMode = mutableBootStartMode.asStateFlow()
     val serialNumber = mutableSerialNumber
 
     private val sharedPreferences: SharedPreferences
@@ -196,6 +207,13 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         }
     }
 
+    fun setBootStartMode(mode: BootStartMode) {
+        mutableBootStartMode.value = mode
+        sharedPreferences.edit {
+            putString(Preferences.BootStartMode.key, mode.name)
+        }
+    }
+
     fun setSerialNumber(serial: String) {
         val normalized = serial.trim().uppercase()
         mutableSerialNumber.value = normalized
@@ -232,6 +250,31 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         sharedPreferences.edit { putBoolean(Preferences.OverlayMinimized.key, minimized) }
     }
 
+    fun setOverlayLevel(level: OverlayLevel) {
+        applyOverlayLevelState(mutableOverlayLevelState.value.select(level))
+    }
+
+    fun onOverlayBadgeTap() {
+        applyOverlayLevelState(mutableOverlayLevelState.value.onBadgeTap())
+    }
+
+    fun onOverlayExpandToMetrics() {
+        applyOverlayLevelState(mutableOverlayLevelState.value.onExpandToMetrics())
+    }
+
+    fun onOverlayCollapseToStatus() {
+        applyOverlayLevelState(mutableOverlayLevelState.value.onCollapseToStatus())
+    }
+
+    private fun applyOverlayLevelState(next: OverlayLevelState) {
+        mutableOverlayLevelState.value = next
+        mutableOverlayLevel.value = next.level
+        sharedPreferences.edit {
+            putString(Preferences.OverlayLevel.key, next.level.name)
+            putString(Preferences.OverlayLastOpenLevel.key, next.lastOpenLevel.name)
+        }
+    }
+
     // A serial already stored is kept, so updating never renames the device. A new install
     // derives it from ANDROID_ID, so reinstalling the same build gives the same serial back.
     private fun generateSerialHex(): String = com.spop.poverlay.util.DeviceSerial.generate(appContext)
@@ -243,6 +286,17 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
                 .coerceIn(0, MaxOverlayTransparency),
         )
         mutableOverlayMinimized.value = sharedPreferences.getBoolean(Preferences.OverlayMinimized.key, false)
+        val savedLevel = OverlayLevel.fromName(
+            sharedPreferences.getString(Preferences.OverlayLevel.key, null)
+        )
+        val savedLastOpen = OverlayLevel.openLevelFromName(
+            sharedPreferences.getString(Preferences.OverlayLastOpenLevel.key, null)
+        )
+        mutableOverlayLevelState.value = OverlayLevelState(
+            level = savedLevel,
+            lastOpenLevel = savedLastOpen,
+        )
+        mutableOverlayLevel.value = savedLevel
         mutableFtpWatts.value = sharedPreferences.getInt(Preferences.FtpWatts.key, 0).takeIf { it > 0 }
         mutableShowPowerZonesWhenExpanded.value =
             sharedPreferences.getBoolean(Preferences.ShowPowerZonesWhenExpanded.key, true)
@@ -280,6 +334,9 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
 
         mutableAutoStartOnBoot.value =
             sharedPreferences.getBoolean(Preferences.AutoStartOnBoot.key, false)
+        mutableBootStartMode.value = BootStartMode.fromName(
+            sharedPreferences.getString(Preferences.BootStartMode.key, null)
+        )
 
         // Ensure a serial number exists and keep it in memory
         val existingSerial = sharedPreferences.getString(Preferences.SerialNumber.key, null)

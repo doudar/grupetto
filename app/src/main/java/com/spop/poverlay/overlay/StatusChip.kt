@@ -1,14 +1,22 @@
 package com.spop.poverlay.overlay
 
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Icon
 import androidx.compose.material.Text
@@ -18,20 +26,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spop.poverlay.ConfigurationRepository
 import com.spop.poverlay.GrupettoApplication
+import com.spop.poverlay.R
 import com.spop.poverlay.StatusChipItem
 import com.spop.poverlay.hasStatusIndicator
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
@@ -66,19 +82,21 @@ internal fun severityColor(severity: ChipSeverity): Color = when (severity) {
     ChipSeverity.Error -> SeverityErrorColor
 }
 
-/** The overlay owns visibility and gestures. Only the visible chip subscribes to connection changes. */
+/**
+ * Collects connection/transport state for [StatusChip], [StatusChipIconOnly], and
+ * [StatusChipConnectivityItems]. When [collectHeartRate] is false (Icon-only mode), avoids
+ * subscribing to 1 Hz BPM updates so the idle circular icon does zero per-second redraws.
+ */
 @Composable
-internal fun StatusChip(
+private fun collectStatusChipSnapshot(
     app: GrupettoApplication,
     config: ConfigurationRepository,
     hasBlePermissions: Boolean,
     liveBpm: State<Int?>,
     hrConnected: Boolean,
-) {
-    val items by config.statusChipItems.collectAsStateWithLifecycle()
+    collectHeartRate: Boolean,
+): StatusChipSnapshot {
     val antSupported = app.antPlusServer.isSupported
-    if (!items.hasStatusIndicator(antSupported)) return
-
     // Developer rides use simulated readings and intentionally leave the radios off.
     val demo = app.emulatedModel != null
     val equipment = if (demo) EquipmentStatus("Simulated", connected = true)
@@ -90,11 +108,16 @@ internal fun StatusChip(
     val dirConStatus by app.bleServer.dirConStatus.collectAsStateWithLifecycle()
     val clients by app.bleServer.dirConClientCount.collectAsStateWithLifecycle()
     val antStatus by app.antPlusServer.status.collectAsStateWithLifecycle()
-    val showHr = StatusChipItem.HeartRate in items
-    val hasBpm by remember(liveBpm) { derivedStateOf { liveBpm.value in 1..255 } }
+    val hasBpm by remember(liveBpm, collectHeartRate) {
+        derivedStateOf { collectHeartRate && liveBpm.value in 1..255 }
+    }
+    val hrConnecting = collectHeartRate && HeartRateManager.connectingDevice.collectAsStateWithLifecycle().value != null
+    val hrHasSavedDevices = collectHeartRate && HeartRateManager.savedDevices.collectAsStateWithLifecycle().value.isNotEmpty()
+    val hrManuallyDisconnected = collectHeartRate && HeartRateManager.manuallyDisconnected.collectAsStateWithLifecycle().value
+    val hrPermissionRequired = HeartRateManager.permissionRequired.collectAsStateWithLifecycle().value
 
     // Only presence affects the status. The heart-rate label reads the actual value independently.
-    val snapshot = buildStatusChipSnapshot(
+    return buildStatusChipSnapshot(
         isTread = app.sensorInterface.deviceType == DeviceType.Tread,
         equipmentStatus = equipment,
         bleEnabled = bleEnabled,
@@ -107,13 +130,103 @@ internal fun StatusChip(
         antEnabled = antEnabled,
         antStatus = antStatus,
         hrBpm = null,
-        hrConnected = showHr && (hrConnected || hasBpm),
-        hrConnecting = showHr && HeartRateManager.connectingDevice.collectAsStateWithLifecycle().value != null,
-        hrHasSavedDevices = showHr && HeartRateManager.savedDevices.collectAsStateWithLifecycle().value.isNotEmpty(),
-        hrManuallyDisconnected = showHr && HeartRateManager.manuallyDisconnected.collectAsStateWithLifecycle().value,
-        hrPermissionRequired = HeartRateManager.permissionRequired.collectAsStateWithLifecycle().value,
+        hrConnected = collectHeartRate && (hrConnected || hasBpm),
+        hrConnecting = hrConnecting,
+        hrHasSavedDevices = hrHasSavedDevices,
+        hrManuallyDisconnected = hrManuallyDisconnected,
+        hrPermissionRequired = hrPermissionRequired,
     )
-    StatusChipContent(snapshot, items, liveBpm)
+}
+
+/** The overlay owns visibility and gestures. Only the visible chip subscribes to connection changes. */
+@Composable
+internal fun StatusChip(
+    app: GrupettoApplication,
+    config: ConfigurationRepository,
+    hasBlePermissions: Boolean,
+    liveBpm: State<Int?>,
+    hrConnected: Boolean,
+    onBadgeClick: (() -> Unit)? = null,
+) {
+    val items by config.statusChipItems.collectAsStateWithLifecycle()
+    val antSupported = app.antPlusServer.isSupported
+    if (!items.hasStatusIndicator(antSupported)) return
+
+    val snapshot = collectStatusChipSnapshot(
+        app = app,
+        config = config,
+        hasBlePermissions = hasBlePermissions,
+        liveBpm = liveBpm,
+        hrConnected = hrConnected,
+        collectHeartRate = StatusChipItem.HeartRate in items,
+    )
+    StatusChipContent(snapshot, items, liveBpm, onBadgeClick = onBadgeClick)
+}
+
+/** Level 0 overlay: circular Grupetto app icon inside the status ring only (no ride metrics, no 1 Hz HR redraws). */
+@Composable
+internal fun StatusChipIconOnly(
+    app: GrupettoApplication,
+    config: ConfigurationRepository,
+    hasBlePermissions: Boolean,
+    size: Dp = 44.dp,
+    onClick: () -> Unit,
+) {
+    val noBpm = remember { mutableStateOf<Int?>(null) }
+    val snapshot = collectStatusChipSnapshot(
+        app = app,
+        config = config,
+        hasBlePermissions = hasBlePermissions,
+        liveBpm = noBpm,
+        hrConnected = false,
+        collectHeartRate = false,
+    )
+    GrupettoAppIconBadge(
+        severity = snapshot.overall,
+        size = size,
+        touchSize = 48.dp,
+        onClick = onClick,
+        clickLabel = "Expand overlay",
+    )
+}
+
+/** Level 1 overlay: connectivity-only items (always keeps the circular Grupetto icon tappable to collapse). */
+@Composable
+internal fun StatusChipConnectivityItems(
+    app: GrupettoApplication,
+    config: ConfigurationRepository,
+    hasBlePermissions: Boolean,
+    onBadgeClick: () -> Unit,
+) {
+    val configuredItems by config.statusChipItems.collectAsStateWithLifecycle()
+    val items = configuredItems + StatusChipItem.Overall
+    val showHr = StatusChipItem.HeartRate in items
+    val liveBpm = if (showHr) {
+        HeartRateManager.heartRate.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf<Int?>(null) }
+    }
+    val hrConnected = if (showHr) {
+        HeartRateManager.connectedDevice.collectAsStateWithLifecycle().value != null
+    } else {
+        false
+    }
+    val snapshot = collectStatusChipSnapshot(
+        app = app,
+        config = config,
+        hasBlePermissions = hasBlePermissions,
+        liveBpm = liveBpm,
+        hrConnected = hrConnected,
+        collectHeartRate = showHr,
+    )
+    StatusChipContent(
+        snapshot = snapshot,
+        items = items,
+        liveBpm = liveBpm,
+        badgeSize = 28.dp,
+        badgeTouchSize = 36.dp,
+        onBadgeClick = onBadgeClick,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,6 +235,9 @@ internal fun StatusChipContent(
     snapshot: StatusChipSnapshot,
     items: Set<StatusChipItem>,
     liveBpm: State<Int?>,
+    badgeSize: Dp = 24.dp,
+    badgeTouchSize: Dp = badgeSize,
+    onBadgeClick: (() -> Unit)? = null,
 ) {
     val showBadge = StatusChipItem.Overall in items
     val showEquipment = StatusChipItem.Equipment in items
@@ -138,10 +254,19 @@ internal fun StatusChipContent(
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (showBadge) StylizedGrupettoEmblem(snapshot.overall, 22.dp)
-        if (showEquipment) BikeStatusItem(snapshot.bikeIcon, snapshot.bikeLabel, snapshot.bikeSeverity)
-        radios.forEach { radio -> RadioStatusItem(radio, StatusChipItem.ClientCounts in items) }
-        if (heartRate != null) HeartRateStatusItem(heartRate, liveBpm)
+        if (showBadge) {
+            GrupettoAppIconBadge(
+                severity = snapshot.overall,
+                size = badgeSize,
+                touchSize = badgeTouchSize,
+                onClick = onBadgeClick,
+                clickLabel = "Collapse to icon",
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        }
+        if (showEquipment) BikeStatusItem(snapshot.bikeIcon, snapshot.bikeLabel, snapshot.bikeSeverity, Modifier.align(Alignment.CenterVertically))
+        radios.forEach { radio -> RadioStatusItem(radio, StatusChipItem.ClientCounts in items, Modifier.align(Alignment.CenterVertically)) }
+        if (heartRate != null) HeartRateStatusItem(heartRate, liveBpm, Modifier.align(Alignment.CenterVertically))
     }
 }
 
@@ -150,10 +275,11 @@ private fun BikeStatusItem(
     icon: StatusChipIcon,
     label: String,
     severity: ChipSeverity,
+    modifier: Modifier = Modifier,
 ) {
     val color = severityColor(severity)
     Row(
-        modifier = Modifier.heightIn(min = 22.dp),
+        modifier = modifier.heightIn(min = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -176,7 +302,11 @@ private fun BikeStatusItem(
 }
 
 @Composable
-private fun RadioStatusItem(radio: StatusChipRadio, showCount: Boolean) {
+private fun RadioStatusItem(
+    radio: StatusChipRadio,
+    showCount: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val isLinked = radio.severity == ChipSeverity.Connected && radio.clientCount > 0
     val tint = when (radio.severity) {
         ChipSeverity.Connected -> SeverityConnectedColor
@@ -186,12 +316,12 @@ private fun RadioStatusItem(radio: StatusChipRadio, showCount: Boolean) {
     }
     Row(
         modifier = if (isLinked) {
-            Modifier
+            modifier
                 .heightIn(min = 22.dp)
                 .background(SeverityConnectedColor.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
                 .padding(horizontal = 4.dp)
         } else {
-            Modifier.heightIn(min = 22.dp)
+            modifier.heightIn(min = 22.dp)
         },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -240,7 +370,11 @@ private fun RadioStatusItem(radio: StatusChipRadio, showCount: Boolean) {
 }
 
 @Composable
-private fun HeartRateStatusItem(hr: StatusChipHeartRate, liveBpm: State<Int?>) {
+private fun HeartRateStatusItem(
+    hr: StatusChipHeartRate,
+    liveBpm: State<Int?>,
+    modifier: Modifier = Modifier,
+) {
     val bpm = liveBpm.value?.takeIf { it in 1..255 } ?: hr.bpm
     val color = when (hr.severity) {
         ChipSeverity.Connected -> HeartRateLiveColor
@@ -255,7 +389,7 @@ private fun HeartRateStatusItem(hr: StatusChipHeartRate, liveBpm: State<Int?>) {
         else -> "…"
     }
     Row(
-        modifier = Modifier.heightIn(min = 22.dp),
+        modifier = modifier.heightIn(min = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -540,130 +674,167 @@ private val AntRadioVectorIcon: ImageVector by lazy {
     }.build()
 }
 
+// Process-wide downsampled cache for the launcher icon so mode transitions (Icon/Status/Metrics,
+// bar/side dock) never re-decode the full-resolution PNG on the UI thread.
+private object CachedBadgeIcon {
+    private const val TargetPx = 128
+    @Volatile private var cached: ImageBitmap? = null
+
+    fun get(resources: Resources): ImageBitmap? {
+        cached?.let { return it }
+        return synchronized(this) {
+            cached ?: decodeDownsampled(resources)?.also { cached = it }
+        }
+    }
+
+    private fun decodeDownsampled(resources: Resources): ImageBitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(resources, R.drawable.ic_launcher_foreground, bounds)
+        val rawSize = maxOf(bounds.outWidth, bounds.outHeight)
+        if (rawSize <= 0) return null
+        var sampleSize = 1
+        while (rawSize / (sampleSize * 2) >= TargetPx) {
+            sampleSize *= 2
+        }
+        val decoded = BitmapFactory.decodeResource(
+            resources,
+            R.drawable.ic_launcher_foreground,
+            BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inScaled = false
+            },
+        ) ?: return null
+        val bitmap = if (decoded.width > TargetPx || decoded.height > TargetPx) {
+            Bitmap.createScaledBitmap(decoded, TargetPx, TargetPx, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        return bitmap.asImageBitmap()
+    }
+}
+
 /**
- * Stylized Concept #2 ("Ring Speed-Slash") geometric "G" emblem inspired by Peloton's slashed "P".
- * Uses pre-built remembered Paths and Strokes (zero per-frame allocations) when the overlay updates.
- *
- * Non-color cues for greyscale / color-blind clarity:
- * - Go / Connected: solid full outer ring + speed-slash
- * - Waiting: dashed outer ring + speed-slash
- * - Error: solid outer ring + speed-slash + top-right corner alert dot
+ * Circular Grupetto app icon framed inside a [ChipSeverity] status ring.
+ * Uses a process-cached downsampled bitmap and pre-built remembered strokes (zero per-frame
+ * allocations, zero background animation loops):
+ * - Ready / Connected: solid outer ring (neutral slate vs. emerald green)
+ * - Waiting: static dashed amber ring
+ * - Error: solid coral-red ring + top-right alert dot
  */
 @Composable
-private fun StylizedGrupettoEmblem(
+internal fun GrupettoAppIconBadge(
     severity: ChipSeverity,
     size: Dp,
+    touchSize: Dp = size,
+    onClick: (() -> Unit)? = null,
+    clickLabel: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     val accent = severityColor(severity)
     val density = LocalDensity.current
+    val resources = LocalContext.current.resources
+    val iconBitmap = remember(resources) { CachedBadgeIcon.get(resources) }
     val geometry = remember(density, size) {
-        with(density) { buildEmblemGeometry(size.toPx()) }
+        with(density) { buildBadgeRingGeometry(size.toPx()) }
     }
-    Canvas(modifier = Modifier.size(size).semantics { contentDescription = "Grupetto status, $severity" }) {
-        val radius = geometry.diameter / 2f
-        val center = Offset(radius, radius)
-
-        // Subtle dark outer halo keeps the badge crisp over bright Peloton studio backgrounds.
-        drawCircle(color = ChipBadgeOuterRim, radius = radius, center = center)
-        drawCircle(color = ChipBackground, radius = radius * 0.94f, center = center)
-        drawCircle(color = accent.copy(alpha = 0.12f), radius = radius * 0.88f, center = center)
-
-        // Outer status ring (solid for Go/Error, dashed for Waiting).
-        drawArc(
-            color = accent,
-            startAngle = 0f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = geometry.ringTopLeft,
-            size = geometry.ringSize,
-            style = if (severity == ChipSeverity.Waiting) geometry.dashedRing else geometry.solidRing,
-        )
-
-        // Bold ~12-degree forward-slanted geometric G.
-        drawPath(path = geometry.glyphPath, color = accent)
-
-        // Tapered diagonal speed-slash slicing cleanly through lower-left ring and top-left G curve.
-        drawPath(path = geometry.slashPath, color = ChipBackground)
-
-        // Error alert dot at top-right rim kept strictly inside Canvas bounds (zero edge clipping).
-        if (severity == ChipSeverity.Error) {
-            val dotRadius = (geometry.diameter * 0.11f).coerceAtLeast(2.4f)
-            val dotCenter = Offset(geometry.diameter - dotRadius * 1.4f, dotRadius * 1.4f)
-            drawCircle(color = ChipBackground, radius = dotRadius * 1.35f, center = dotCenter)
-            drawCircle(color = accent, radius = dotRadius, center = dotCenter)
+    val innerIconSize = remember(density, size, geometry) {
+        with(density) { geometry.innerDiameter.toDp() }
+    }
+    val outerSize = maxOf(size, touchSize)
+    val clickableModifier = if (onClick != null) {
+        Modifier.clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick)
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier
+            .size(outerSize)
+            .clip(CircleShape)
+            .then(clickableModifier)
+            .semantics { contentDescription = "Grupetto status, $severity" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            // Subtle dark outer halo keeps the circular ring crisp over bright studio video.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val radius = geometry.diameter / 2f
+                val center = Offset(radius, radius)
+                drawCircle(color = ChipBadgeOuterRim, radius = radius, center = center)
+                drawCircle(color = ChipBackground, radius = radius * 0.94f, center = center)
+            }
+            // Clip the square launcher foreground to its centered circular cyclist emblem.
+            if (iconBitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .size(innerIconSize)
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = iconBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .scale(1.38f),
+                    )
+                }
+            }
+            // Outer status ring and optional error dot drawn over the perimeter.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawArc(
+                    color = accent,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = geometry.ringTopLeft,
+                    size = geometry.ringSize,
+                    style = if (severity == ChipSeverity.Waiting) geometry.dashedRing else geometry.solidRing,
+                )
+                if (severity == ChipSeverity.Error) {
+                    val dotRadius = (geometry.diameter * 0.11f).coerceAtLeast(2.4f)
+                    val dotCenter = Offset(geometry.diameter - dotRadius * 1.4f, dotRadius * 1.4f)
+                    drawCircle(color = ChipBackground, radius = dotRadius * 1.35f, center = dotCenter)
+                    drawCircle(color = accent, radius = dotRadius, center = dotCenter)
+                }
+            }
         }
     }
 }
 
-private data class EmblemGeometry(
+private data class BadgeRingGeometry(
     val diameter: Float,
+    val innerDiameter: Float,
     val ringTopLeft: Offset,
     val ringSize: Size,
     val solidRing: Stroke,
     val dashedRing: Stroke,
-    val glyphPath: Path,
-    val slashPath: Path,
 )
 
-/**
- * Builds the Concept #2 ("Ring Speed-Slash") italic geometric G and tapered diagonal cut in
- * normalized [0..1] coordinates scaled to [diameter].
- */
-private fun buildEmblemGeometry(diameter: Float): EmblemGeometry {
-    val ringWidth = (diameter * 0.068f).coerceAtLeast(1.5f)
-    val ringInset = ringWidth * 1.1f
+private fun buildBadgeRingGeometry(diameter: Float): BadgeRingGeometry {
+    val ringWidth = (diameter * 0.085f).coerceAtLeast(1.8f)
+    val ringInset = ringWidth * 0.9f
     val ringTopLeft = Offset(ringInset, ringInset)
-    val ringDiameter = diameter - ringInset * 2f
+    val ringDiameter = (diameter - ringInset * 2f).coerceAtLeast(1f)
+    val innerDiameter = (diameter - ringWidth * 3.1f).coerceAtLeast(1f)
     val ringSize = Size(ringDiameter, ringDiameter)
     // Exact integer number of dashes around circumference with Butt caps so Waiting is
-    // clearly distinct from Go even in greyscale and has no visible seam at 0 degrees.
+    // clearly distinct from Ready/Connected even in greyscale and has no visible seam at 0 degrees.
     val circumference = (Math.PI * ringDiameter).toFloat()
     val dashPeriod = circumference / 10f
     val dash = dashPeriod * 0.54f
     val gap = dashPeriod * 0.46f
 
-    fun x(nx: Float) = nx * diameter
-    fun y(ny: Float) = ny * diameter
-
-    // Bold ~12-degree forward-slanted geometric "G" matching Concept #2 proportions.
-    val glyph = Path().apply {
-        // Outer silhouette starting at top-right end of upper bar, tracing counter-clockwise
-        // around top-left -> bottom-left -> bottom-right -> right leg -> middle bar -> inner cavity.
-        moveTo(x(0.755f), y(0.410f))
-        lineTo(x(0.775f), y(0.345f))
-        cubicTo(x(0.790f), y(0.285f), x(0.750f), y(0.245f), x(0.675f), y(0.245f))
-        lineTo(x(0.425f), y(0.245f))
-        cubicTo(x(0.345f), y(0.245f), x(0.305f), y(0.288f), x(0.288f), y(0.355f))
-        lineTo(x(0.228f), y(0.635f))
-        cubicTo(x(0.212f), y(0.708f), x(0.252f), y(0.755f), x(0.335f), y(0.755f))
-        lineTo(x(0.688f), y(0.755f))
-        lineTo(x(0.756f), y(0.468f))
-        lineTo(x(0.495f), y(0.468f))
-        lineTo(x(0.472f), y(0.562f))
-        lineTo(x(0.606f), y(0.562f))
-        lineTo(x(0.586f), y(0.648f))
-        lineTo(x(0.390f), y(0.648f))
-        cubicTo(x(0.356f), y(0.648f), x(0.344f), y(0.628f), x(0.352f), y(0.592f))
-        lineTo(x(0.398f), y(0.392f))
-        cubicTo(x(0.406f), y(0.358f), x(0.424f), y(0.346f), x(0.456f), y(0.346f))
-        lineTo(x(0.626f), y(0.346f))
-        cubicTo(x(0.654f), y(0.346f), x(0.664f), y(0.360f), x(0.658f), y(0.388f))
-        lineTo(x(0.652f), y(0.410f))
-        close()
-    }
-
-    // Tapered diagonal negative-space speed-slash cutting from lower-left through the outer ring
-    // (~7:40-8:10, r = 0.466 strictly outside ring edge 0.459 and inside disc 0.470) up across
-    // the G spine and top bar to a razor point slicing into the inner edge of the upper-right ring.
-    val slash = Path().apply {
-        moveTo(x(0.074f), y(0.690f))
-        lineTo(x(0.143f), y(0.800f))
-        lineTo(x(0.730f), y(0.148f))
-        close()
-    }
-
-    return EmblemGeometry(
+    return BadgeRingGeometry(
         diameter = diameter,
+        innerDiameter = innerDiameter,
         ringTopLeft = ringTopLeft,
         ringSize = ringSize,
         solidRing = Stroke(width = ringWidth, cap = StrokeCap.Round),
@@ -672,7 +843,5 @@ private fun buildEmblemGeometry(diameter: Float): EmblemGeometry {
             cap = StrokeCap.Butt,
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, gap), 0f),
         ),
-        glyphPath = glyph,
-        slashPath = slash,
     )
 }
