@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="onepeloton.permission.ACCESS_SENSOR_SERVICE" />
+    <uses-permission android:name="com.onepeloton.permission.METRICS_SERVICE" />
+    <uses-permission android:name="org.afferfree.permission.BIKE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" android:maxSdkVersion="33" />
+
+    <queries>
+        <package android:name="com.onepeloton.workoutservices.app" />
+        <package android:name="com.onepeloton.affernetservice" />
+        <package android:name="com.peloton.service.SensorData" />
+        <package android:name="org.afferfree" />
+        <intent>
+            <action android:name="com.onepeloton.affernetservice.IV1Interface" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.peloton.SensorData" />
+        </intent>
+    </queries>
+</manifest>

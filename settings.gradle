@@ -16,3 +16,7 @@ dependencyResolutionManagement {
 rootProject.name = "PTON Overlay"
 include ':app'
 include ':afferfree'
+include ':core-api'
+include ':peloton-sensors'
+include ':peloton-calibration'
+include ':bike-bridge'

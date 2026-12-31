@@ -1,0 +1,46 @@
+// Provenance guard: do not add maven-publish until post-fork copyright holder license grant is
+// finalized per PROVENANCE.md.
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.spop.poverlay.calibration'
+    compileSdk rootProject.ext.compile_sdk
+
+    defaultConfig {
+        minSdk rootProject.ext.min_sdk
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    buildFeatures {
+        buildConfig false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+        freeCompilerArgs += [
+                "-opt-in=kotlin.ExperimentalUnsignedTypes",
+                "-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi",
+                "-opt-in=kotlinx.coroutines.FlowPreview"
+        ]
+    }
+}
+
+dependencies {
+    api project(':core-api')
+
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:${rootProject.ext.coroutines_version}"
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:${rootProject.ext.coroutines_version}"
+    implementation "androidx.core:core-ktx:${rootProject.ext.core_ktx_version}"
+    implementation 'com.jakewharton.timber:timber:5.0.1'
+
+    testImplementation "junit:junit:${rootProject.ext.junit_version}"
+    testImplementation "io.mockk:mockk:${rootProject.ext.mockk_version}"
+}

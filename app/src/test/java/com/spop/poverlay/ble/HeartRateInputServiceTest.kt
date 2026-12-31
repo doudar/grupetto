@@ -1,6 +1,7 @@
 package com.spop.poverlay.ble
 
 import com.spop.poverlay.sensor.heartrate.HeartRateManager
+import com.spop.poverlay.sensor.heartrate.HeartRateMonitor
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -13,7 +14,7 @@ class HeartRateInputServiceTest {
     @Before
     fun setUp() {
         HeartRateManager.stop()
-        val stoppedField = HeartRateManager::class.java.getDeclaredField("stopped").apply { isAccessible = true }
+        val stoppedField = HeartRateMonitor::class.java.getDeclaredField("stopped").apply { isAccessible = true }
         (stoppedField.get(HeartRateManager) as AtomicBoolean).set(false)
         RideLifecycleSnapshotStore.resetForTest()
     }

@@ -40,9 +40,9 @@ class CalibrationStreamPersistenceTest {
             file.writeBytes(bytes)
             val migrated = CalibrationBackupStore(directory).load()
             assertEquals(original.capture.samples, migrated.draft!!.capture.samples)
-            assertEquals(original.table!!.gains, migrated.draft.table!!.gains)
-            assertEquals(0, migrated.draft.table.streamSeconds)
-            assertEquals(1, migrated.draft.table.legacyEffortCount)
+            assertEquals(original.table!!.gains, migrated.draft!!.table!!.gains)
+            assertEquals(0, migrated.draft!!.table!!.streamSeconds)
+            assertEquals(1, migrated.draft!!.table!!.legacyEffortCount)
             assertEquals(5, JSONObject(file.readText()).getJSONObject("draft").getInt("schema"))
             val recovery = directory.listFiles()!!.single { it.name.contains("before-thermal-v5") }
             assertArrayEquals(bytes, recovery.readBytes())
@@ -58,7 +58,7 @@ class CalibrationStreamPersistenceTest {
         val encoded = CalibrationBackup(source, source).encode()
         val restored = CalibrationBackup.decode(encoded)
         assertEquals(points, restored.draft!!.capture.samples)
-        assertEquals(source.table!!.gains, restored.draft.table!!.gains)
+        assertEquals(source.table!!.gains, restored.draft!!.table!!.gains)
         val invalid = JSONObject(encoded)
         invalid.getJSONObject("draft").getJSONArray("samples").getJSONArray(0).put(9, 100000)
         assertThrows(IllegalArgumentException::class.java) { CalibrationBackup.decode(invalid.toString()) }
@@ -115,13 +115,13 @@ class CalibrationStreamPersistenceTest {
             withContext(Dispatchers.Main) { manager.saveManualEdit(expected, edited) }
             val saved = CalibrationBackup.decode(manager.exportBackup())
             assertEquals(220.0, saved.draft!!.capture.samples.single().measuredPedalWatts, 0.0)
-            assertEquals(point.observation, saved.draft.capture.samples.single().observation)
+            assertEquals(point.observation, saved.draft!!.capture.samples.single().observation)
             val restarted = withContext(Dispatchers.Main) { GrupettoCalibrationManager(fixture) }
             val reloaded = CalibrationBackup.decode(restarted.exportBackup())
             assertFalse(restarted.state.value.recording)
-            assertEquals(saved.draft.table!!.gains, reloaded.draft!!.table!!.gains)
-            withContext(Dispatchers.Main) { restarted.record(true, reloaded.draft.capture); restarted.record(false, null) }
-            assertEquals(saved.draft.table.gains, restarted.state.value.table!!.gains)
+            assertEquals(saved.draft!!.table!!.gains, reloaded.draft!!.table!!.gains)
+            withContext(Dispatchers.Main) { restarted.record(true, reloaded.draft!!.capture); restarted.record(false, null) }
+            assertEquals(saved.draft!!.table!!.gains, restarted.state.value.table!!.gains)
         } finally {
             withContext(Dispatchers.Main) { manager.record(false, null) }
             directory.deleteRecursively()
@@ -143,9 +143,9 @@ class CalibrationStreamPersistenceTest {
         val decoded = CalibrationBackup.decode(text)
         assertEquals(49600, decoded.draft!!.capture.samples.size)
         assertEquals(49600, decoded.saved!!.capture.samples.size)
-        assertEquals(496, decoded.draft.table!!.cells)
-        assertEquals(points.first(), decoded.draft.capture.samples.first())
-        assertEquals(points.last(), decoded.saved.capture.samples.last())
+        assertEquals(496, decoded.draft!!.table!!.cells)
+        assertEquals(points.first(), decoded.draft!!.capture.samples.first())
+        assertEquals(points.last(), decoded.saved!!.capture.samples.last())
     }
 }
 

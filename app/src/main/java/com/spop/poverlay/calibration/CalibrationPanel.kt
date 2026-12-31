@@ -90,14 +90,15 @@ fun CalibrationPanel(state: CalibrationUiState, onEnabled: (Boolean) -> Unit, on
             CalibrationMetrics(liveMetrics ?: CalibrationLiveMetrics(state.frame?.nativeWatts, state.pedalWatts?.toDouble(),
                 state.frame?.rpm, state.frame?.resistance?.toDouble()), showCorrected = liveMetrics != null)
             val target = state.target
-            val delta = if (target != null && state.frame != null) target.ad - state.frame.ad else 0
-            val aligned = state.frame?.let { target?.containsResistance(it.ad.toDouble()) } == true
+            val frame = state.frame
+            val delta = if (target != null && frame != null) target.ad - frame.ad else 0
+            val aligned = frame?.let { target?.containsResistance(it.ad.toDouble()) } == true
             val cue = when {
                 !state.enabled -> "Ready when you are"
                 state.resting -> "Recover"
-                state.frame == null -> "Waiting for bike + pedals"
+                frame == null -> "Waiting for bike + pedals"
                 state.mode == CalibrationMode.Guided && target != null && !aligned -> if (delta > 0) "More resistance" else "Less resistance"
-                state.mode == CalibrationMode.Guided && target != null && !target.containsCadence(state.frame.rpm) -> "Aim for ${target.rpm} rpm"
+                state.mode == CalibrationMode.Guided && target != null && !target.containsCadence(frame.rpm) -> "Aim for ${target.rpm} rpm"
                 else -> state.status
             }
             if (state.error == null) Box(Modifier.fillMaxWidth().background(Color(0xFF111B27), RoundedCornerShape(14.dp)).padding(8.dp)) {
@@ -118,8 +119,8 @@ fun CalibrationPanel(state: CalibrationUiState, onEnabled: (Boolean) -> Unit, on
                             state.mode == CalibrationMode.Guided && target != null -> if (state.progress.streaming) "${target.rpm} rpm / steady knob / collect continuously" else "${target.rpm} rpm / anywhere in green / hold ${state.progress.totalSeconds} sec"
                             else -> "Ride normally · steady moments save automatically"
                         }, fontSize = 14.sp, color = CaptureMuted)
-                        if (state.mode == CalibrationMode.Guided && target != null && state.frame != null) {
-                            KnobTarget(target.markerPosition(state.frame.ad.toDouble()), aligned)
+                        if (state.mode == CalibrationMode.Guided && target != null && frame != null) {
+                            KnobTarget(target.markerPosition(frame.ad.toDouble()), aligned)
                         }
                     }
                 }

@@ -19,29 +19,43 @@ Post-fork origin does not by itself make a directory extractable as an independe
 | `app/src/main/java/com/spop/poverlay/calibration/` | Post-fork (`doudar/grupetto`; Anthony Doud) | Unlicensed. License to be granted by copyright holder(s). | Pedal/power calibration, flywheel thermal compensation, and calibration UI panels. |
 | `app/src/main/java/com/spop/poverlay/sensor/{afferfree,discovery,heartrate,metrics,power,tread,v1legacy}/`, `sensor/TreadData.java` | Post-fork (`doudar/grupetto`; Anthony Doud, Jim Basilio, tjbbjt) | Unlicensed. License to be granted by copyright holder(s). | Post-fork sensor adapters, service discovery, BLE HR/power, Tread (incl. wire-compatibility `TreadData.java`), MetricsService, V1 legacy. |
 | `app/src/main/java/com/onepeloton/workoutservices/library/core/dto/metrics/` | Post-fork (`doudar/grupetto`; Anthony Doud) | Unlicensed. License to be granted by copyright holder(s). | Mirrors a Peloton service parcel layout for interoperability. Not affiliated with or endorsed by Peloton. The package name reflects wire compatibility only. |
-| `app/src/main/java/com/spop/poverlay/sensor/` (inherited files listed below) | Inherited from `selalipop/grupetto` | **All rights reserved** (upstream unlicensed) | Candidate for upstream license grant or independent reimplementation before inclusion in a permissively licensed library module. |
-| `app/src/main/java/com/spop/poverlay/util/` (inherited core utilities listed below) | Inherited from `selalipop/grupetto` (except `DeviceSerial.kt`, post-fork) | **All rights reserved** (upstream unlicensed) | Candidate for upstream license grant or independent reimplementation before inclusion in a permissively licensed library module. |
+| `core-api/.../sensor/`, `peloton-sensors/.../sensor/` (replaced files listed below) | Replaced by independent clean-room Kotlin reimplementations in `:core-api` and `:peloton-sensors` | Post-fork / clean-room (zero `selalipop/grupetto` lineage in extracted library modules) | License to be granted by post-fork / clean-room copyright holder(s). |
+| `core-api/.../util/` (replaced core utilities listed below) | Replaced by independent clean-room Kotlin reimplementations in `:core-api` (`DeviceSerial.kt` is post-fork) | Post-fork / clean-room (zero `selalipop/grupetto` lineage in extracted library modules) | License to be granted by post-fork / clean-room copyright holder(s). |
 | `app/src/main/java/com/spop/poverlay/antplus/`, `app/libs/android_antlib_4-16-0.aar` | Post-fork wrapper + Garmin/Dynastream ANT+ Android SDK binary | **Proprietary SDK terms** for `android_antlib_4-16-0.aar` (redistribution terms to be confirmed; see ANT+ SDK license); wrapper unlicensed | Kept in `:app` (AGP also disallows direct local `.aar` dependencies in Android library modules). |
 | `app/src/main/java/com/spop/poverlay/{overlay,ui,releases}/`, `util/{LifecycleEnabledService.kt,LineChart.kt,WindowManagerLayoutParamUtil.kt,livechart/}`, and root app files (`MainActivity.kt`, `GrupettoApplication.kt`, `Configuration*.kt`) | Inherited from `selalipop/grupetto` | **All rights reserved** (upstream unlicensed) | Stays in `:app` (Grupetto overlay, charts, and settings UI shell). |
 
 ## Inherited `selalipop/grupetto` Files Touching Core Sensor/Utility Paths
 
-The following files in `sensor/` and `util/` existed in `selalipop/grupetto` prior to this fork:
+### Clean-Room Reimplementation Process & Compatibility Notes
 
-- `sensor/BikeData.java` (mirrors a Peloton service parcel layout for interoperability; not affiliated with or endorsed by Peloton)
-- `sensor/DeadSensorDetector.kt`
-- `sensor/interfaces/DeadSensorInterface.kt`
-- `sensor/interfaces/DummySensorInterface.kt`
-- `sensor/interfaces/PelotonBikePlusSensorInterface.kt`
-- `sensor/interfaces/PelotonBikeSensorInterfaceV1New.kt`
-- `sensor/interfaces/SensorInterface.kt`
-- `sensor/v1new/Binder.kt`
-- `sensor/v2/Binder.kt`
-- `util/Chunk.kt`
-- `util/FlowUtil.kt`
-- `util/KalmanFilter.kt`
-- `util/KalmanSmoothFactor.kt`
-- `util/Peloton.kt`
+On 2026-12-30, all 14 inherited files belonging to `:core-api` (7) and `:peloton-sensors` (7) were replaced via a two-stage specification/implementation process:
+1. A specification writer documented the external API contracts, mathematical formulas, and binary Binder Parcel wire layout required for interoperability with existing post-fork modules and Peloton hardware without copying upstream source code.
+2. An isolated implementation session with no access to repository files or git history wrote fresh Kotlin implementations strictly from that behavioral specification.
+
+Interoperability caveats:
+- `BikeData.kt`'s 56-field positional Binder Parcel layout mirrors Peloton's Affernet service wire format strictly for interoperability and is not affiliated with or endorsed by Peloton.
+- Public type/function names and signatures in `SensorInterface.kt` and `util/` are preserved for source compatibility with post-fork modules (`:peloton-sensors`, `:peloton-calibration`, `:bike-bridge`) and Grupetto `:app`.
+- `calculateSpeedFromPelotonV1Power` implements the published empirical virtual-speed piecewise cubic from PeloMon Part Ib (`https://ihaque.org/posts/2020/12/25/pelomon-part-ib-computing-speed/`).
+
+Replaced `:core-api` files (7):
+
+- `core-api/.../sensor/BikeData.kt` (replaces `sensor/BikeData.java`)
+- `core-api/.../sensor/interfaces/SensorInterface.kt`
+- `core-api/.../util/Chunk.kt`
+- `core-api/.../util/FlowUtil.kt`
+- `core-api/.../util/KalmanFilter.kt`
+- `core-api/.../util/KalmanSmoothFactor.kt`
+- `core-api/.../util/Peloton.kt`
+
+The 7 inherited files belonging to `:peloton-sensors` have also been replaced with independent clean-room Kotlin reimplementations (zero `selalipop/grupetto`-origin files remain in any extracted headless library module):
+
+- `peloton-sensors/.../sensor/DeadSensorDetector.kt`
+- `peloton-sensors/.../sensor/interfaces/DeadSensorInterface.kt`
+- `peloton-sensors/.../sensor/interfaces/DummySensorInterface.kt`
+- `peloton-sensors/.../sensor/interfaces/PelotonBikePlusSensorInterface.kt`
+- `peloton-sensors/.../sensor/interfaces/PelotonBikeSensorInterfaceV1New.kt`
+- `peloton-sensors/.../sensor/v1new/Binder.kt`
+- `peloton-sensors/.../sensor/v2/Binder.kt`
 
 ## Modular Extraction & Licensing Plan
 

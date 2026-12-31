@@ -99,6 +99,10 @@ android {
 
 dependencies {
     implementation project(':afferfree')
+    implementation project(':core-api')
+    implementation project(':peloton-sensors')
+    implementation project(':peloton-calibration')
+    implementation project(':bike-bridge')
 
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'

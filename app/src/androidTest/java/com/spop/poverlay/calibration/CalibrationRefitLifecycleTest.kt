@@ -69,7 +69,7 @@ class CalibrationRefitLifecycleTest {
         manager.applyRefit(preview)
         val applied = CalibrationBackup.decode(manager.exportBackup())
         val table = applied.draft!!.table!!
-        assertEquals(profile().capture, applied.draft.capture)
+        assertEquals(profile().capture, applied.draft!!.capture)
         assertEquals(200.0, table.corrected(200.0, 2000.0, 80.0), 1e-9)
         assertEquals(3, table.cellSampleCounts[cell])
         assertEquals(originalDisplay.manualCoverage, table.manualCoverage)
@@ -100,7 +100,7 @@ class CalibrationRefitLifecycleTest {
         assertTrue(manager.state.value.active)
         val applied = CalibrationBackup.decode(manager.exportBackup())
         assertEquals(applied.draft!!.table!!.gains, applied.saved!!.table!!.gains)
-        assertEquals(profile(true).capture.samples, applied.saved.capture.samples)
+        assertEquals(profile(true).capture.samples, applied.saved!!.capture.samples)
         assertEquals(200.0, manager.state.value.displayTable!!.corrected(200.0, 2000.0, 80.0), 1e-9)
         manager.undoRefit(preview)
         assertTrue(manager.state.value.active)
@@ -126,7 +126,7 @@ class CalibrationRefitLifecycleTest {
         manager.record(false, null)
         val updated = CalibrationBackup.decode(manager.exportBackup()).draft!!
         assertEquals(210.0, updated.table!!.corrected(200.0, 2000.0, 80.0), 1e-8)
-        assertEquals(4, updated.table.cellSampleCounts[cell])
+        assertEquals(4, updated.table!!.cellSampleCounts[cell])
         assertEquals(applied.capture.samples, updated.capture.samples.take(3))
         assertEquals(fresh, updated.capture.samples.last())
         val afterRecording = manager.exportBackup()
@@ -173,14 +173,14 @@ class CalibrationRefitLifecycleTest {
         resumed.applyRefit(preview)
         val applied = CalibrationBackup.decode(resumed.exportBackup())
         assertEquals(draft.capture.samples, applied.draft!!.capture.samples)
-        assertTrue(applied.draft.table!!.recordedThrough >= 2000L)
+        assertTrue(applied.draft!!.table!!.recordedThrough >= 2000L)
         val restarted = GrupettoCalibrationManager(context)
         assertEquals(resumed.exportBackup(), restarted.exportBackup())
         resumed.record(true, null)
         resumed.record(false, null)
         val afterRecord = CalibrationBackup.decode(resumed.exportBackup())
-        assertEquals(applied.draft.table!!.gains, afterRecord.draft!!.table!!.gains)
-        assertEquals(applied.draft.table!!.cellSampleCounts, afterRecord.draft.table!!.cellSampleCounts)
+        assertEquals(applied.draft!!.table!!.gains, afterRecord.draft!!.table!!.gains)
+        assertEquals(applied.draft!!.table!!.cellSampleCounts, afterRecord.draft!!.table!!.cellSampleCounts)
     }
 
     @Test fun manualEditAndActivationChangeInvalidatePreparedPreview() = isolated { manager, _ ->

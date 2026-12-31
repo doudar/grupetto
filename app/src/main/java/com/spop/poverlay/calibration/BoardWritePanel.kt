@@ -19,11 +19,13 @@ fun BoardWritePanel(state: BoardWriteUiState, fitReady: Boolean,
     Text(state.message, fontSize = 13.sp, color = Color(0xFFFBBF24))
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (state.active) {
+        val ad = state.ad
+        val target = state.target
         val cue = when {
             state.rpm != 0 -> "Stop pedaling"
-            state.ad == null || state.target == null -> "Reading sensor…"
-            state.ad < state.target -> "Turn knob right"
-            state.ad > state.target -> "Turn knob left"
+            ad == null || target == null -> "Reading sensor…"
+            ad < target -> "Turn knob right"
+            ad > target -> "Turn knob left"
             else -> "Hold knob still"
         }
         Text(cue, fontSize = 26.sp, fontWeight = FontWeight.Bold)

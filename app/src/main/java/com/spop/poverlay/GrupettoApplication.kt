@@ -3,10 +3,14 @@ package com.spop.poverlay
 import android.app.Application
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import com.spop.poverlay.antplus.AntPlusServer
 import com.spop.poverlay.ble.BleServer
+import com.spop.poverlay.core.AppVersionInfo
+import com.spop.poverlay.core.BleBridgeConfig
 import com.spop.poverlay.sensor.SensorSelection
+import com.spop.poverlay.sensor.heartrate.HeartRateManager
 import com.spop.poverlay.sensor.interfaces.EquipmentSensorInterface
 import com.spop.poverlay.sensor.interfaces.auroraTelemetry
 import com.spop.poverlay.sensor.interfaces.LiveEquipment
@@ -54,7 +58,11 @@ class GrupettoApplication : Application() {
         selectSensorForCurrentDevice(platform, directController, bikeServiceDiscovery.useAfferFree)
     }
     val bikeServiceDiscovery by lazy {
-        com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(this, controller = directController)
+        com.spop.poverlay.sensor.discovery.BikeServiceDiscovery(
+            this,
+            controller = directController,
+            appVersionName = BuildConfig.VERSION_NAME,
+        )
     }
     internal var liveEquipment: LiveEquipment? = null
         private set
@@ -110,17 +118,44 @@ class GrupettoApplication : Application() {
         val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         powerMeterManager = com.spop.poverlay.sensor.power.PowerMeterManager(this)
         // G700 tablets can report V1 telemetry, but their board calibration is unverified.
-        bikeCalibration = com.spop.poverlay.calibration.BikeCalibrationManager(this, powerMeterManager.reading,
-            emulatedModel == null && bikeServiceDiscovery.selectedProfile() == null &&
-                !IsG700CrossTrainer && sensorSelection == SensorSelection.BikeV1 && platform == "v1", grupettoCalibration) {
-            equipment
-        }
+        bikeCalibration = com.spop.poverlay.calibration.BikeCalibrationManager(
+            context = this,
+            readings = powerMeterManager.reading,
+            nativeEligible = emulatedModel == null && bikeServiceDiscovery.selectedProfile() == null &&
+                !IsG700CrossTrainer && sensorSelection == SensorSelection.BikeV1 && platform == "v1",
+            grupettoCalibration = grupettoCalibration,
+            bindV1New = { com.spop.poverlay.sensor.v1new.getV1NewBinder(it) },
+            onStopCaptureService = {
+                stopService(Intent(this, com.spop.poverlay.calibration.CalibrationCaptureService::class.java))
+            },
+            equipment = { equipment },
+        )
         val bike = createSensorInterface()
         liveEquipment = bike as? LiveEquipment
         sensorInterface = if (emulatedModel == null && !bike.diagnosticsOnly) com.spop.poverlay.sensor.power.ExternalPowerSensorInterface(
             bike, powerMeterManager.reading, sensorScope, android.os.SystemClock::elapsedRealtime
         ) else bike
-        bleServer = BleServer(this, bluetoothManager, sensorInterface)
+        bleServer = BleServer(
+            context = this,
+            bluetoothManager = bluetoothManager,
+            sensorInterface = sensorInterface,
+            config = BleBridgeConfig(
+                versionInfo = AppVersionInfo(
+                    appName = "Grupetto",
+                    versionName = BuildConfig.VERSION_NAME,
+                    versionCode = BuildConfig.VERSION_CODE,
+                    buildType = BuildConfig.BUILD_TYPE,
+                    debug = BuildConfig.DEBUG,
+                ),
+                manufacturerName = "Grupetto",
+                platformProvider = { platform },
+                directControllerProvider = { directController },
+                preferencesName = ConfigurationRepository.SharedPrefsName,
+                serialNumberPrefKey = ConfigurationRepository.Preferences.SerialNumber.key,
+                enableLifecycleBroadcastReceiver = true,
+            ),
+            heartRateSource = HeartRateManager,
+        )
         antPlusServer = AntPlusServer(this, sensorInterface, fitnessControl = equipment?.antPlusTrainer)
     }
 
@@ -160,7 +195,8 @@ class GrupettoApplication : Application() {
                 // Finish an in-progress board operation before another reader touches SensorData.
                 boardCalibration.state.first { !it.active && !it.busy }
                 withContext(Dispatchers.Main.immediate) { bikeCalibration.stopIfCollecting() }
-            }
+            },
+            debugLogging = BuildConfig.DEBUG,
         )
     }
 }

@@ -151,8 +151,8 @@ class CalibrationUpgradeVerificationTest {
             val persisted = CalibrationBackup.decode(afterRestart.exportBackup())
             assertEquals(updated.gains, persisted.draft!!.table!!.gains)
             assertEquals(updated.gains, persisted.saved!!.table!!.gains)
-            assertEquals(fresh, persisted.draft.capture.samples.last())
-            persisted.draft.capture.samples.take(rawSamples.length()).forEachIndexed { index, sample ->
+            assertEquals(fresh, persisted.draft!!.capture.samples.last())
+            persisted.draft!!.capture.samples.take(rawSamples.length()).forEachIndexed { index, sample ->
                 assertEquals(rawSamples.getJSONObject(index).getDouble("pedalWatts"), sample.measuredPedalWatts, 0.0)
             }
             assertTrue(afterRestart.state.value.active)

@@ -51,10 +51,10 @@ class CalibrationBackupTest {
                 }
                 val saved = read(manager.exportBackup())
                 assertEquals("second-meter", saved.draft!!.capture.meterAddress)
-                assertEquals(saved.draft.capture.samples.size, saved.saved!!.capture.samples.size)
+                assertEquals(saved.draft!!.capture.samples.size, saved.saved!!.capture.samples.size)
                 manager.record(false, null)
                 manager.record(true, pending)
-                assertEquals(saved.draft.capture.samples.size, manager.state.value.count)
+                assertEquals(saved.draft!!.capture.samples.size, manager.state.value.count)
                 val incompatible = pending.copy(frameSerial = "another-bike", samples = listOf(
                     pending.samples.first().copy(capturedAt = System.currentTimeMillis() + 100)))
                 assertTrue(runCatching { manager.accept(incompatible) }.isFailure)
@@ -71,12 +71,12 @@ class CalibrationBackupTest {
         val restored = read(backup.encode())
         assertEquals(backup.draft!!.capture, restored.draft!!.capture)
         assertEquals(backup.saved!!.capture, restored.saved!!.capture)
-        assertEquals(backup.saved.table!!.gains, restored.saved.table!!.gains)
-        assertEquals(backup.saved.table.confidence, restored.saved.table.confidence)
-        assertEquals(backup.saved.table.cellSampleCounts, restored.saved.table.cellSampleCounts)
-        assertTrue(restored.draft.table!!.canActivate)
+        assertEquals(backup.saved!!.table!!.gains, restored.saved!!.table!!.gains)
+        assertEquals(backup.saved!!.table!!.confidence, restored.saved!!.table!!.confidence)
+        assertEquals(backup.saved!!.table!!.cellSampleCounts, restored.saved!!.table!!.cellSampleCounts)
+        assertTrue(restored.draft!!.table!!.canActivate)
         assertEquals(restored.draft, activationProfile(restored.draft, restored.saved))
-        assertEquals(496, restored.saved.table.correctionPercent.size)
+        assertEquals(496, restored.saved!!.table!!.correctionPercent.size)
         assertFalse(JSONObject(backup.encode()).has("active"))
     }
 
@@ -121,9 +121,9 @@ class CalibrationBackupTest {
         val restored = read(CalibrationBackup(original, original).encode())
         val restoredTable = restored.saved!!.table!!
         assertTrue(restoredTable.canActivate)
-        assertEquals(original.capture, restored.saved.capture)
+        assertEquals(original.capture, restored.saved!!.capture)
         assertEquals(original.table!!.gains, restoredTable.gains)
-        assertEquals(original.table.cellSampleCounts, restoredTable.cellSampleCounts)
+        assertEquals(original.table!!.cellSampleCounts, restoredTable.cellSampleCounts)
     }
 
     @Test fun manualEditsRoundTripRestartRefitAndRejectStaleSaves() = runBlocking {
@@ -145,10 +145,10 @@ class CalibrationBackupTest {
                 assertFalse(manager.state.value.active)
                 val exported = read(manager.exportBackup())
                 assertEquals(edited.gains, exported.draft!!.table!!.gains)
-                assertEquals(edited.manualCoverage, exported.draft.table!!.manualCoverage)
+                assertEquals(edited.manualCoverage, exported.draft!!.table!!.manualCoverage)
                 assertEquals(original.capture.samples.map { it.pedalWatts },
-                    exported.draft.capture.samples.map { it.measuredPedalWatts })
-                exported.draft.capture.samples.forEach {
+                    exported.draft!!.capture.samples.map { it.measuredPedalWatts })
+                exported.draft!!.capture.samples.forEach {
                     assertEquals(edited.corrected(it.nativeWatts, it.ad, it.rpm), it.pedalWatts, 1e-9)
                 }
                 assertTrue(runCatching { manager.saveManualEdit(expected, edited) }.isFailure)
@@ -162,7 +162,7 @@ class CalibrationBackupTest {
                 assertTrue(runCatching { restarted.saveManualEdit(restored, edited) }.isFailure)
                 val fresh = CalibrationSample(baseline[15].toDouble(), 80.0, 200.0, 240.0,
                     maxOf(System.currentTimeMillis(), restored.recordedThrough + 1))
-                restarted.accept(exported.draft.capture.copy(samples = exported.draft.capture.samples + fresh))
+                restarted.accept(exported.draft!!.capture.copy(samples = exported.draft!!.capture.samples + fresh))
                 val cell = restored.currentCellIndex(fresh.ad, fresh.rpm)!!
                 val weight = (restored.cellSampleCounts[cell] + 1).coerceAtMost(10)
                 val previousWatts = restored.corrected(200.0, fresh.ad, fresh.rpm)
@@ -194,7 +194,7 @@ class CalibrationBackupTest {
                 val rebasedBackup = read(restarted.exportBackup())
                 assertEquals(sparseDraft.capture.samples.map { it.pedalWatts },
                     rebasedBackup.draft!!.capture.samples.map { it.measuredPedalWatts })
-                assertEquals(sparseDraft.capture.samples.size, rebasedBackup.draft.table!!.sampleCount)
+                assertEquals(sparseDraft.capture.samples.size, rebasedBackup.draft!!.table!!.sampleCount)
                 val reloaded = read(GrupettoCalibrationManager(isolated).exportBackup()).draft!!.table!!
                 rebased.gains.indices.forEach { assertEquals(rebased.gains[it], reloaded.gains[it], 1e-12) }
                 // A sparse reset remains usable and must not resurrect the previous edited fallback.
@@ -261,9 +261,9 @@ class CalibrationBackupTest {
                 assertEquals(replacement.saved!!.capture.samples.size, manager.state.value.savedCount)
                 val exported = read(manager.exportBackup())
                 assertEquals(replacement.draft!!.capture, exported.draft!!.capture)
-                assertEquals(replacement.saved.capture, exported.saved!!.capture)
+                assertEquals(replacement.saved!!.capture, exported.saved!!.capture)
                 assertFalse(isolated.getSharedPreferences("grupetto-power-calibration", Context.MODE_PRIVATE).getBoolean("active", true))
-                assertEquals(replacement.draft.capture, CalibrationBackupStore(directory).load().draft!!.capture)
+                assertEquals(replacement.draft!!.capture, CalibrationBackupStore(directory).load().draft!!.capture)
                 manager.record(true, null)
                 assertTrue(runCatching { manager.importBackup(original) }.isFailure)
                 manager.record(false, null)

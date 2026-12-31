@@ -23,8 +23,8 @@ class CalibrationPersistenceMigrationTest {
         assertEquals(original.capture.samples.map { it.measuredPedalWatts },
             restored.capture.samples.map { it.measuredPedalWatts })
         assertTrue(restored.canActivate)
-        assertEquals(100.0, restored.table.corrected(200.0, baseline[10].toDouble(), 80.0), 1e-10)
-        assertEquals(300.0, restored.table.corrected(200.0, baseline[12].toDouble(), 95.0), 1e-10)
+        assertEquals(100.0, restored.table!!.corrected(200.0, baseline[10].toDouble(), 80.0), 1e-10)
+        assertEquals(300.0, restored.table!!.corrected(200.0, baseline[12].toDouble(), 95.0), 1e-10)
         for (bad in listOf(.499, 1.501)) {
             val json = GrupettoCalibrationStore.encode(unified)
             json.getJSONObject("table").getJSONArray("gains").put(cells[0], ln(bad))
@@ -79,11 +79,11 @@ class CalibrationPersistenceMigrationTest {
         val restored = GrupettoCalibrationStore.decode(JSONObject(encoded.toString()))
         assertEquals(unified.capture, restored.capture)
         assertEquals(edited.gains, restored.table!!.gains)
-        assertEquals(edited.confidence, restored.table.confidence)
-        assertEquals(edited.manualCoverage, restored.table.manualCoverage)
-        assertEquals(edited.recordedThrough, restored.table.recordedThrough)
-        assertEquals(original.table.recordedCoverage, restored.table.recordedCoverage)
-        val editedAgain = CalibrationManualEdit.soften(restored.table, (0 until 496).toSet())
+        assertEquals(edited.confidence, restored.table!!.confidence)
+        assertEquals(edited.manualCoverage, restored.table!!.manualCoverage)
+        assertEquals(edited.recordedThrough, restored.table!!.recordedThrough)
+        assertEquals(original.table!!.recordedCoverage, restored.table!!.recordedCoverage)
+        val editedAgain = CalibrationManualEdit.soften(restored.table!!, (0 until 496).toSet())
         val updatedAgain = samplesForCalibrationTable(restored.capture.samples, editedAgain)
         updatedAgain.zip(samples).forEach { (updatedSample, recorded) ->
             assertEquals(recorded.pedalWatts, updatedSample.recordedPedalWatts!!, 0.0)
@@ -98,18 +98,18 @@ class CalibrationPersistenceMigrationTest {
         var smoothed = original.table!!
         repeat(7) { smoothed = CalibrationManualEdit.smooth(smoothed, (0 until 496).toSet()) }
         val edited = original.copy(table = smoothed)
-        val offsets = smoothed.gains.indices.map { smoothed.gains[it] - original.table.gains[it] }
+        val offsets = smoothed.gains.indices.map { smoothed.gains[it] - original.table!!.gains[it] }
         val beforeLoad = System.currentTimeMillis()
         val migrated = GrupettoCalibrationStore.decode(legacy(edited, offsets))
         assertEquals(smoothed.gains, migrated.table!!.gains)
-        assertEquals(smoothed.confidence, migrated.table.confidence)
-        assertEquals(smoothed.manualCoverage, migrated.table.manualCoverage)
-        assertEquals(496, migrated.table.cells)
-        assertEquals(smoothed.beforeRmse, migrated.table.beforeRmse, 0.0)
-        assertEquals(smoothed.afterRmse, migrated.table.afterRmse, 0.0)
-        assertEquals(smoothed.ready, migrated.table.ready)
-        assertTrue(migrated.table.recordedThrough >= beforeLoad)
-        assertTrue(migrated.table.recordedThrough >= samples.maxOf { it.capturedAt })
+        assertEquals(smoothed.confidence, migrated.table!!.confidence)
+        assertEquals(smoothed.manualCoverage, migrated.table!!.manualCoverage)
+        assertEquals(496, migrated.table!!.cells)
+        assertEquals(smoothed.beforeRmse, migrated.table!!.beforeRmse, 0.0)
+        assertEquals(smoothed.afterRmse, migrated.table!!.afterRmse, 0.0)
+        assertEquals(smoothed.ready, migrated.table!!.ready)
+        assertTrue(migrated.table!!.recordedThrough >= beforeLoad)
+        assertTrue(migrated.table!!.recordedThrough >= samples.maxOf { it.capturedAt })
         assertEquals(samples.size, migrated.capture.samples.size)
         migrated.capture.samples.zip(samples).forEach { (updated, recorded) ->
             assertEquals(legacyCorrected(smoothed, recorded), updated.pedalWatts, 0.0)
@@ -127,7 +127,7 @@ class CalibrationPersistenceMigrationTest {
             assertEquals(original.capture, restored.capture)
             assertEquals(original.table!!.gains, restored.table!!.gains)
             assertTrue(restored.capture.samples.all { it.recordedPedalWatts == null })
-            assertTrue(restored.table.recordedThrough >= samples.maxOf { it.capturedAt })
+            assertTrue(restored.table!!.recordedThrough >= samples.maxOf { it.capturedAt })
         }
     }
 
@@ -186,7 +186,7 @@ class CalibrationPersistenceMigrationTest {
         val unchanged = updateUnifiedCalibration(capture, prior)
         val restored = GrupettoCalibrationStore.decode(GrupettoCalibrationStore.encode(unchanged))
         assertEquals(prior.table!!.gains, restored.table!!.gains)
-        assertEquals(10L, restored.table.recordedThrough)
+        assertEquals(10L, restored.table!!.recordedThrough)
         assertEquals(capture.samples, restored.capture.samples)
 
         // A rejected future timestamp must not make a later valid arrival look already consumed.
@@ -194,10 +194,10 @@ class CalibrationPersistenceMigrationTest {
         val nextCapture = restored.capture.copy(samples = restored.capture.samples + next)
         val updated = updateUnifiedCalibration(nextCapture, restored)
         assertEquals(200.0, updated.table!!.corrected(next.nativeWatts, next.ad, next.rpm), 1e-8)
-        assertEquals(11L, updated.table.recordedThrough)
+        assertEquals(11L, updated.table!!.recordedThrough)
         val restarted = GrupettoCalibrationStore.decode(GrupettoCalibrationStore.encode(updated))
-        assertEquals(updated.table.gains, restarted.table!!.gains)
-        assertEquals(11L, restarted.table.recordedThrough)
+        assertEquals(updated.table!!.gains, restarted.table!!.gains)
+        assertEquals(11L, restarted.table!!.recordedThrough)
         assertEquals(nextCapture.samples, restarted.capture.samples)
     }
 
@@ -228,9 +228,9 @@ class CalibrationPersistenceMigrationTest {
         val migrated = store.load()
         assertFalse(store.resetOnLoad)
         val table = migrated.draft!!.table!!
-        assertEquals(original.capture, migrated.draft.capture)
+        assertEquals(original.capture, migrated.draft!!.capture)
         assertEquals(original.table!!.gains, table.gains)
-        assertEquals(original.table.recordedThrough, table.recordedThrough)
+        assertEquals(original.table!!.recordedThrough, table.recordedThrough)
         assertEquals(List(496) { 1 }, table.cellSampleCounts)
         assertEquals(496, table.cells)
         assertEquals(496, table.correctionPercent.count { it != null })
@@ -238,10 +238,10 @@ class CalibrationPersistenceMigrationTest {
             .getJSONObject("draft").getInt("schema"))
         assertEquals(migrated, CalibrationBackupStore(directory).load())
         val fresh = CalibrationSample(2000.0, 80.0, 200.0, 180.0, table.recordedThrough + 1)
-        val next = updateUnifiedCalibration(migrated.draft.capture.copy(samples = samples + fresh), migrated.draft)
+        val next = updateUnifiedCalibration(migrated.draft!!.capture.copy(samples = samples + fresh), migrated.draft)
         assertEquals(220.0, next.table!!.corrected(200.0, 2000.0, 80.0), 1e-8) // mean of 1.3 and .9
-        assertEquals(2, next.table.cellSampleCounts[167])
-        assertTrue(table.gains.indices.filter { it != 167 }.all { table.gains[it] == next.table.gains[it] })
+        assertEquals(2, next.table!!.cellSampleCounts[167])
+        assertTrue(table.gains.indices.filter { it != 167 }.all { table.gains[it] == next.table!!.gains[it] })
         val imported = CalibrationBackup.decode(CalibrationBackup(next, next).encode())
         store.save(imported)
         assertEquals(imported, CalibrationBackupStore(directory).load())
@@ -259,9 +259,9 @@ class CalibrationPersistenceMigrationTest {
         val fresh = CalibrationSample(2000.0, 80.0, 200.0, 180.0, 4000L)
         val next = updateUnifiedCalibration(restored.capture.copy(samples = samples + fresh), restored)
         assertEquals(216.0, next.table!!.corrected(200.0, 2000.0, 80.0), 1e-8)
-        assertEquals(10, next.table.cellSampleCounts[167])
+        assertEquals(10, next.table!!.cellSampleCounts[167])
         store.save(next)
-        assertEquals(next.table.cellSampleCounts, store.load()!!.table!!.cellSampleCounts)
+        assertEquals(next.table!!.cellSampleCounts, store.load()!!.table!!.cellSampleCounts)
     }
 
     @Test fun schemaThreeRejectsMalformedCountsAndCellBounds() {
@@ -303,11 +303,11 @@ class CalibrationPersistenceMigrationTest {
             .let { values -> List(values.length()) { values.getDouble(it) } }
         assertEquals(expectedGains, migrated.saved!!.table!!.gains)
         val observations = old.getJSONArray("samples")
-        migrated.saved.capture.samples.forEachIndexed { index, sample ->
+        migrated.saved!!.capture.samples.forEachIndexed { index, sample ->
             val recorded = observations.getJSONObject(index)
             assertEquals(recorded.getDouble("pedalWatts"), sample.measuredPedalWatts, 0.0)
             assertEquals(recorded.getLong("capturedAt"), sample.capturedAt)
-            assertEquals(legacyCorrected(migrated.saved.table!!, sample), sample.pedalWatts, 0.0)
+            assertEquals(legacyCorrected(migrated.saved!!.table!!, sample), sample.pedalWatts, 0.0)
         }
         val upgraded = JSONObject(File(directory, "grupetto-calibration.json").readText())
         assertEquals(3, upgraded.getInt("schema"))
@@ -328,7 +328,7 @@ class CalibrationPersistenceMigrationTest {
             .let { values -> List(values.length()) { values.getDouble(it) } }
         assertEquals(expectedGains, migrated.saved!!.table!!.gains)
         val observations = old.getJSONArray("samples")
-        migrated.saved.capture.samples.forEachIndexed { index, sample ->
+        migrated.saved!!.capture.samples.forEachIndexed { index, sample ->
             assertEquals(observations.getJSONObject(index).getDouble("pedalWatts"), sample.pedalWatts, 0.0)
             assertNull(sample.recordedPedalWatts)
         }
