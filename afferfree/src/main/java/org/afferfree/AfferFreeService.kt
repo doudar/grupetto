@@ -12,10 +12,8 @@ import android.os.Binder
 import android.os.Build
 import android.os.SystemClock
 import android.os.UserManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
-import com.spop.poverlay.util.isG700CrossTrainerModel
-import com.spop.poverlay.util.isG700OriginalBike
-import com.spop.poverlay.util.readPelotonPlatform
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -34,8 +32,25 @@ private fun UsbDevice.machine() = Machine.usb(vendorId, productId)
 private fun UsbManager.controller() = UsbPort.find(this) ?:
     deviceList.values.singleOrNull { it.machine() == Machine.BIKE }
 
+fun isG700CrossTrainerModel(model: String): Boolean =
+    model.contains("G700", ignoreCase = true) || model.startsWith("PLTN-ATR", ignoreCase = true)
+
+fun isG700OriginalBike(model: String, platform: String?): Boolean =
+    platform?.trim().equals("v1", ignoreCase = true) && isG700CrossTrainerModel(model)
+
+@JvmOverloads
+fun readPelotonPlatform(context: Context, onError: ((String, RuntimeException) -> Unit)? = null): String? =
+    Machine.readPlatform { key ->
+        try {
+            Settings.Global.getString(context.contentResolver, key)
+        } catch (e: RuntimeException) {
+            onError?.invoke(key, e)
+            null
+        }
+    }
+
 /** NONE means no recognized controller. A failed or ambiguous scan cannot rule out Titan. */
-internal fun attachedMachine(context: Context): Machine? = try {
+fun attachedMachine(context: Context): Machine? = try {
     context.usb()?.let { it.controller()?.machine() ?: Machine.NONE }
 } catch (_: SecurityException) {
     null
@@ -43,11 +58,11 @@ internal fun attachedMachine(context: Context): Machine? = try {
     null
 }
 
-internal fun isOriginalBike(model: String, platform: String? = null) =
+fun isOriginalBike(model: String, platform: String? = null) =
     Build.VERSION.SDK_INT >= 24 && (SensorDataLink.supports(model) || isG700OriginalBike(model, platform))
 
 /** A permitted FTDI adapter takes priority over the internal port. */
-internal fun usesInternalBikeSensor(context: Context): Boolean = try {
+fun usesInternalBikeSensor(context: Context): Boolean = try {
     val platform = readPelotonPlatform(context)
     (platform.isNullOrBlank() || Machine.platform(platform) == Machine.BIKE) &&
         isOriginalBike(Build.MODEL, platform) && context.usb()?.let { UsbPort.find(it) } == null
@@ -57,11 +72,11 @@ internal fun usesInternalBikeSensor(context: Context): Boolean = try {
     false
 }
 
-internal fun canProbeG700Bike(model: String, platform: String?, attached: Machine?) =
+fun canProbeG700Bike(model: String, platform: String?, attached: Machine?) =
     platform.isNullOrBlank() && attached == Machine.NONE && isG700CrossTrainerModel(model)
 
 /** Check again on reconnect, as a controller may have appeared since the initial scan. */
-internal fun canProbeSensorData(context: Context) = try {
+fun canProbeSensorData(context: Context) = try {
     Build.VERSION.SDK_INT >= 24 && SensorDataLink.available(context, true) &&
         canProbeG700Bike(Build.MODEL, readPelotonPlatform(context), attachedMachine(context))
 } catch (_: SecurityException) {
@@ -69,7 +84,7 @@ internal fun canProbeSensorData(context: Context) = try {
 }
 
 /** Use the reader's exact component and filter checks without binding or opening a port. */
-internal fun sensorDataAvailable(context: Context, probe: Boolean): Boolean? =
+fun sensorDataAvailable(context: Context, probe: Boolean): Boolean? =
     if (Build.VERSION.SDK_INT >= 24) SensorDataLink.available(context, probe) else null
 
 private class EquipmentSource(private val context: Context, private val machine: Machine, private val probe: Boolean) {
@@ -139,7 +154,7 @@ class AfferFreeService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
-    internal class LocalBinder(
+    class LocalBinder(
         scope: CoroutineScope,
         private val reader: AfferFreeReader,
         private val requestPermission: () -> Boolean,

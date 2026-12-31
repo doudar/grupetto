@@ -33,7 +33,8 @@ import java.util.concurrent.TimeoutException;
 
 /** One original Bike sensor session. Only the service I/O thread binds, polls and unbinds. */
 @androidx.annotation.RequiresApi(24)
-final class SensorDataLink implements ServiceConnection, AutoCloseable {
+@androidx.annotation.VisibleForTesting
+public final class SensorDataLink implements ServiceConnection, AutoCloseable {
     private static final String PACKAGE = "com.peloton.service.SensorData";
     private static final ComponentName SERVICE = new ComponentName(PACKAGE, "com.peloton.sensor.SensorService");
     private static final int READ_ONCE = 12, RESPONSE = 14;
@@ -48,7 +49,7 @@ final class SensorDataLink implements ServiceConnection, AutoCloseable {
     private Messenger remote;
     private volatile IOException failure;
 
-    SensorDataLink(Context context) { this.context = context; }
+    public SensorDataLink(Context context) { this.context = context; }
 
     // The same service package can ship on equipment that does not use the original Bike protocol.
     static boolean supports(String model) {

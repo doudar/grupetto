@@ -25,11 +25,11 @@ import org.afferfree.protocol.V1
 import org.afferfree.protocol.V1Session
 import org.afferfree.protocol.V1Status
 
-internal sealed interface EquipmentEvent
-internal data class Waiting(
+sealed interface EquipmentEvent
+data class Waiting(
     val reason: String, val needsPermission: Boolean = false, val failedSensorRounds: Int = 0,
 ) : EquipmentEvent
-internal data class Reading(
+data class Reading(
     val watts: Float = 0f, val rpm: Float = 0f, val resistance: Int = 0,
     val speedTenths: Int = 0, val inclineTenths: Int = 0,
     val source: String = AfferFree.USB,
@@ -43,10 +43,10 @@ internal data class Reading(
     val treadMetrics: TreadMetrics? = null,
 ) : EquipmentEvent
 
-internal class UsbPermissionRequired : IOException("USB access required")
+class UsbPermissionRequired : IOException("USB access required")
 
 /** A failed session closes its transport before the next identification attempt. */
-internal class AfferFreeReader @JvmOverloads constructor(
+class AfferFreeReader @JvmOverloads constructor(
     private val machine: Machine,
     private val sensorData: (() -> SensorDataLink?)? = null,
     private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,

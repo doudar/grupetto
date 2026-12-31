@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "PTON Overlay"
 include ':app'
+include ':afferfree'

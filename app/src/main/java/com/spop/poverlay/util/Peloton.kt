@@ -13,15 +13,14 @@ private const val PelotonBrand = "Peloton"
 val IsRunningOnPeloton by lazy { Build.BRAND == PelotonBrand }
 
 /** A G700 or PLTN-ATR tablet alone does not distinguish an original Bike from a Bike+. */
-internal fun isG700CrossTrainerModel(model: String): Boolean {
-    return model.contains("G700", ignoreCase = true) || model.startsWith("PLTN-ATR", ignoreCase = true)
-}
+internal fun isG700CrossTrainerModel(model: String): Boolean =
+    org.afferfree.isG700CrossTrainerModel(model)
 
 val IsG700CrossTrainer by lazy { isG700CrossTrainerModel(Build.MODEL) }
 
 /** Only an explicit V1 platform identifies an original Bike on a shared G700 tablet. */
 internal fun isG700OriginalBike(model: String, platform: String?): Boolean =
-    platform?.trim().equals("v1", ignoreCase = true) && isG700CrossTrainerModel(model)
+    org.afferfree.isG700OriginalBike(model, platform)
 
 /**
  * Check whether the device runs the "Topaz" tablet (`PLTN-TTR01` / `PLTN-TTR01-2`).
@@ -38,14 +37,8 @@ internal fun isTreadModel(model: String): Boolean {
 }
 
 /** The variant distinguishes FlatIron from its Titan parent on Affernet 3.x. */
-fun readPelotonPlatform(context: Context): String? = Machine.readPlatform { key ->
-    try {
-        Settings.Global.getString(context.contentResolver, key)
-    } catch (e: RuntimeException) {
-        Timber.w(e, "Unable to read %s", key)
-        null
-    }
-}
+fun readPelotonPlatform(context: Context): String? =
+    org.afferfree.readPelotonPlatform(context) { key, e -> Timber.w(e, "Unable to read %s", key) }
 
 /**
  * True only for the Tread (PRISM) platform.

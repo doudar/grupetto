@@ -1,6 +1,13 @@
 buildscript {
     ext {
         compose_version = '1.6.8'
+        compile_sdk = 34
+        min_sdk = 21
+        target_sdk = 34
+        coroutines_version = '1.7.3'
+        core_ktx_version = '1.13.1'
+        junit_version = '4.13.2'
+        mockk_version = '1.13.12'
     }
 }// Top-level build file where you can add configuration options common to all sub-projects/modules.
 plugins {

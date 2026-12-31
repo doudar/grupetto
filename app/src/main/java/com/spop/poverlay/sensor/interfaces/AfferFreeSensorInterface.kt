@@ -274,10 +274,12 @@ internal class AfferFreeSensorInterface(private val machine: Machine, private va
         if (!share) return
         publishFrame {
             val tread = sample.tread
-            if (sample.treadMetrics != null) {
-                Bundle().also(sample.treadMetrics::writeTo)
-            } else if (sample.aurora != null) {
-                Bundle().also(sample.aurora::writeTo)
+            val treadMetrics = sample.treadMetrics
+            val aurora = sample.aurora
+            if (treadMetrics != null) {
+                Bundle().also(treadMetrics::writeTo)
+            } else if (aurora != null) {
+                Bundle().also(aurora::writeTo)
             } else if (tread != null) {
                 treadFrame(AfferFree.USB, tread.speed, tread.incline, tread.targetSpeed, tread.targetIncline,
                     tread.maxSpeed, tread.maxIncline, tread.rpm, tread.key, tread.person,
