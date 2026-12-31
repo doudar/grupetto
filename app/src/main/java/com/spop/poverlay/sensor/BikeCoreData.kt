@@ -15,7 +15,7 @@ data class BikeCoreData(
 
 /**
  * Reads only the fields needed by the sensor interfaces, avoiding the ~40-field/14-string
- * allocation cost of [BikeData.readFromParcel]. Field order must match [BikeData.readFromParcel]
+ * allocation cost of [BikeData.CREATOR]. Field order must match [BikeData.CREATOR]
  * exactly since the parcel is a flat, positional wire format written by the remote bike service -
  * the unused load cell value is read to keep the parcel cursor aligned.
  */

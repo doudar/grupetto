@@ -1,62 +1,61 @@
 package com.spop.poverlay.sensor.interfaces
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlin.math.sin
-import kotlin.time.Duration
-import kotlin.time.ExperimentalTime
-import kotlin.time.Duration.Companion.milliseconds
 
 /**
- * Used to generate fake data on the emulator
- * Power pattern: Ramps up to 80W, holds for 10s, ramps down, pauses for 10s, repeats
- * This simulates interval training for testing auto-start/stop timer
+ * Synthetic [SensorInterface] emitting deterministic periodic telemetry for emulator and UI testing.
  */
-@OptIn(ExperimentalTime::class)
 class DummySensorInterface : SensorInterface {
-    override val power: Flow<Float>
-        get() = intervalPowerFlow()
-    override val cadence: Flow<Float>
-        get() = dummyValueFlow(150f)
-    override val resistance: Flow<Float>
-        get() = dummyValueFlow(100f)
-
-    private fun intervalPowerFlow() = flow {
-        while (true) {
-            // Ramp up: 0 to 80W over 2 seconds
-            for (i in 0..20) {
-                emit(i * 4f)  // 0, 4, 8, 12, ... 80
-                delay(100.milliseconds)
+    override val power: Flow<Float> = flow {
+        while (currentCoroutineContext().isActive) {
+            for (step in 0..RAMP_STEPS) {
+                emit(step * POWER_STEP_WATTS)
+                delay(SAMPLE_INTERVAL_MS)
             }
-            
-            // Hold at 80W for 10 seconds
-            for (i in 0..100) {
-                emit(80f)
-                delay(100.milliseconds)
+            repeat(HOLD_EMISSIONS) {
+                emit(PEAK_POWER_WATTS)
+                delay(SAMPLE_INTERVAL_MS)
             }
-            
-            // Ramp down: 80 to 0W over 2 seconds
-            for (i in 20 downTo 0) {
-                emit(i * 4f)  // 80, 76, 72, ... 0
-                delay(100.milliseconds)
+            for (step in RAMP_STEPS downTo 0) {
+                emit(step * POWER_STEP_WATTS)
+                delay(SAMPLE_INTERVAL_MS)
             }
-            
-            // Rest at 0W for 10 seconds
-            for (i in 0..100) {
+            repeat(HOLD_EMISSIONS) {
                 emit(0f)
-                delay(100.milliseconds)
+                delay(SAMPLE_INTERVAL_MS)
             }
         }
     }
 
-    private fun dummyValueFlow(magnitude : Float) = flow {
-        val sineValues = generateSequence(0..360 step 10) { it }.flatten().map {
-            (sin(Math.toRadians(it.toDouble())) + 1) * (magnitude / 2)
+    override val cadence: Flow<Float> = sinusoidalStream(MAX_CADENCE_RPM)
+
+    override val resistance: Flow<Float> = sinusoidalStream(MAX_RESISTANCE)
+
+    private fun sinusoidalStream(maxValue: Float): Flow<Float> = flow {
+        val halfAmplitude = maxValue / 2.0
+        var angleDegrees = 0
+        while (currentCoroutineContext().isActive) {
+            val radians = Math.toRadians(angleDegrees.toDouble())
+            emit(((sin(radians) + 1.0) * halfAmplitude).toFloat())
+            angleDegrees = (angleDegrees + PHASE_STEP_DEGREES) % FULL_CIRCLE_DEGREES
+            delay(SAMPLE_INTERVAL_MS)
         }
-        for(value in sineValues){
-                delay(100.milliseconds)
-            emit(value.toFloat())
-        }
+    }
+
+    private companion object {
+        const val SAMPLE_INTERVAL_MS = 100L
+        const val RAMP_STEPS = 20
+        const val POWER_STEP_WATTS = 4f
+        const val PEAK_POWER_WATTS = 80f
+        const val HOLD_EMISSIONS = 101
+        const val MAX_CADENCE_RPM = 150f
+        const val MAX_RESISTANCE = 100f
+        const val PHASE_STEP_DEGREES = 10
+        const val FULL_CIRCLE_DEGREES = 360
     }
 }

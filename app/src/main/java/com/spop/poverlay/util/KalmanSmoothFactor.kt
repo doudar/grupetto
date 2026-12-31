@@ -1,8 +1,7 @@
 package com.spop.poverlay.util
 
-/*
-Captures predefined values for Kalman filter implementation sensor noise
-Heavier smoothing values result in an output that reacts to changes slower
+/**
+ * Measurement-noise presets and custom values controlling [KalmanFilter] smoothing strength.
  */
 sealed class KalmanSmoothFactor(val noise: Float) {
     object Heavy : KalmanSmoothFactor(32f)
