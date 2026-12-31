@@ -73,6 +73,9 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val overlayItems by viewModel.overlayItems.collectAsStateWithLifecycle()
     val ble by viewModel.bleTxEnabled.collectAsStateWithLifecycle()
     val dircon by viewModel.dirConEnabled.collectAsStateWithLifecycle()
+    val bikeNameMode by viewModel.bikeNameMode.collectAsStateWithLifecycle()
+    val serialNumber by viewModel.serialNumber.collectAsStateWithLifecycle()
+    val broadcastName = remember(bikeNameMode, serialNumber) { viewModel.broadcastNameFor(bikeNameMode) }
     val dirconStatus by viewModel.dirConStatus.collectAsStateWithLifecycle()
     val appConnected by viewModel.appConnected.collectAsStateWithLifecycle(initialValue = false)
     val ant by viewModel.antPlusTxEnabled.collectAsStateWithLifecycle()
@@ -261,17 +264,35 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                     }
                                     "connections" -> {
                                         SettingSwitch("Bluetooth FTMS", ble, viewModel::onBleTxEnabledClicked)
-                                        ConnectionSummary("Bluetooth", if (viewModel.isPreview) "Preview" else if (ble) "On · Grupetto" else "Off", ble)
+                                        ConnectionSummary("Bluetooth", if (viewModel.isPreview) "Preview" else if (ble) "On · $broadcastName" else "Off", ble)
                                         SettingSwitch("Network / DirCon", dircon, viewModel::onDirConEnabledClicked)
                                         ConnectionSummary("Network", when {
                                             viewModel.isPreview -> "Preview"
                                             !dircon -> "Off"
-                                            dirconStatus == com.spop.poverlay.dircon.DirConStatus.Listening -> "On · DirCon"
+                                            dirconStatus == com.spop.poverlay.dircon.DirConStatus.Listening -> "On · $broadcastName"
                                             dirconStatus == com.spop.poverlay.dircon.DirConStatus.Starting -> "Starting…"
                                             dirconStatus == com.spop.poverlay.dircon.DirConStatus.Failed -> "Unavailable · check connection"
                                             else -> "Not running"
                                         }, dircon && dirconStatus == com.spop.poverlay.dircon.DirConStatus.Listening)
-                                        Text("Bluetooth name: Grupetto", fontSize = 14.sp, color = Color(0xFF9EAEC0))
+                                        Divider(Modifier.padding(vertical = 8.dp))
+                                        val modelIdPreview = remember(serialNumber, viewModel.emulatedModel) {
+                                            viewModel.broadcastNameFor(com.spop.poverlay.ble.BikeNameMode.ModelSerial)
+                                        }
+                                        SettingSwitch(
+                                            "Show model and ID in name",
+                                            bikeNameMode == com.spop.poverlay.ble.BikeNameMode.ModelSerial,
+                                            viewModel::onBikeNameModeClicked,
+                                        )
+                                        Text(
+                                            "Off: ${com.spop.poverlay.ble.BikeBroadcastName.LegacyName} · On: $modelIdPreview",
+                                            fontSize = 14.sp,
+                                            color = Color(0xFF9EAEC0),
+                                        )
+                                        Text(
+                                            "Helps tell bikes apart in homes with more than one Peloton. Applies to Bluetooth and Network. Apps paired to the old name will need to pair again.",
+                                            fontSize = 12.sp,
+                                            color = Color(0xFF9EAEC0),
+                                        )
                                         if (viewModel.antPlusSupported) {
                                             Divider(Modifier.padding(vertical = 8.dp))
                                             SettingSwitch(antLabel, ant, viewModel::onAntPlusTxEnabledClicked)
@@ -314,7 +335,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     }
                 } else {
                     BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, ant,
-                        viewModel.antPlusSupported, antLabel, timer, showShifters,
+                        viewModel.antPlusSupported, antLabel, broadcastName, timer, showShifters,
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
@@ -798,7 +819,7 @@ private fun ForegroundConsolePrompt(onRequest: () -> Unit) {
 @Composable
 private fun BasicSettings(
     modifier: Modifier, isTread: Boolean, bike: com.spop.poverlay.control.ControlState, appConnected: Boolean, overlayRunning: Boolean,
-    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, shifters: Boolean,
+    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, broadcastName: String, timer: Boolean, shifters: Boolean,
     backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?,
@@ -832,7 +853,7 @@ private fun BasicSettings(
                 when {
                     app != null -> "Over $app, in control"
                     connected -> "Receiving the ${if (isTread) "Tread" else "bike"}'s numbers"
-                    else -> "In your app, pick the trainer called Grupetto"
+                    else -> "In your app, pick the trainer called $broadcastName"
                 })
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

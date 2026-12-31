@@ -216,6 +216,85 @@ class BleServerTest {
     }
 
     @Test
+    fun `startup requests formatted fallback plus serial when ModelSerial mode is enabled off Peloton`() = withStartupAdapter { adapter ->
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every {
+            context.getSharedPreferences(
+                com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                Context.MODE_PRIVATE
+            )
+        } returns prefs
+        every {
+            prefs.getString(com.spop.poverlay.ConfigurationRepository.Preferences.BikeNameMode.key, null)
+        } returns BikeNameMode.ModelSerial.name
+        every {
+            prefs.getString(com.spop.poverlay.ConfigurationRepository.Preferences.SerialNumber.key, null)
+        } returns "1909"
+        every { adapter.name } returns "Grupetto"
+        every { adapter.setName("Grup 1909") } returns true
+
+        bleServer.start()
+
+        verifyOrder {
+            adapter.setName("Grup 1909")
+            bluetoothManager.openGattServer(context, any())
+        }
+    }
+
+    @Test
+    fun `refreshBroadcastName only restarts advertising when adapter rename is accepted`() {
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every {
+            context.getSharedPreferences(
+                com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                Context.MODE_PRIVATE
+            )
+        } returns prefs
+        every {
+            prefs.getString(com.spop.poverlay.ConfigurationRepository.Preferences.BikeNameMode.key, null)
+        } returns BikeNameMode.ModelSerial.name
+        every {
+            prefs.getString(com.spop.poverlay.ConfigurationRepository.Preferences.SerialNumber.key, null)
+        } returns "1909"
+
+        val adapter = mockk<BluetoothAdapter>(relaxed = true)
+        val advertiser = mockk<BluetoothLeAdvertiser>(relaxed = true)
+        val advCallback = mockk<android.bluetooth.le.AdvertiseCallback>(relaxed = true)
+        every { bluetoothManager.adapter } returns adapter
+        every { adapter.state } returns BluetoothAdapter.STATE_ON
+        every { adapter.name } returns "Grupetto"
+        every { adapter.setName("Grup 1909") } returns false
+
+        BleServer::class.java.getDeclaredField("isServerStarted").apply {
+            isAccessible = true; setBoolean(bleServer, true)
+        }
+        BleServer::class.java.getDeclaredField("advertiser").apply {
+            isAccessible = true; set(bleServer, advertiser)
+        }
+        BleServer::class.java.getDeclaredField("advertisingCallback").apply {
+            isAccessible = true; set(bleServer, advCallback)
+        }
+        BleServer::class.java.getDeclaredField("registeredServices").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as MutableList<BaseBleService>).add(mockk(relaxed = true))
+        }
+
+        try {
+            // Rejected rename must NOT disrupt live advertising.
+            bleServer.refreshBroadcastName()
+            verify(exactly = 0) { advertiser.stopAdvertising(any()) }
+
+            // Accepted rename stops advertising and arms the pending local-name restart.
+            every { adapter.setName("Grup 1909") } returns true
+            bleServer.refreshBroadcastName()
+            verify(exactly = 1) { advertiser.stopAdvertising(advCallback) }
+        } finally {
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
     fun `startup leaves an already correct adapter name alone`() = withStartupAdapter { adapter ->
         every { adapter.name } returns "Grupetto"
 

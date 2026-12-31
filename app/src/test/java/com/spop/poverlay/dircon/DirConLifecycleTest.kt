@@ -289,4 +289,20 @@ class DirConLifecycleTest {
             assertArrayEquals(payload,read(client).data)
         }
     }
+    @Test fun refreshMdnsAnnouncementReRegistersWithoutDroppingConnectedClients() {
+        val server = server()
+        // No-op when stopped.
+        server.refreshMdnsAnnouncement()
+        verify(exactly = 0) { anyConstructed<DirConMdnsAdvertiser>().start(any(),any(),any()) }
+
+        server.start()
+        connect(server).use { client ->
+            subscribe(client)
+            server.refreshMdnsAnnouncement()
+            verify(exactly = 2) { anyConstructed<DirConMdnsAdvertiser>().start(any(),any(),any()) }
+            // Existing TCP client stays connected and keeps receiving notifications.
+            server.notifyCharacteristicChanged(measurement,payload)
+            assertArrayEquals(payload,read(client).data)
+        }
+    }
 }

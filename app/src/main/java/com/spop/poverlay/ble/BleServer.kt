@@ -158,7 +158,7 @@ class BleServer(
     // Keep one transport owner across BLE-only/DirCon-only transitions. Notifications and
     // accepted clients must always refer to the same server, including after a failed bind.
     private val dirConDelegate: Lazy<DirConServer> = lazy {
-        DirConServer(context, dirConBridge, { serialNumber() })
+        DirConServer(context, dirConBridge, { serialNumber() }, serviceNameProvider = { broadcastName() })
     }
     private val dirConServer: DirConServer by dirConDelegate
     val dirConStatus get() = dirConServer.status
@@ -213,6 +213,7 @@ class BleServer(
     @Volatile private var bluetoothSuspended = false
     private var advertisingCallback: AdvertiseCallback? = null
     private var advertisingRestartJob: Job? = null
+    @Volatile private var pendingAdvertisingNameRestart = false
 
     private data class PendingNotification(
         val device: BluetoothDevice,
@@ -268,6 +269,15 @@ class BleServer(
             if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
                 val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                 handleBluetoothStateChange(state)
+            }
+        }
+    }
+
+    // Separate single-action receiver so IntentFilter(action) never requires addAction().
+    private val bluetoothLocalNameReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == BluetoothAdapter.ACTION_LOCAL_NAME_CHANGED) {
+                handleBluetoothLocalNameChanged()
             }
         }
     }
@@ -774,20 +784,8 @@ class BleServer(
         }
 
         // setIncludeDeviceName uses the shared adapter name, not our GATT model string.
-        // Request the original name before service registration starts advertising.
-        try {
-            if (bluetoothAdapter.name != "Grupetto") {
-                if (bluetoothAdapter.setName("Grupetto")) {
-                    Timber.d("Bluetooth adapter name change to Grupetto accepted")
-                } else {
-                    Timber.w("Bluetooth adapter rejected the Grupetto name; retaining its current name")
-                }
-            }
-        } catch (e: SecurityException) {
-            Timber.w(e, "Missing Bluetooth permission to set adapter name")
-        } catch (e: Exception) {
-            Timber.w(e, "Failed to set Bluetooth adapter name")
-        }
+        // Request the configured broadcast name before service registration starts advertising.
+        applyBroadcastAdapterName(bluetoothAdapter)
 
         if (!isBluetoothReady()) {
             publishTransportStatus(unavailable = true)
@@ -816,9 +814,13 @@ class BleServer(
             isServerStarted = true
             publishTransportStatus()
             
-            // Register Bluetooth state change receiver
+            // Register Bluetooth state & local-name change receivers
             val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
             context.registerReceiver(bluetoothStateReceiver, filter)
+            context.registerReceiver(
+                bluetoothLocalNameReceiver,
+                IntentFilter(BluetoothAdapter.ACTION_LOCAL_NAME_CHANGED),
+            )
             Timber.d("Registered Bluetooth state change receiver")
             
             // Register bond state receiver
@@ -902,6 +904,7 @@ class BleServer(
         clearNotificationState()
         advertisingRestartJob?.cancel()
         advertisingRestartJob = null
+        pendingAdvertisingNameRestart = false
 
         // Detach first so no callback or concurrent operation can use a server once teardown starts.
         val serverToClose = gattServer
@@ -925,6 +928,11 @@ class BleServer(
         } catch (e: IllegalArgumentException) {
             // Receiver was not registered, this is normal if stop() called without start()
             Timber.d("Bluetooth state receiver was not registered (normal if not started)")
+        }
+        try {
+            context.unregisterReceiver(bluetoothLocalNameReceiver)
+        } catch (e: IllegalArgumentException) {
+            Timber.d("Bluetooth local name receiver was not registered")
         }
         try {
             context.unregisterReceiver(bondStateReceiver)
@@ -1566,13 +1574,29 @@ class BleServer(
         }
     }
 
-    private fun scheduleAdvertisingRestart() {
+    @Synchronized
+    private fun handleBluetoothLocalNameChanged() {
+        if (!pendingAdvertisingNameRestart || !isServerStarted || !isBluetoothReady()) return
+        pendingAdvertisingNameRestart = false
+        advertisingRestartJob?.cancel()
+        advertisingRestartJob = null
+        if (registeredServices.isNotEmpty() && currentlyRegisteringService == null) {
+            startAdvertising()
+        }
+    }
+
+    private fun scheduleAdvertisingRestart() = scheduleAdvertisingRestartAfter(delayMs = 500L)
+
+    private fun scheduleAdvertisingRestartAfter(delayMs: Long) {
         advertisingRestartJob?.cancel()
         val generation = gattServerGeneration
         advertisingRestartJob = launch {
-            delay(500)
+            delay(delayMs)
             synchronized(this@BleServer) {
-                if (generation == gattServerGeneration) startAdvertising()
+                if (generation == gattServerGeneration) {
+                    pendingAdvertisingNameRestart = false
+                    startAdvertising()
+                }
             }
         }
     }
@@ -1952,6 +1976,85 @@ class BleServer(
         }
     }
 
+
+    /** Updates the BLE adapter name / scan response and DirCon mDNS name without dropping active clients. */
+    fun refreshBroadcastName() {
+        val adapterToRename = synchronized(this) {
+            if (isServerStarted && isBluetoothReady()) bluetoothManager.adapter else null
+        }
+        // Perform the cross-process setName IPC outside BleServer's monitor so GATT callbacks aren't blocked.
+        val renameRequested = adapterToRename != null && applyBroadcastAdapterName(adapterToRename)
+        val shouldRefreshDirCon = synchronized(this) {
+            if (renameRequested &&
+                isServerStarted &&
+                isBluetoothReady() &&
+                registeredServices.isNotEmpty() &&
+                currentlyRegisteringService == null
+            ) {
+                stopAdvertising()
+                pendingAdvertisingNameRestart = true
+                // ACTION_LOCAL_NAME_CHANGED triggers an immediate restart once the stack commits the name;
+                // keep a 1.5 s fallback timer in case the broadcast is delayed or suppressed.
+                scheduleAdvertisingRestartAfter(delayMs = 1_500L)
+            }
+            dirConDelegate.isInitialized() && dirConStatus.value == DirConStatus.Listening
+        }
+        // Refresh mDNS outside BleServer's monitor because DirConServer reads dirConBridge.services().
+        if (shouldRefreshDirCon) {
+            dirConServer.refreshMdnsAnnouncement()
+        }
+    }
+
+    private fun applyBroadcastAdapterName(bluetoothAdapter: BluetoothAdapter): Boolean {
+        val targetName = broadcastName()
+        return try {
+            if (bluetoothAdapter.name != targetName) {
+                if (bluetoothAdapter.setName(targetName)) {
+                    Timber.d("Bluetooth adapter name change to %s accepted", targetName)
+                    true
+                } else {
+                    Timber.w("Bluetooth adapter rejected the %s name; retaining its current name", targetName)
+                    false
+                }
+            } else {
+                false
+            }
+        } catch (e: SecurityException) {
+            Timber.w(e, "Missing Bluetooth permission to set adapter name")
+            false
+        } catch (e: Exception) {
+            Timber.w(e, "Failed to set Bluetooth adapter name")
+            false
+        }
+    }
+
+    private fun storedBikeNameMode(): BikeNameMode {
+        val prefs = context.getSharedPreferences(
+            com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+            Context.MODE_PRIVATE
+        )
+        return BikeNameMode.fromName(
+            prefs.getString(com.spop.poverlay.ConfigurationRepository.Preferences.BikeNameMode.key, null)
+        )
+    }
+
+    // Must remain lock-free (never @Synchronized): DirConMdnsAdvertiser calls this under DirConServer.lifecycleLock.
+    fun broadcastName(mode: BikeNameMode = storedBikeNameMode()): String {
+        // Short-circuit Legacy before touching lazy shortModelPrefix/serialNumber lookups.
+        if (mode == BikeNameMode.Legacy) return BikeBroadcastName.LegacyName
+        return BikeBroadcastName.format(mode, shortModelPrefix, serialNumber())
+    }
+
+    private val shortModelPrefix: String by lazy {
+        val platform = if (context is GrupettoApplication) context.platform
+            else com.spop.poverlay.util.readPelotonPlatform(context)
+        com.spop.poverlay.util.shortMachineName(
+            com.spop.poverlay.util.IsRunningOnPeloton,
+            android.os.Build.MODEL ?: "",
+            platform,
+            (context as? GrupettoApplication)?.directController
+        )
+    }
 
     /** Machine name for Device Information Model Number; see [com.spop.poverlay.util.machineModelNumber]. */
     val modelNumber: String by lazy {

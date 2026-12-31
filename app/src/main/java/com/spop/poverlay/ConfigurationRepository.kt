@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.spop.poverlay.ble.BikeNameMode
 import com.spop.poverlay.overlay.OverlayLocation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         BleTxEnabled("bleTxEnabled"),
         DirConEnabled("dirConEnabled"),
         BleFtmsDeviceName("bleFtmsDeviceName"),
+        BikeNameMode("bikeNameMode"),
         OverlayHorizontalOffset("overlayHorizontalOffset"),
         OverlayLocation("overlayLocation"),
         OverlaySideOffset("overlaySideOffset"),
@@ -62,6 +64,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private val mutableBleTxEnabled = MutableStateFlow(true)
     private val mutableDirConEnabled = MutableStateFlow(true)
     private val mutableBleFtmsDeviceName = MutableStateFlow("Grupetto FTMS")
+    private val mutableBikeNameMode = MutableStateFlow(BikeNameMode.Legacy)
     private val mutableAntPlusTxEnabled = MutableStateFlow(false)
     private val mutableAutoStartOnBoot = MutableStateFlow(false)
     private val mutableSerialNumber = MutableStateFlow("")
@@ -71,6 +74,7 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val bleTxEnabled = mutableBleTxEnabled
     val dirConEnabled = mutableDirConEnabled
     val bleFtmsDeviceName = mutableBleFtmsDeviceName
+    val bikeNameMode = mutableBikeNameMode.asStateFlow()
     val antPlusTxEnabled = mutableAntPlusTxEnabled
     val autoStartOnBoot = mutableAutoStartOnBoot
     val serialNumber = mutableSerialNumber
@@ -182,6 +186,13 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         }
     }
 
+    fun setBikeNameMode(mode: BikeNameMode) {
+        mutableBikeNameMode.value = mode
+        sharedPreferences.edit {
+            putString(Preferences.BikeNameMode.key, mode.name)
+        }
+    }
+
     fun setAntPlusTxEnabled(enabled: Boolean) {
         mutableAntPlusTxEnabled.value = enabled
         sharedPreferences.edit {
@@ -273,6 +284,10 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         mutableBleFtmsDeviceName.value =
             sharedPreferences
                 .getString(Preferences.BleFtmsDeviceName.key, "Grupetto FTMS") ?: "Grupetto FTMS"
+
+        mutableBikeNameMode.value = BikeNameMode.fromName(
+            sharedPreferences.getString(Preferences.BikeNameMode.key, null)
+        )
 
         mutableAntPlusTxEnabled.value =
             sharedPreferences

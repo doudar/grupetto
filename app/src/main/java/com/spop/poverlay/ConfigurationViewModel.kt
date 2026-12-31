@@ -12,6 +12,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
+import com.spop.poverlay.ble.BikeBroadcastName
+import com.spop.poverlay.ble.BikeNameMode
 import com.spop.poverlay.overlay.OverlayService
 import com.spop.poverlay.releases.Release
 import com.spop.poverlay.releases.ReleaseChecker
@@ -168,6 +170,37 @@ class ConfigurationViewModel(
 
     val bleFtmsDeviceName
         get() = configurationRepository.bleFtmsDeviceName
+
+    val bikeNameMode
+        get() = configurationRepository.bikeNameMode
+
+    val serialNumber
+        get() = configurationRepository.serialNumber
+
+    fun broadcastNameFor(mode: BikeNameMode): String {
+        if (mode == BikeNameMode.Legacy) return BikeBroadcastName.LegacyName
+        val emulated = emulatedModel
+        if (emulated != null) {
+            val prefix = when (emulated) {
+                com.spop.poverlay.sensor.interfaces.EmulatedModel.Bike -> "Bike"
+                com.spop.poverlay.sensor.interfaces.EmulatedModel.BikePlus -> "Bike+"
+                com.spop.poverlay.sensor.interfaces.EmulatedModel.CrossTrainer -> "Cross"
+                com.spop.poverlay.sensor.interfaces.EmulatedModel.Tread -> "Tread"
+            }
+            return BikeBroadcastName.format(mode, prefix, configurationRepository.serialNumber.value)
+        }
+        return bleServer.broadcastName(mode)
+    }
+
+    fun onBikeNameModeClicked(useModelAndId: Boolean) {
+        val mode = if (useModelAndId) BikeNameMode.ModelSerial else BikeNameMode.Legacy
+        configurationRepository.setBikeNameMode(mode)
+        if (isPreview) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { bleServer.refreshBroadcastName() }
+                .onFailure { Timber.w(it, "Failed to refresh broadcast name") }
+        }
+    }
 
     val antPlusTxEnabled
         get() = configurationRepository.antPlusTxEnabled
