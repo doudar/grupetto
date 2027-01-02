@@ -14,7 +14,9 @@ import androidx.core.content.ContextCompat
 import com.spop.poverlay.sensor.interfaces.SensorInterface
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
+import io.mockk.unmockkConstructor
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.mockk.verifyOrder
@@ -369,6 +371,149 @@ class BleServerTest {
             bleServer.refreshBroadcastName()
             verify(exactly = 0) { adapter.setName(any()) }
             verify(exactly = 0) { advertiser.stopAdvertising(any()) }
+        } finally {
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
+    fun `late local name change restarts advertising after fallback timer already cleared pending flag`() {
+        val adapter = mockk<BluetoothAdapter>(relaxed = true)
+        val advertiser = mockk<BluetoothLeAdvertiser>(relaxed = true)
+        val advCallback = mockk<android.bluetooth.le.AdvertiseCallback>(relaxed = true)
+        val gatt = mockk<BluetoothGattServer>(relaxed = true)
+        val service = mockk<BaseBleService>(relaxed = true)
+        val gattService = mockk<android.bluetooth.BluetoothGattService>(relaxed = true)
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every {
+            context.getSharedPreferences(
+                com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                Context.MODE_PRIVATE
+            )
+        } returns prefs
+        every {
+            prefs.getString(com.spop.poverlay.ConfigurationRepository.Preferences.SerialNumber.key, null)
+        } returns "1909"
+        every { service.service } returns gattService
+        every { gattService.uuid } returns FitnessMachineConstants.ServiceUUID
+        every { bluetoothManager.adapter } returns adapter
+        every { adapter.state } returns BluetoothAdapter.STATE_ON
+        every { adapter.name } returns "Bike+ 1909"
+
+        mockkConstructor(
+            android.bluetooth.le.AdvertiseSettings.Builder::class,
+            android.bluetooth.le.AdvertiseData.Builder::class,
+            android.os.ParcelUuid::class,
+        )
+        every { anyConstructed<android.os.ParcelUuid>().uuid } returns FitnessMachineConstants.ServiceUUID
+        every { anyConstructed<android.bluetooth.le.AdvertiseSettings.Builder>().setAdvertiseMode(any()) } answers {
+            self as android.bluetooth.le.AdvertiseSettings.Builder
+        }
+        every { anyConstructed<android.bluetooth.le.AdvertiseSettings.Builder>().setTxPowerLevel(any()) } answers {
+            self as android.bluetooth.le.AdvertiseSettings.Builder
+        }
+        every { anyConstructed<android.bluetooth.le.AdvertiseSettings.Builder>().setConnectable(any()) } answers {
+            self as android.bluetooth.le.AdvertiseSettings.Builder
+        }
+        every { anyConstructed<android.bluetooth.le.AdvertiseSettings.Builder>().build() } returns mockk()
+        every { anyConstructed<android.bluetooth.le.AdvertiseData.Builder>().addServiceUuid(any()) } answers {
+            self as android.bluetooth.le.AdvertiseData.Builder
+        }
+        every { anyConstructed<android.bluetooth.le.AdvertiseData.Builder>().setIncludeDeviceName(any()) } answers {
+            self as android.bluetooth.le.AdvertiseData.Builder
+        }
+        every { anyConstructed<android.bluetooth.le.AdvertiseData.Builder>().addManufacturerData(any(), any()) } answers {
+            self as android.bluetooth.le.AdvertiseData.Builder
+        }
+        every { anyConstructed<android.bluetooth.le.AdvertiseData.Builder>().build() } returns mockk()
+
+        BleServer::class.java.getDeclaredField("isServerStarted").apply {
+            isAccessible = true; setBoolean(bleServer, true)
+        }
+        BleServer::class.java.getDeclaredField("gattServer").apply {
+            isAccessible = true; set(bleServer, gatt)
+        }
+        BleServer::class.java.getDeclaredField("advertiser").apply {
+            isAccessible = true; set(bleServer, advertiser)
+        }
+        BleServer::class.java.getDeclaredField("advertisingCallback").apply {
+            isAccessible = true; set(bleServer, advCallback)
+        }
+        BleServer::class.java.getDeclaredField("advertisedAdapterName").apply {
+            isAccessible = true; set(bleServer, "Grupetto")
+        }
+        BleServer::class.java.getDeclaredField("desiredAdapterName").apply {
+            isAccessible = true; set(bleServer, "Bike+ 1909")
+        }
+        BleServer::class.java.getDeclaredField("pendingAdvertisingNameRestart").apply {
+            isAccessible = true; setBoolean(bleServer, false)
+        }
+        BleServer::class.java.getDeclaredField("registeredServices").apply {
+            isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (get(bleServer) as MutableList<BaseBleService>).add(service)
+        }
+
+        val handler = BleServer::class.java.getDeclaredMethod("handleBluetoothLocalNameChanged", String::class.java)
+        handler.isAccessible = true
+
+        try {
+            handler.invoke(bleServer, "Bike+ 1909")
+            verifyOrder {
+                advertiser.stopAdvertising(advCallback)
+                advertiser.startAdvertising(any(), any(), any(), any())
+            }
+            val recordedName = BleServer::class.java.getDeclaredField("advertisedAdapterName").apply {
+                isAccessible = true
+            }.get(bleServer)
+            assertEquals("Bike+ 1909", recordedName)
+        } finally {
+            unmockkConstructor(
+                android.bluetooth.le.AdvertiseSettings.Builder::class,
+                android.bluetooth.le.AdvertiseData.Builder::class,
+                android.os.ParcelUuid::class,
+            )
+            bleServer.coroutineContext.cancel()
+        }
+    }
+
+    @Test
+    fun `turning custom name off before pending rename commits re-applies Grupetto on stale name broadcast`() {
+        val prefs = mockk<android.content.SharedPreferences>(relaxed = true)
+        every {
+            context.getSharedPreferences(
+                com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+                Context.MODE_PRIVATE
+            )
+        } returns prefs
+        every {
+            prefs.getBoolean(com.spop.poverlay.ConfigurationRepository.Preferences.CustomBroadcastNameEnabled.key, false)
+        } returns false
+
+        val adapter = mockk<BluetoothAdapter>(relaxed = true)
+        every { bluetoothManager.adapter } returns adapter
+        every { adapter.state } returns BluetoothAdapter.STATE_ON
+        // Cached adapter.name still says "Grupetto" when the user turns custom naming back off.
+        every { adapter.name } returns "Grupetto"
+        every { adapter.setName("Grupetto") } returns true
+
+        BleServer::class.java.getDeclaredField("isServerStarted").apply {
+            isAccessible = true; setBoolean(bleServer, true)
+        }
+
+        val handler = BleServer::class.java.getDeclaredMethod("handleBluetoothLocalNameChanged", String::class.java)
+        handler.isAccessible = true
+
+        try {
+            // refreshBroadcastName skips setName() because cached name matches, but retains desiredAdapterName = "Grupetto".
+            bleServer.refreshBroadcastName()
+            verify(exactly = 0) { adapter.setName("Grupetto") }
+
+            // Now the earlier queued custom rename finally commits; adapter.name updates to "Bike+ 2".
+            every { adapter.name } returns "Bike+ 2"
+            handler.invoke(bleServer, "Bike+ 2")
+
+            verify(timeout = 2_000, exactly = 1) { adapter.setName("Grupetto") }
         } finally {
             bleServer.coroutineContext.cancel()
         }

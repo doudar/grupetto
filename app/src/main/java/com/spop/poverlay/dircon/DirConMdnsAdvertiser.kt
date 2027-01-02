@@ -40,6 +40,7 @@ class DirConMdnsAdvertiser(
     private val lock = Any()
     private var generation = 0L
     private var registrationListener: NsdManager.RegistrationListener? = null
+    private var unregisteringListener: NsdManager.RegistrationListener? = null
     private var activeRequest: RegistrationRequest? = null
     private var pendingRequest: RegistrationRequest? = null
     private var fallbackJob: Job? = null
@@ -52,9 +53,11 @@ class DirConMdnsAdvertiser(
         val instanceName = serviceNameProvider().trim().ifEmpty { DirConConstants.MdnsServiceName }
         val request: RegistrationRequest
         val previousListener: NsdManager.RegistrationListener?
+        val deferForUnregister: Boolean
         synchronized(lock) {
             val current = activeRequest
             if (registrationListener != null &&
+                unregisteringListener == null &&
                 pendingRequest == null &&
                 current != null &&
                 current.port == port &&
@@ -74,13 +77,25 @@ class DirConMdnsAdvertiser(
                 // name so older Android stacks don't collide and suffix the name with "(2)".
                 pendingRequest = request
                 registrationListener = null
+                unregisteringListener = previousListener
                 activeRequest = null
+                deferForUnregister = true
+                fallbackJob = scope.launch {
+                    delay(UnregisterFallbackDelayMs)
+                    flushPendingRegistration(token)
+                }
+            } else if (unregisteringListener != null) {
+                // An earlier rename is still unregistering; keep waiting so A -> B -> A does not
+                // register A while the previous A registration is still being removed.
+                pendingRequest = request
+                deferForUnregister = true
                 fallbackJob = scope.launch {
                     delay(UnregisterFallbackDelayMs)
                     flushPendingRegistration(token)
                 }
             } else {
                 pendingRequest = null
+                deferForUnregister = false
             }
         }
         if (previousListener != null) {
@@ -88,9 +103,12 @@ class DirConMdnsAdvertiser(
                 .onFailure { Timber.d(it, "DIRCON mDNS unregister skipped") }
                 .isSuccess
             if (!unregistered) {
+                synchronized(lock) {
+                    if (unregisteringListener === previousListener) unregisteringListener = null
+                }
                 flushPendingRegistration(request.generation)
             }
-        } else {
+        } else if (!deferForUnregister) {
             registerNow(request)
         }
     }
@@ -102,11 +120,20 @@ class DirConMdnsAdvertiser(
             fallbackJob = null
             pendingRequest = null
             activeRequest = null
-            registrationListener.also { registrationListener = null }
+            registrationListener.also {
+                registrationListener = null
+                if (it != null) unregisteringListener = it
+            }
         }
         listener?.let {
-            runCatching { nsdManager?.unregisterService(it) }
+            val unregistered = runCatching { nsdManager?.unregisterService(it) }
                 .onFailure { Timber.d(it, "DIRCON mDNS unregister skipped") }
+                .isSuccess
+            if (!unregistered) {
+                synchronized(lock) {
+                    if (unregisteringListener === it) unregisteringListener = null
+                }
+            }
         }
     }
 
@@ -115,6 +142,7 @@ class DirConMdnsAdvertiser(
             val pending = pendingRequest ?: return
             if (pending.generation != expectedGeneration) return
             pendingRequest = null
+            unregisteringListener = null
             fallbackJob?.cancel()
             fallbackJob = null
             pending
@@ -137,6 +165,13 @@ class DirConMdnsAdvertiser(
 
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(registeredServiceInfo: NsdServiceInfo) {
+                val isCurrent = synchronized(lock) { registrationListener === this }
+                if (!isCurrent) {
+                    Timber.d("Unregistering stale DIRCON mDNS service %s", registeredServiceInfo.serviceName)
+                    runCatching { manager.unregisterService(this) }
+                        .onFailure { Timber.d(it, "Stale DIRCON mDNS unregister skipped") }
+                    return
+                }
                 val registeredName = registeredServiceInfo.serviceName
                 if (registeredName != request.instanceName) {
                     Timber.w(
@@ -154,17 +189,13 @@ class DirConMdnsAdvertiser(
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 Timber.w("DIRCON mDNS registration failed: $errorCode (attempt ${request.attempt + 1})")
-                val retry = synchronized(lock) {
+                synchronized(lock) {
                     if (registrationListener === this) {
                         registrationListener = null
                         activeRequest = null
                     }
                     if (generation == request.generation && request.attempt < MaxRegistrationRetries) {
-                        request.copy(attempt = request.attempt + 1)
-                    } else null
-                }
-                if (retry != null) {
-                    synchronized(lock) {
+                        val retry = request.copy(attempt = request.attempt + 1)
                         fallbackJob?.cancel()
                         fallbackJob = scope.launch {
                             delay(RetryDelayMs)
@@ -178,6 +209,8 @@ class DirConMdnsAdvertiser(
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
                 Timber.i("DIRCON mDNS unregistered")
                 val pending = synchronized(lock) {
+                    if (unregisteringListener !== this) return@synchronized null
+                    unregisteringListener = null
                     pendingRequest?.takeIf { it.generation == generation }?.also {
                         pendingRequest = null
                         fallbackJob?.cancel()
@@ -192,6 +225,8 @@ class DirConMdnsAdvertiser(
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 Timber.w("DIRCON mDNS unregistration failed: $errorCode")
                 val pending = synchronized(lock) {
+                    if (unregisteringListener !== this) return@synchronized null
+                    unregisteringListener = null
                     pendingRequest?.takeIf { it.generation == generation }?.also {
                         pendingRequest = null
                         fallbackJob?.cancel()
