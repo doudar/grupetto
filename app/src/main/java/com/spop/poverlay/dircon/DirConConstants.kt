@@ -3,7 +3,7 @@ package com.spop.poverlay.dircon
 object DirConConstants {
     const val TcpPort = 8081
     const val MdnsServiceType = "_wahoo-fitness-tnp._tcp."
-    const val MdnsServiceName = "Grupetto"
+    const val MdnsServiceName = com.spop.poverlay.ble.BikeBroadcastName.DefaultName
 
     const val HeaderLength = 6
     const val ProtocolVersion = 1

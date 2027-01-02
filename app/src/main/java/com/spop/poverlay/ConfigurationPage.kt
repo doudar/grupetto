@@ -10,9 +10,12 @@ import androidx.compose.foundation.verticalScroll
 import com.spop.poverlay.releases.AboutUpdates
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import com.spop.poverlay.ble.BikeBroadcastName
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
@@ -73,6 +76,11 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
     val overlayItems by viewModel.overlayItems.collectAsStateWithLifecycle()
     val ble by viewModel.bleTxEnabled.collectAsStateWithLifecycle()
     val dircon by viewModel.dirConEnabled.collectAsStateWithLifecycle()
+    val customNameEnabled by viewModel.customBroadcastNameEnabled.collectAsStateWithLifecycle()
+    val customName by viewModel.customBroadcastName.collectAsStateWithLifecycle()
+    val broadcastName = remember(customNameEnabled, customName) {
+        viewModel.broadcastNameFor(customNameEnabled, customName)
+    }
     val dirconStatus by viewModel.dirConStatus.collectAsStateWithLifecycle()
     val appConnected by viewModel.appConnected.collectAsStateWithLifecycle(initialValue = false)
     val ant by viewModel.antPlusTxEnabled.collectAsStateWithLifecycle()
@@ -261,17 +269,23 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                                     }
                                     "connections" -> {
                                         SettingSwitch("Bluetooth FTMS", ble, viewModel::onBleTxEnabledClicked)
-                                        ConnectionSummary("Bluetooth", if (viewModel.isPreview) "Preview" else if (ble) "On · Grupetto" else "Off", ble)
+                                        ConnectionSummary("Bluetooth", if (viewModel.isPreview) "Preview" else if (ble) "On · $broadcastName" else "Off", ble)
                                         SettingSwitch("Network / DirCon", dircon, viewModel::onDirConEnabledClicked)
                                         ConnectionSummary("Network", when {
                                             viewModel.isPreview -> "Preview"
                                             !dircon -> "Off"
-                                            dirconStatus == com.spop.poverlay.dircon.DirConStatus.Listening -> "On · DirCon"
+                                            dirconStatus == com.spop.poverlay.dircon.DirConStatus.Listening -> "On · $broadcastName"
                                             dirconStatus == com.spop.poverlay.dircon.DirConStatus.Starting -> "Starting…"
                                             dirconStatus == com.spop.poverlay.dircon.DirConStatus.Failed -> "Unavailable · check connection"
                                             else -> "Not running"
                                         }, dircon && dirconStatus == com.spop.poverlay.dircon.DirConStatus.Listening)
-                                        Text("Bluetooth name: Grupetto", fontSize = 14.sp, color = Color(0xFF9EAEC0))
+                                        Divider(Modifier.padding(vertical = 8.dp))
+                                        BroadcastNameSettings(
+                                            enabled = customNameEnabled,
+                                            savedCustomName = customName,
+                                            onEnabledChanged = viewModel::onCustomBroadcastNameEnabledClicked,
+                                            onSaveCustomName = viewModel::onCustomBroadcastNameSaved,
+                                        )
                                         if (viewModel.antPlusSupported) {
                                             Divider(Modifier.padding(vertical = 8.dp))
                                             SettingSwitch(antLabel, ant, viewModel::onAntPlusTxEnabledClicked)
@@ -314,7 +328,7 @@ fun ConfigurationPage(viewModel: ConfigurationViewModel) {
                     }
                 } else {
                     BasicSettings(Modifier.weight(2f), viewModel.isTread, bike, appConnected, running, ble, dircon, ant,
-                        viewModel.antPlusSupported, antLabel, timer, showShifters,
+                        viewModel.antPlusSupported, antLabel, broadcastName, timer, showShifters,
                         background,
                         overlayItems, OverlayItem.forDevice(viewModel.isTread, viewModel.calibrationSupported),
                         hr?.let { it.name ?: it.address }, bpm, meter?.let { it.name ?: it.address }, externalWatts?.watts,
@@ -611,6 +625,154 @@ private fun PowerZoneSettings(viewModel: ConfigurationViewModel) {
 }
 
 @Composable
+private fun BroadcastNameSettings(
+    enabled: Boolean,
+    savedCustomName: String,
+    onEnabledChanged: (Boolean) -> Unit,
+    onSaveCustomName: (String) -> Unit,
+) {
+    var showEditor by rememberSaveable { mutableStateOf(false) }
+
+    SettingSwitch(
+        label = "Custom broadcast name",
+        checked = enabled,
+        onChange = { checked ->
+            onEnabledChanged(checked)
+            if (checked && savedCustomName.isEmpty()) {
+                showEditor = true
+            }
+        },
+    )
+    if (!enabled) {
+        Text(
+            "Broadcasting as ${BikeBroadcastName.DefaultName}. Turn on to set a custom name (up to ${BikeBroadcastName.MaxLength} characters) for Bluetooth and Network.",
+            fontSize = 12.sp,
+            color = Color(0xFF9EAEC0),
+        )
+        return
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (savedCustomName.isEmpty()) "Not set · still broadcasting as ${BikeBroadcastName.DefaultName}"
+            else "Custom name: $savedCustomName",
+            modifier = Modifier.weight(1f),
+            fontSize = 14.sp,
+            color = if (savedCustomName.isEmpty()) Color(0xFFFBBF24) else Color(0xFFE8EEF5),
+            fontWeight = if (savedCustomName.isEmpty()) FontWeight.Normal else FontWeight.Medium,
+        )
+        OutlinedButton(
+            onClick = { showEditor = true },
+            modifier = Modifier.heightIn(min = 44.dp),
+        ) {
+            Text(if (savedCustomName.isEmpty()) "Set name" else "Edit")
+        }
+    }
+    Text(
+        "Max ${BikeBroadcastName.MaxLength} ASCII characters (A-Z, 0-9, space, - _ +). Updates this tablet's Bluetooth and Network name; apps or watches paired to the old name will need to pair again.",
+        fontSize = 12.sp,
+        color = Color(0xFF9EAEC0),
+    )
+
+    if (showEditor) {
+        CustomBroadcastNameDialog(
+            initialName = savedCustomName,
+            onDismiss = { showEditor = false },
+            onSave = { name ->
+                onSaveCustomName(name)
+                showEditor = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun CustomBroadcastNameDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var draft by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    val validationError = BikeBroadcastName.validateInput(draft)
+    val normalizedDraft = BikeBroadcastName.normalize(draft)
+    val effectiveLength = BikeBroadcastName.effectiveLength(draft)
+    val showError = draft.isNotEmpty() && validationError != null
+    val canSave = validationError == null && normalizedDraft.isNotEmpty()
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        // Anchor at the top of the screen so the Peloton on-screen keyboard never hides the input.
+        val dialogWindow = (LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        androidx.compose.runtime.SideEffect {
+            dialogWindow?.setGravity(android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
+        }
+        Surface(
+            modifier = Modifier
+                .padding(top = 24.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth(0.92f)
+                .greyscale(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            color = Color(0xFF1B2430),
+            contentColor = Color(0xFFE8EEF5),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Custom broadcast name", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = { Text("Name ($effectiveLength/${BikeBroadcastName.MaxLength})") },
+                        placeholder = { Text("e.g. Bike 1") },
+                        singleLine = true,
+                        isError = showError,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            autoCorrect = false,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { if (canSave) onSave(draft) }),
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Button(onClick = { onSave(draft) }, enabled = canSave) { Text("Save") }
+                }
+                Text(
+                    when {
+                        showError -> when (validationError) {
+                            BikeBroadcastName.ValidationError.InvalidCharacters ->
+                                "Use only letters (A-Z), numbers (0-9), spaces, -, _, or +."
+                            BikeBroadcastName.ValidationError.InvalidLeadingChar ->
+                                "Start with a letter or number."
+                            BikeBroadcastName.ValidationError.TooLong ->
+                                "Max ${BikeBroadcastName.MaxLength} characters to stay within BLE limits."
+                            BikeBroadcastName.ValidationError.Empty, null ->
+                                "Enter a name to replace ${BikeBroadcastName.DefaultName}."
+                        }
+                        else ->
+                            "Letters (A-Z), numbers (0-9), space, - _ + (max ${BikeBroadcastName.MaxLength} ASCII chars)."
+                    },
+                    fontSize = 13.sp,
+                    color = if (showError) MaterialTheme.colors.error else Color(0xFF9EAEC0),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun PowerMeterDialog(viewModel: ConfigurationViewModel, onDismiss: () -> Unit) {
     val connected by viewModel.powerMeterDevice.collectAsStateWithLifecycle()
     val reading by viewModel.powerMeterReading.collectAsStateWithLifecycle()
@@ -798,7 +960,7 @@ private fun ForegroundConsolePrompt(onRequest: () -> Unit) {
 @Composable
 private fun BasicSettings(
     modifier: Modifier, isTread: Boolean, bike: com.spop.poverlay.control.ControlState, appConnected: Boolean, overlayRunning: Boolean,
-    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, timer: Boolean, shifters: Boolean,
+    ble: Boolean, dircon: Boolean, ant: Boolean, antSupported: Boolean, antLabel: String, broadcastName: String, timer: Boolean, shifters: Boolean,
     backgroundLocation: Boolean,
     overlayItems: Set<OverlayItem>, itemsForDevice: List<OverlayItem>,
     heartRateMonitor: String?, bpm: Int?, powerMeter: String?, meterWatts: Int?,
@@ -832,7 +994,7 @@ private fun BasicSettings(
                 when {
                     app != null -> "Over $app, in control"
                     connected -> "Receiving the ${if (isTread) "Tread" else "bike"}'s numbers"
-                    else -> "In your app, pick the trainer called Grupetto"
+                    else -> "In your app, pick the trainer called $broadcastName"
                 })
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

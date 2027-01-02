@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
+import com.spop.poverlay.ble.BikeBroadcastName
 import com.spop.poverlay.overlay.OverlayService
 import com.spop.poverlay.releases.Release
 import com.spop.poverlay.releases.ReleaseChecker
@@ -168,6 +169,36 @@ class ConfigurationViewModel(
 
     val bleFtmsDeviceName
         get() = configurationRepository.bleFtmsDeviceName
+
+    val customBroadcastNameEnabled
+        get() = configurationRepository.customBroadcastNameEnabled
+
+    val customBroadcastName
+        get() = configurationRepository.customBroadcastName
+
+    fun broadcastNameFor(enabled: Boolean, customName: String): String =
+        BikeBroadcastName.resolve(enabled, customName)
+
+    fun onCustomBroadcastNameEnabledClicked(enabled: Boolean) {
+        configurationRepository.setCustomBroadcastNameEnabled(enabled)
+        refreshBroadcastNameAsync()
+    }
+
+    fun onCustomBroadcastNameSaved(rawName: String) {
+        if (BikeBroadcastName.validateInput(rawName) != null) return
+        val normalized = BikeBroadcastName.normalize(rawName)
+        if (!BikeBroadcastName.isValid(normalized)) return
+        configurationRepository.setCustomBroadcastName(normalized)
+        refreshBroadcastNameAsync()
+    }
+
+    private fun refreshBroadcastNameAsync() {
+        if (isPreview) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { bleServer.refreshBroadcastName() }
+                .onFailure { Timber.w(it, "Failed to refresh broadcast name") }
+        }
+    }
 
     val antPlusTxEnabled
         get() = configurationRepository.antPlusTxEnabled

@@ -28,11 +28,12 @@ class DirConServer(
     context: Context,
     private val bridge: DirConGattBridge,
     private val serialNumberProvider: () -> String,
-    private val port: Int = DirConConstants.TcpPort
+    private val port: Int = DirConConstants.TcpPort,
+    private val serviceNameProvider: () -> String = { DirConConstants.MdnsServiceName },
 ) : CoroutineScope {
     override val coroutineContext = SupervisorJob() + Dispatchers.IO
 
-    private val mdnsAdvertiser = DirConMdnsAdvertiser(context.applicationContext)
+    private val mdnsAdvertiser = DirConMdnsAdvertiser(context.applicationContext, serviceNameProvider)
     private val clients = Collections.synchronizedSet(mutableSetOf<ClientSession>())
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -119,6 +120,25 @@ class DirConServer(
         synchronized(clients) {
             clients.toList().also { clients.clear(); publishClientCount() }
         }
+
+    /** Re-advertises the mDNS service name on the active listening port without dropping TCP clients. */
+    fun refreshMdnsAnnouncement() {
+        // Read bridge state before taking lifecycleLock: the bridge may hold BleServer's monitor.
+        val serviceUuids = bridge.services()
+            .map { it.uuid.toShortUuidString() }
+            .toDirConMdnsServiceUuidList()
+        val serial = serialNumberProvider()
+        synchronized(lifecycleLock) {
+            val socket = serverSocket ?: return
+            if (!requested || mutableStatus.value != DirConStatus.Listening) return
+            try {
+                mdnsAdvertiser.start(socket.localPort, serviceUuids, serial)
+            } catch (error: RuntimeException) {
+                mdnsAdvertiser.stop()
+                Timber.w(error, "DIRCON mDNS refresh failed, TCP remains available")
+            }
+        }
+    }
 
     fun stop() {
         val abandoned = synchronized(lifecycleLock) {

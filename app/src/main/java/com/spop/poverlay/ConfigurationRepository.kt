@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.spop.poverlay.ble.BikeBroadcastName
 import com.spop.poverlay.overlay.OverlayLocation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         BleTxEnabled("bleTxEnabled"),
         DirConEnabled("dirConEnabled"),
         BleFtmsDeviceName("bleFtmsDeviceName"),
+        CustomBroadcastNameEnabled("bleCustomNameEnabled"),
+        CustomBroadcastName("bleCustomName"),
         OverlayHorizontalOffset("overlayHorizontalOffset"),
         OverlayLocation("overlayLocation"),
         OverlaySideOffset("overlaySideOffset"),
@@ -62,6 +65,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     private val mutableBleTxEnabled = MutableStateFlow(true)
     private val mutableDirConEnabled = MutableStateFlow(true)
     private val mutableBleFtmsDeviceName = MutableStateFlow("Grupetto FTMS")
+    private val mutableCustomBroadcastNameEnabled = MutableStateFlow(false)
+    private val mutableCustomBroadcastName = MutableStateFlow("")
     private val mutableAntPlusTxEnabled = MutableStateFlow(false)
     private val mutableAutoStartOnBoot = MutableStateFlow(false)
     private val mutableSerialNumber = MutableStateFlow("")
@@ -71,6 +76,8 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
     val bleTxEnabled = mutableBleTxEnabled
     val dirConEnabled = mutableDirConEnabled
     val bleFtmsDeviceName = mutableBleFtmsDeviceName
+    val customBroadcastNameEnabled = mutableCustomBroadcastNameEnabled.asStateFlow()
+    val customBroadcastName = mutableCustomBroadcastName.asStateFlow()
     val antPlusTxEnabled = mutableAntPlusTxEnabled
     val autoStartOnBoot = mutableAutoStartOnBoot
     val serialNumber = mutableSerialNumber
@@ -182,6 +189,21 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         }
     }
 
+    fun setCustomBroadcastNameEnabled(enabled: Boolean) {
+        mutableCustomBroadcastNameEnabled.value = enabled
+        sharedPreferences.edit {
+            putBoolean(Preferences.CustomBroadcastNameEnabled.key, enabled)
+        }
+    }
+
+    fun setCustomBroadcastName(name: String) {
+        val sanitized = BikeBroadcastName.normalize(name).takeIf { BikeBroadcastName.isValid(it) }.orEmpty()
+        mutableCustomBroadcastName.value = sanitized
+        sharedPreferences.edit {
+            putString(Preferences.CustomBroadcastName.key, sanitized)
+        }
+    }
+
     fun setAntPlusTxEnabled(enabled: Boolean) {
         mutableAntPlusTxEnabled.value = enabled
         sharedPreferences.edit {
@@ -273,6 +295,13 @@ class ConfigurationRepository(context: Context, lifecycleOwner: LifecycleOwner, 
         mutableBleFtmsDeviceName.value =
             sharedPreferences
                 .getString(Preferences.BleFtmsDeviceName.key, "Grupetto FTMS") ?: "Grupetto FTMS"
+
+        mutableCustomBroadcastNameEnabled.value =
+            sharedPreferences.getBoolean(Preferences.CustomBroadcastNameEnabled.key, false)
+
+        val storedCustomName = sharedPreferences.getString(Preferences.CustomBroadcastName.key, null).orEmpty()
+        mutableCustomBroadcastName.value =
+            BikeBroadcastName.normalize(storedCustomName).takeIf { BikeBroadcastName.isValid(it) }.orEmpty()
 
         mutableAntPlusTxEnabled.value =
             sharedPreferences
