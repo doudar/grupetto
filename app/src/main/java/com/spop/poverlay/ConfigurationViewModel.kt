@@ -13,7 +13,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.spop.poverlay.ble.BikeBroadcastName
-import com.spop.poverlay.ble.BikeNameMode
 import com.spop.poverlay.overlay.OverlayService
 import com.spop.poverlay.releases.Release
 import com.spop.poverlay.releases.ReleaseChecker
@@ -171,30 +170,29 @@ class ConfigurationViewModel(
     val bleFtmsDeviceName
         get() = configurationRepository.bleFtmsDeviceName
 
-    val bikeNameMode
-        get() = configurationRepository.bikeNameMode
+    val customBroadcastNameEnabled
+        get() = configurationRepository.customBroadcastNameEnabled
 
-    val serialNumber
-        get() = configurationRepository.serialNumber
+    val customBroadcastName
+        get() = configurationRepository.customBroadcastName
 
-    fun broadcastNameFor(mode: BikeNameMode): String {
-        if (mode == BikeNameMode.Legacy) return BikeBroadcastName.LegacyName
-        val emulated = emulatedModel
-        if (emulated != null) {
-            val prefix = when (emulated) {
-                com.spop.poverlay.sensor.interfaces.EmulatedModel.Bike -> "Bike"
-                com.spop.poverlay.sensor.interfaces.EmulatedModel.BikePlus -> "Bike+"
-                com.spop.poverlay.sensor.interfaces.EmulatedModel.CrossTrainer -> "Cross"
-                com.spop.poverlay.sensor.interfaces.EmulatedModel.Tread -> "Tread"
-            }
-            return BikeBroadcastName.format(mode, prefix, configurationRepository.serialNumber.value)
-        }
-        return bleServer.broadcastName(mode)
+    fun broadcastNameFor(enabled: Boolean, customName: String): String =
+        BikeBroadcastName.resolve(enabled, customName)
+
+    fun onCustomBroadcastNameEnabledClicked(enabled: Boolean) {
+        configurationRepository.setCustomBroadcastNameEnabled(enabled)
+        refreshBroadcastNameAsync()
     }
 
-    fun onBikeNameModeClicked(useModelAndId: Boolean) {
-        val mode = if (useModelAndId) BikeNameMode.ModelSerial else BikeNameMode.Legacy
-        configurationRepository.setBikeNameMode(mode)
+    fun onCustomBroadcastNameSaved(rawName: String) {
+        if (BikeBroadcastName.validateInput(rawName) != null) return
+        val normalized = BikeBroadcastName.normalize(rawName)
+        if (!BikeBroadcastName.isValid(normalized)) return
+        configurationRepository.setCustomBroadcastName(normalized)
+        refreshBroadcastNameAsync()
+    }
+
+    private fun refreshBroadcastNameAsync() {
         if (isPreview) return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { bleServer.refreshBroadcastName() }

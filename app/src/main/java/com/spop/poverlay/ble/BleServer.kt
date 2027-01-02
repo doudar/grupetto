@@ -214,6 +214,9 @@ class BleServer(
     private var advertisingCallback: AdvertiseCallback? = null
     private var advertisingRestartJob: Job? = null
     @Volatile private var pendingAdvertisingNameRestart = false
+    @Volatile private var advertiseDataTooLargeFallbackAttempted = false
+    // Serializes refreshBroadcastName() without blocking BleServer's GATT monitor during IPC.
+    private val broadcastNameRefreshLock = Any()
 
     private data class PendingNotification(
         val device: BluetoothDevice,
@@ -905,6 +908,7 @@ class BleServer(
         advertisingRestartJob?.cancel()
         advertisingRestartJob = null
         pendingAdvertisingNameRestart = false
+        advertiseDataTooLargeFallbackAttempted = false
 
         // Detach first so no callback or concurrent operation can use a server once teardown starts.
         val serverToClose = gattServer
@@ -1360,6 +1364,9 @@ class BleServer(
                 Timber.e("Cannot restart: Bluetooth not available")
                 return
             }
+
+            // Re-apply the configured broadcast name when Bluetooth turns back on.
+            applyBroadcastAdapterName(bluetoothAdapter)
             
             advertiser = bluetoothAdapter.bluetoothLeAdvertiser
             if (advertiser == null) {
@@ -1422,7 +1429,7 @@ class BleServer(
             val manufacturerId = 0xFFFF // 16-bit Company Identifier (testing)
             val sn = serialNumber()
             // Keep payload concise to fit scan response size constraints
-            val manufacturerData = "GRUP-$sn".toByteArray(Charsets.UTF_8)
+            val manufacturerData = manufacturerPayload(sn)
             scanResponseBuilder.addManufacturerData(manufacturerId, manufacturerData)
             logBleDebug("BLE scan response manufacturerId=0x${manufacturerId.toString(16)} data=${String(manufacturerData)}")
 
@@ -1479,12 +1486,14 @@ class BleServer(
                         isAdvertising = true
                         lastAdvertisingStartTime = System.currentTimeMillis()
                         lastAdvertisingFailureCode = null
+                        advertiseDataTooLargeFallbackAttempted = false
                         publishTransportStatus()
                         logBleDebug("BLE advertising started")
                     }
                 }
 
                 override fun onStartFailure(errorCode: Int) {
+                    var shouldFallbackToDefaultName = false
                     synchronized(this@BleServer) {
                         if (advertisingCallback !== this || generation != gattServerGeneration ||
                             !isServerStarted || !isBluetoothReady()) return
@@ -1504,8 +1513,17 @@ class BleServer(
                             advertisingCallback = this
                             isAdvertising = true
                             lastAdvertisingFailureCode = null
+                        } else if (
+                            errorCode == AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE &&
+                            !advertiseDataTooLargeFallbackAttempted
+                        ) {
+                            advertiseDataTooLargeFallbackAttempted = true
+                            shouldFallbackToDefaultName = true
                         }
                         publishTransportStatus()
+                    }
+                    if (shouldFallbackToDefaultName) {
+                        launch { fallbackToDefaultAdapterName(generation) }
                     }
                 }
             }
@@ -1979,34 +1997,60 @@ class BleServer(
 
     /** Updates the BLE adapter name / scan response and DirCon mDNS name without dropping active clients. */
     fun refreshBroadcastName() {
-        val adapterToRename = synchronized(this) {
-            if (isServerStarted && isBluetoothReady()) bluetoothManager.adapter else null
-        }
-        // Perform the cross-process setName IPC outside BleServer's monitor so GATT callbacks aren't blocked.
-        val renameRequested = adapterToRename != null && applyBroadcastAdapterName(adapterToRename)
-        val shouldRefreshDirCon = synchronized(this) {
-            if (renameRequested &&
-                isServerStarted &&
-                isBluetoothReady() &&
-                registeredServices.isNotEmpty() &&
-                currentlyRegisteringService == null
-            ) {
-                stopAdvertising()
-                pendingAdvertisingNameRestart = true
-                // ACTION_LOCAL_NAME_CHANGED triggers an immediate restart once the stack commits the name;
-                // keep a 1.5 s fallback timer in case the broadcast is delayed or suppressed.
-                scheduleAdvertisingRestartAfter(delayMs = 1_500L)
+        synchronized(broadcastNameRefreshLock) {
+            val adapterToRename = synchronized(this) {
+                advertiseDataTooLargeFallbackAttempted = false
+                if (isServerStarted && isBluetoothReady()) bluetoothManager.adapter else null
             }
-            dirConDelegate.isInitialized() && dirConStatus.value == DirConStatus.Listening
-        }
-        // Refresh mDNS outside BleServer's monitor because DirConServer reads dirConBridge.services().
-        if (shouldRefreshDirCon) {
-            dirConServer.refreshMdnsAnnouncement()
+            // Perform the cross-process setName IPC outside BleServer's monitor so GATT callbacks aren't blocked.
+            val renameRequested = adapterToRename != null && applyBroadcastAdapterName(adapterToRename)
+            val shouldRefreshDirCon = synchronized(this) {
+                if (renameRequested &&
+                    isServerStarted &&
+                    isBluetoothReady() &&
+                    registeredServices.isNotEmpty() &&
+                    currentlyRegisteringService == null
+                ) {
+                    stopAdvertising()
+                    pendingAdvertisingNameRestart = true
+                    // ACTION_LOCAL_NAME_CHANGED triggers an immediate restart once the stack commits the name;
+                    // keep a 1.5 s fallback timer in case the broadcast is delayed or suppressed.
+                    scheduleAdvertisingRestartAfter(delayMs = 1_500L)
+                }
+                dirConDelegate.isInitialized() && dirConStatus.value == DirConStatus.Listening
+            }
+            // Refresh mDNS outside BleServer's monitor because DirConServer reads dirConBridge.services().
+            if (shouldRefreshDirCon) {
+                dirConServer.refreshMdnsAnnouncement()
+            }
         }
     }
 
-    private fun applyBroadcastAdapterName(bluetoothAdapter: BluetoothAdapter): Boolean {
-        val targetName = broadcastName()
+    private fun fallbackToDefaultAdapterName(expectedGeneration: Long) {
+        synchronized(broadcastNameRefreshLock) {
+            val adapter = synchronized(this) {
+                if (expectedGeneration != gattServerGeneration || !isServerStarted || !isBluetoothReady()) {
+                    return
+                }
+                bluetoothManager.adapter
+            } ?: return
+            val reverted = applyAdapterName(adapter, BikeBroadcastName.DefaultName)
+            if (!reverted) return
+            synchronized(this) {
+                if (expectedGeneration != gattServerGeneration || !isServerStarted || !isBluetoothReady()) {
+                    return
+                }
+                Timber.w("Falling back to %s adapter name after ADVERTISE_FAILED_DATA_TOO_LARGE", BikeBroadcastName.DefaultName)
+                pendingAdvertisingNameRestart = true
+                scheduleAdvertisingRestartAfter(delayMs = 1_500L)
+            }
+        }
+    }
+
+    private fun applyBroadcastAdapterName(bluetoothAdapter: BluetoothAdapter): Boolean =
+        applyAdapterName(bluetoothAdapter, broadcastName())
+
+    private fun applyAdapterName(bluetoothAdapter: BluetoothAdapter, targetName: String): Boolean {
         return try {
             if (bluetoothAdapter.name != targetName) {
                 if (bluetoothAdapter.setName(targetName)) {
@@ -2028,32 +2072,37 @@ class BleServer(
         }
     }
 
-    private fun storedBikeNameMode(): BikeNameMode {
+    private fun manufacturerPayload(serial: String): ByteArray =
+        "GRUP-$serial".toByteArray(Charsets.UTF_8)
+
+    private fun storedCustomNameEnabled(): Boolean {
         val prefs = context.getSharedPreferences(
             com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
             Context.MODE_PRIVATE
         )
-        return BikeNameMode.fromName(
-            prefs.getString(com.spop.poverlay.ConfigurationRepository.Preferences.BikeNameMode.key, null)
+        return prefs.getBoolean(
+            com.spop.poverlay.ConfigurationRepository.Preferences.CustomBroadcastNameEnabled.key,
+            false
         )
+    }
+
+    private fun storedCustomName(): String {
+        val prefs = context.getSharedPreferences(
+            com.spop.poverlay.ConfigurationRepository.SharedPrefsName,
+            Context.MODE_PRIVATE
+        )
+        return prefs.getString(
+            com.spop.poverlay.ConfigurationRepository.Preferences.CustomBroadcastName.key,
+            null
+        ).orEmpty()
     }
 
     // Must remain lock-free (never @Synchronized): DirConMdnsAdvertiser calls this under DirConServer.lifecycleLock.
-    fun broadcastName(mode: BikeNameMode = storedBikeNameMode()): String {
-        // Short-circuit Legacy before touching lazy shortModelPrefix/serialNumber lookups.
-        if (mode == BikeNameMode.Legacy) return BikeBroadcastName.LegacyName
-        return BikeBroadcastName.format(mode, shortModelPrefix, serialNumber())
-    }
-
-    private val shortModelPrefix: String by lazy {
-        val platform = if (context is GrupettoApplication) context.platform
-            else com.spop.poverlay.util.readPelotonPlatform(context)
-        com.spop.poverlay.util.shortMachineName(
-            com.spop.poverlay.util.IsRunningOnPeloton,
-            android.os.Build.MODEL ?: "",
-            platform,
-            (context as? GrupettoApplication)?.directController
-        )
+    fun broadcastName(): String {
+        // Short-circuit when disabled before touching serialNumber() lookups.
+        if (!storedCustomNameEnabled()) return BikeBroadcastName.DefaultName
+        val maxBytes = BikeBroadcastName.maxBytesForScanResponse(manufacturerPayload(serialNumber()).size)
+        return BikeBroadcastName.resolve(enabled = true, customName = storedCustomName(), maxLength = maxBytes)
     }
 
     /** Machine name for Device Information Model Number; see [com.spop.poverlay.util.machineModelNumber]. */

@@ -106,40 +106,6 @@ fun machineModelNumber(isRunningOnPeloton: Boolean, model: String, platform: Str
     }
 }
 
-/**
- * Short machine prefix for the compact `<= 11`-byte BLE/DirCon broadcast name (`Model + ID` mode).
- *
- * Kept next to [machineModelNumber] so both share the exact same hardware classification and cannot
- * drift apart. FlatIron maps to `"Bike+"` (part of the Bike+ family per [Machine.readPlatform]);
- * Phoenix/V3/unknown fall back to [com.spop.poverlay.ble.BikeBroadcastName.FallbackPrefix] because
- * `"Phoenix 1909"` would exceed the 11-byte cap.
- */
-fun shortMachineName(
-    isRunningOnPeloton: Boolean,
-    model: String,
-    platform: String?,
-    controller: Machine? = null,
-): String {
-    if (!isRunningOnPeloton) return com.spop.poverlay.ble.BikeBroadcastName.FallbackPrefix
-    when (Machine.controller(platform, controller)) {
-        Machine.AURORA -> return "Tread+"
-        Machine.TREAD -> return "Tread"
-        Machine.CAESAR -> return "Row"
-        Machine.FLATIRON -> return "Bike+"
-        Machine.PHOENIX, Machine.V3, Machine.UNSUPPORTED ->
-            return com.spop.poverlay.ble.BikeBroadcastName.FallbackPrefix
-        else -> Unit
-    }
-    if (isG700CrossTrainerModel(model) && !isG700OriginalBike(model, platform)) return "Cross"
-    val machine = platform?.trim()?.lowercase()
-    return when {
-        machine == "titan" -> "Bike+"
-        machine == "v1" -> "Bike"
-        machine.isNullOrEmpty() && !isBikePlusModel(model) -> "Bike"
-        else -> com.spop.poverlay.ble.BikeBroadcastName.FallbackPrefix
-    }
-}
-
 
 fun calculateSpeedFromPelotonV1Power(power: Float) =
         if (power < 0.1f) {
